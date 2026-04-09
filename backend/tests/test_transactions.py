@@ -1,0 +1,189 @@
+from decimal import Decimal
+from unittest.mock import patch
+
+import pytest
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _make_account(client, name, acc_type="cash", currency="CNY"):
+    r = client.post(
+        "/api/v1/accounts/",
+        json={"name": name, "type": acc_type, "default_currency": currency},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _make_category(client, name, cat_type="expense"):
+    r = client.post(
+        "/api/v1/categories/",
+        json={"name": name, "type": cat_type},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+# ── Tests ─────────────────────────────────────────────────────────────────────
+
+class TestTransactionCRUD:
+    def test_create_cny_expense(self, client):
+        acc = _make_account(client, "TxCash_CNY")
+        cat = _make_category(client, "TxFood")
+
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "account_id": acc["id"],
+                "category_id": cat["id"],
+                "original_amount": "50.00",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert data["original_amount"] == "50.0000"
+        assert data["currency"] == "CNY"
+        assert data["base_currency"] == "CNY"
+        # Same currency → rate must be 1
+        assert Decimal(data["exchange_rate"]) == Decimal("1.000000")
+        assert Decimal(data["base_amount"]) == Decimal("50.0000")
+
+    def test_create_income_transaction(self, client):
+        acc = _make_account(client, "TxIncome_acc")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "income",
+                "account_id": acc["id"],
+                "original_amount": "10000",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 201
+        assert resp.json()["type"] == "income"
+
+    def test_create_transfer_transaction(self, client):
+        acc1 = _make_account(client, "TxFrom")
+        acc2 = _make_account(client, "TxTo")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "account_id": acc1["id"],
+                "to_account_id": acc2["id"],
+                "original_amount": "500",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["to_account_id"] == acc2["id"]
+
+    def test_transfer_requires_to_account(self, client):
+        acc = _make_account(client, "TxTransferNoTo")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "account_id": acc["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_foreign_currency_with_manual_rate(self, client):
+        acc = _make_account(client, "TxUSD_acc")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "account_id": acc["id"],
+                "original_amount": "100",
+                "currency": "USD",
+                "exchange_rate": "7.25",  # manual rate: 1 USD = 7.25 CNY
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert Decimal(data["base_amount"]) == Decimal("725.0000")
+        assert Decimal(data["exchange_rate"]) == Decimal("7.25")
+
+    def test_nonexistent_account_returns_404(self, client):
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "account_id": 999999,
+                "original_amount": "50",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 404
+
+    def test_negative_amount_rejected(self, client):
+        acc = _make_account(client, "TxNeg_acc")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "account_id": acc["id"],
+                "original_amount": "-50",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_list_transactions_filter_by_account(self, client):
+        acc1 = _make_account(client, "FilterAcc1")
+        acc2 = _make_account(client, "FilterAcc2")
+        # Create tx for acc1
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "account_id": acc1["id"],
+                  "original_amount": "10", "currency": "CNY"},
+        )
+        # Create tx for acc2
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "account_id": acc2["id"],
+                  "original_amount": "20", "currency": "CNY"},
+        )
+        resp = client.get(f"/api/v1/transactions/?account_id={acc1['id']}")
+        assert resp.status_code == 200
+        ids = [t["account_id"] for t in resp.json()]
+        assert all(i == acc1["id"] for i in ids)
+
+    def test_delete_transaction(self, client):
+        acc = _make_account(client, "DelTx_acc")
+        create_resp = client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "account_id": acc["id"],
+                  "original_amount": "25", "currency": "CNY"},
+        )
+        tx_id = create_resp.json()["id"]
+        del_resp = client.delete(f"/api/v1/transactions/{tx_id}")
+        assert del_resp.status_code == 204
+        get_resp = client.get(f"/api/v1/transactions/{tx_id}")
+        assert get_resp.status_code == 404
+
+    def test_reports_summary(self, client):
+        acc = _make_account(client, "SummaryAcc")
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "income", "account_id": acc["id"],
+                  "original_amount": "1000", "currency": "CNY"},
+        )
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "account_id": acc["id"],
+                  "original_amount": "300", "currency": "CNY"},
+        )
+        resp = client.get("/api/v1/reports/summary")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert Decimal(data["total_income"]) >= Decimal("1000")
+        assert Decimal(data["total_expense"]) >= Decimal("300")
+        assert "net" in data

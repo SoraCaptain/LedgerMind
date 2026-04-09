@@ -1,0 +1,122 @@
+# =============================================================================
+# LedgerMind – docker-compose.yml
+#
+# ARM64/v8-compatible services for NVIDIA Jetson Orin
+# All images are official multi-arch builds that include arm64v8.
+# =============================================================================
+
+# ── Named Volumes ──────────────────────────────────────────────────────────────
+volumes:
+  pgdata:          # PostgreSQL data persistence
+  signal_data:     # signal-cli configuration & keys
+
+# ── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  ledger_net:
+    driver: bridge
+
+services:
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # PostgreSQL 15 (official multi-arch image includes arm64v8)
+  # ────────────────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    platform: linux/arm64/v8
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ledger}
+      POSTGRES_DB: ${POSTGRES_DB:-ledgerdb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"      # expose to host for local dev (uv run uvicorn)
+    networks:
+      - ledger_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ledger} -d ${POSTGRES_DB:-ledgerdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # FastAPI Backend
+  # ────────────────────────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    platform: linux/arm64/v8
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:-ledger}@postgres:5432/${POSTGRES_DB:-ledgerdb}
+    ports:
+      - "8000:8000"
+    networks:
+      - ledger_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # Jetson hardware monitoring: pass host devices through (only on Jetson)
+    # Uncomment the following lines when running on real Jetson hardware:
+    # devices:
+    #   - /dev/nvhost-ctrl
+    # group_add:
+    #   - video
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # Streamlit Frontend
+  # ────────────────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    platform: linux/arm64/v8
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "8501:8501"
+    networks:
+      - ledger_net
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # Signal CLI REST API
+  # bbernhard/signal-cli-rest-api has official arm64 builds.
+  #
+  # First-run setup:
+  #   docker compose run --rm signal-cli sh -c \
+  #     "signal-cli -u +1234567890 register"
+  #   docker compose run --rm signal-cli sh -c \
+  #     "signal-cli -u +1234567890 verify <CODE>"
+  # ────────────────────────────────────────────────────────────────────────────
+  signal-cli:
+    image: bbernhard/signal-cli-rest-api:latest
+    platform: linux/arm64/v8
+    restart: unless-stopped
+    environment:
+      MODE: normal
+      SIGNAL_CLI_CONFIG_DIR: /home/.local/share/signal-cli
+    volumes:
+      - signal_data:/home/.local/share/signal-cli
+    ports:
+      - "8080:8080"
+    networks:
+      - ledger_net
+    # Forward incoming Signal messages to the backend webhook
+    # Configure the webhook URL in the signal-cli-rest-api once registered:
+    #   POST http://signal-cli:8080/v1/configuration/webhook
+    #   {"url": "http://backend:8000/api/v1/webhook/signal"}

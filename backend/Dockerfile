@@ -1,0 +1,44 @@
+# ── ARM64-native base image (Jetson Orin compatible) ──────────────────────────
+FROM python:3.11-slim
+
+# Build-time metadata
+LABEL org.opencontainers.image.title="LedgerMind Backend"
+LABEL org.opencontainers.image.description="FastAPI bookkeeping backend – Jetson Edition"
+
+# Security: run as non-root
+RUN groupadd -r ledger && useradd -r -g ledger ledger
+
+WORKDIR /app
+
+# Install system deps needed for psycopg2-binary on ARM64
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv (pinned for reproducibility)
+COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
+
+# Install Python deps via uv (layer cached until pyproject.toml / uv.lock changes)
+COPY pyproject.toml uv.lock* ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+# Copy application source
+COPY . .
+
+# Install the project itself (editable not needed in prod)
+RUN uv sync --frozen --no-dev
+
+# Own all files as the non-root user
+RUN chown -R ledger:ledger /app
+
+USER ledger
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+EXPOSE 8000
+
+CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

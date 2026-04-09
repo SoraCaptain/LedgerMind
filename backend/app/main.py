@@ -1,0 +1,114 @@
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import AsyncGenerator
+
+import structlog
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.config import settings
+from app.core.logging import configure_logging
+
+# Configure structured logging before anything else
+configure_logging()
+logger = structlog.get_logger()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator:
+    logger.info("ledgermind_starting", base_currency=settings.BASE_CURRENCY)
+    _create_tables()
+    _seed_defaults()
+    logger.info("ledgermind_ready")
+    yield
+    logger.info("ledgermind_shutdown")
+
+
+def _create_tables() -> None:
+    """Create all database tables (idempotent – skips existing tables)."""
+    from app.database import Base, engine
+    # Import all models so SQLAlchemy registers them with Base.metadata
+    import app.models.account  # noqa: F401
+    import app.models.category  # noqa: F401
+    import app.models.transaction  # noqa: F401
+
+    Base.metadata.create_all(bind=engine)
+    logger.info("db_tables_created_or_verified")
+
+
+def _seed_defaults() -> None:
+    """Insert default categories and accounts if the tables are empty.
+    Skipped on SQLite (test environment) to avoid fixture name conflicts.
+    """
+    if settings.DATABASE_URL.startswith("sqlite"):
+        return
+    from app.database import SessionLocal
+    from app.models.category import Category, CategoryType
+    from app.models.account import Account, AccountType
+
+    db = SessionLocal()
+    try:
+        if db.query(Category).count() == 0:
+            defaults = [
+                Category(name="饮食", type=CategoryType.expense),
+                Category(name="交通", type=CategoryType.expense),
+                Category(name="购物", type=CategoryType.expense),
+                Category(name="娱乐", type=CategoryType.expense),
+                Category(name="住房", type=CategoryType.expense),
+                Category(name="医疗", type=CategoryType.expense),
+                Category(name="教育", type=CategoryType.expense),
+                Category(name="旅行", type=CategoryType.expense),
+                Category(name="工资", type=CategoryType.income),
+                Category(name="奖金", type=CategoryType.income),
+                Category(name="投资收益", type=CategoryType.income),
+                Category(name="转账", type=CategoryType.transfer),
+            ]
+            db.add_all(defaults)
+            logger.info("default_categories_seeded", count=len(defaults))
+
+        if db.query(Account).count() == 0:
+            defaults = [
+                Account(name="支付宝", type=AccountType.alipay, default_currency="CNY"),
+                Account(name="微信", type=AccountType.wechat, default_currency="CNY"),
+                Account(name="现金", type=AccountType.cash, default_currency="CNY"),
+            ]
+            db.add_all(defaults)
+            logger.info("default_accounts_seeded", count=len(defaults))
+
+        db.commit()
+    except Exception as exc:
+        logger.error("seed_failed", error=str(exc))
+        db.rollback()
+    finally:
+        db.close()
+
+
+app = FastAPI(
+    title="LedgerMind",
+    description="Vibe-Led Multi-Currency Finance System – Jetson Edition",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Tighten in production
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ── Routers ──────────────────────────────────────────────────────────────────
+from app.routers import accounts, categories, transactions, reports, signal_webhook  # noqa: E402
+
+app.include_router(accounts.router, prefix="/api/v1")
+app.include_router(categories.router, prefix="/api/v1")
+app.include_router(transactions.router, prefix="/api/v1")
+app.include_router(reports.router, prefix="/api/v1")
+app.include_router(signal_webhook.router, prefix="/api/v1")
+
+
+# ── Health check ─────────────────────────────────────────────────────────────
+@app.get("/health", tags=["health"])
+def health():
+    return {"status": "ok", "timestamp": datetime.utcnow().isoformat()}

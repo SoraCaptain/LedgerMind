@@ -1,0 +1,32 @@
+import enum
+from datetime import datetime
+
+from sqlalchemy import String, Enum, DateTime, Text, Integer
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class AccountType(str, enum.Enum):
+    credit_card = "credit_card"
+    debit_card = "debit_card"
+    alipay = "alipay"
+    wechat = "wechat"
+    cash = "cash"
+    bank = "bank"
+    other = "other"
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    type: Mapped[str] = mapped_column(
+        Enum(AccountType, native_enum=False, length=20), nullable=False
+    )
+    default_currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, server_default="CNY"
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
