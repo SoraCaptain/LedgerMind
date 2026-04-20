@@ -54,6 +54,8 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:-ledger}@postgres:5432/${POSTGRES_DB:-ledgerdb}
+      SIGNAL_API_URL: http://signal-cli:8080
+      LLM_API_URL: http://10.6.88.13:8002/v1
     ports:
       - "8000:8000"
     networks:
@@ -84,7 +86,8 @@ services:
     platform: linux/arm64/v8
     restart: unless-stopped
     environment:
-      BACKEND_URL: http://backend:8000
+      BACKEND_URL: http://backend:8000   # Docker service name (overrides localhost default)
+      UV_CACHE_DIR: /tmp/.uv-cache
     ports:
       - "8501:8501"
     networks:
@@ -108,15 +111,29 @@ services:
     platform: linux/arm64/v8
     restart: unless-stopped
     environment:
+      # normal mode: WEBHOOK_URL + AUTO_RECEIVE_SCHEDULE work together:
+      #   AUTO_RECEIVE_SCHEDULE polls Signal servers, WEBHOOK_URL pushes to backend
+      # (AUTO_RECEIVE_SCHEDULE is ONLY incompatible with json-rpc mode, not normal)
       MODE: normal
-      SIGNAL_CLI_CONFIG_DIR: /home/.local/share/signal-cli
+      WEBHOOK_URL: http://backend:8000/api/v1/webhook/signal
+      AUTO_RECEIVE_SCHEDULE: "*/1 * * * *"
     volumes:
       - signal_data:/home/.local/share/signal-cli
     ports:
       - "8080:8080"
     networks:
       - ledger_net
-    # Forward incoming Signal messages to the backend webhook
-    # Configure the webhook URL in the signal-cli-rest-api once registered:
-    #   POST http://signal-cli:8080/v1/configuration/webhook
-    #   {"url": "http://backend:8000/api/v1/webhook/signal"}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # ── Setup sequence (run once) ────────────────────────────────────────────
+    # 1. docker compose up -d signal-cli
+    # 2. Open in browser (scan within 90s):
+    #    http://<JETSON_IP>:8080/v1/qrcodelink?device_name=LedgerMind
+    # 3. Phone: Signal → Linked Devices → Link New Device → scan QR
+    # 4. Set SIGNAL_PHONE_NUMBER=+<yourphone> in .env
+    # 5. docker compose up -d   (starts backend which reads SIGNAL_PHONE_NUMBER)
+    # Note: WEBHOOK_URL env var above handles webhook config automatically (v0.98+)

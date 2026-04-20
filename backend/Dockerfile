@@ -20,6 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install uv (pinned for reproducibility)
 COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
 
+# Point uv cache to a writable location inside /app (ledger system user has no home dir)
+ENV UV_CACHE_DIR=/app/.uv-cache
+
 # Install Python deps via uv (layer cached until pyproject.toml / uv.lock changes)
 COPY pyproject.toml uv.lock* ./
 RUN uv sync --frozen --no-dev --no-install-project

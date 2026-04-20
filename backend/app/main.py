@@ -18,6 +18,7 @@ logger = structlog.get_logger()
 async def lifespan(app: FastAPI) -> AsyncGenerator:
     logger.info("ledgermind_starting", base_currency=settings.BASE_CURRENCY)
     _create_tables()
+    _seed_currencies()
     _seed_defaults()
     logger.info("ledgermind_ready")
     yield
@@ -30,10 +31,37 @@ def _create_tables() -> None:
     # Import all models so SQLAlchemy registers them with Base.metadata
     import app.models.account  # noqa: F401
     import app.models.category  # noqa: F401
+    import app.models.currency  # noqa: F401
     import app.models.transaction  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
     logger.info("db_tables_created_or_verified")
+
+
+def _seed_currencies() -> None:
+    """Insert default currency list (HKD first) if the table is empty."""
+    if settings.DATABASE_URL.startswith("sqlite"):
+        return
+    from app.database import SessionLocal
+    from app.models.currency import Currency
+
+    db = SessionLocal()
+    try:
+        if db.query(Currency).count() == 0:
+            defaults = [
+                Currency(code="HKD", name="港元"),
+                Currency(code="CNY", name="人民币"),
+                Currency(code="JPY", name="日元"),
+                Currency(code="USD", name="美元"),
+            ]
+            db.add_all(defaults)
+            db.commit()
+            logger.info("default_currencies_seeded", count=len(defaults))
+    except Exception as exc:
+        logger.error("seed_currencies_failed", error=str(exc))
+        db.rollback()
+    finally:
+        db.close()
 
 
 def _seed_defaults() -> None:
@@ -68,9 +96,9 @@ def _seed_defaults() -> None:
 
         if db.query(Account).count() == 0:
             defaults = [
-                Account(name="支付宝", type=AccountType.alipay, default_currency="CNY"),
-                Account(name="微信", type=AccountType.wechat, default_currency="CNY"),
-                Account(name="现金", type=AccountType.cash, default_currency="CNY"),
+                Account(name="支付宝", type=AccountType.alipay, default_currency="HKD"),
+                Account(name="微信", type=AccountType.wechat, default_currency="HKD"),
+                Account(name="现金", type=AccountType.cash, default_currency="HKD"),
             ]
             db.add_all(defaults)
             logger.info("default_accounts_seeded", count=len(defaults))
@@ -100,12 +128,14 @@ app.add_middleware(
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 from app.routers import accounts, categories, transactions, reports, signal_webhook  # noqa: E402
+from app.routers.currencies import router as currencies_router  # noqa: E402
 
 app.include_router(accounts.router, prefix="/api/v1")
 app.include_router(categories.router, prefix="/api/v1")
 app.include_router(transactions.router, prefix="/api/v1")
 app.include_router(reports.router, prefix="/api/v1")
 app.include_router(signal_webhook.router, prefix="/api/v1")
+app.include_router(currencies_router, prefix="/api/v1")
 
 
 # ── Health check ─────────────────────────────────────────────────────────────

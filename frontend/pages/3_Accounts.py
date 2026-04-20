@@ -34,7 +34,9 @@ with st.expander("➕ Add Account"):
         c1, c2, c3 = st.columns(3)
         name = c1.text_input("Name (e.g. 支付宝)")
         acc_type = c2.selectbox("Type", ACCOUNT_TYPES)
-        currency = c3.text_input("Default Currency", value="CNY", max_chars=3)
+        _currencies = api_get("/currencies/") or []
+        _currency_codes = [c["code"] for c in _currencies] or ["HKD", "CNY", "JPY", "USD"]
+        currency = c3.selectbox("Default Currency", _currency_codes)
         notes = st.text_input("Notes (optional)")
         submitted = st.form_submit_button("Create Account")
 
@@ -47,7 +49,7 @@ with st.expander("➕ Add Account"):
                 json={
                     "name": name,
                     "type": acc_type,
-                    "default_currency": currency.upper(),
+                    "default_currency": currency,
                     "notes": notes or None,
                 },
             )

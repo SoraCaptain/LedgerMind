@@ -3,10 +3,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://ledger:ledger@localhost:5432/ledgerdb"
-    BASE_CURRENCY: str = "CNY"
+    BASE_CURRENCY: str = "HKD"
 
     SIGNAL_API_URL: str = "http://signal-cli:8080"
     SIGNAL_PHONE_NUMBER: str = ""
+
+    LLM_API_URL: str = "http://10.6.88.13:8002/v1"
 
     LOG_LEVEL: str = "INFO"
 

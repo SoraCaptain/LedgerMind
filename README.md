@@ -22,3 +22,6 @@ uv run streamlit run app.py
 Tests (no DB needed):
 cd backend
 uv run pytest -v
+
+# signal
+http://10.6.88.239:8080/v1/qrcodelink?device_name=LedgerMind

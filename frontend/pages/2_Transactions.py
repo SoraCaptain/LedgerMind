@@ -56,7 +56,9 @@ with st.expander("➕ Add Transaction"):
         account_name = c2.selectbox("Account", list(account_map.keys()) if account_map else ["(no accounts)"])
         c3, c4 = st.columns(2)
         amount = c3.number_input("Amount", min_value=0.01, step=0.01, format="%.2f")
-        currency = c4.text_input("Currency", value="CNY", max_chars=3).upper()
+        _currencies = api_get("/currencies/") or []
+        _currency_codes = [c["code"] for c in _currencies] or ["HKD", "CNY", "JPY", "USD"]
+        currency = c4.selectbox("Currency", _currency_codes)
         c5, c6 = st.columns(2)
         category_name = c5.selectbox(
             "Category", ["(none)"] + list(category_map.keys())

@@ -8,7 +8,7 @@ from typing import Any, Optional
 import httpx
 import streamlit as st
 
-BACKEND_URL = os.getenv("BACKEND_URL", "http://backend:8000")
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 _API_BASE = f"{BACKEND_URL}/api/v1"
 
 
