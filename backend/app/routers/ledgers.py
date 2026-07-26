@@ -1,0 +1,146 @@
+"""Ledgers — per-user ledger CRUD + active switching."""
+
+import structlog
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models.ledger import Ledger
+from app.models.user import User
+from app.schemas.ledger import LedgerCreate, LedgerRead, LedgerSwitch
+
+router = APIRouter(prefix="/ledgers", tags=["ledgers"])
+logger = structlog.get_logger()
+
+
+# ── helpers ────────────────────────────────────────────────────────────────────
+
+def _validate_currency_immutable(existing: Ledger, new_currency: str | None) -> None:
+    """Ledger currency is immutable after creation."""
+    if new_currency is not None and new_currency.upper() != existing.currency:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Ledger currency is immutable: '{existing.currency}' → '{new_currency}' not allowed.",
+        )
+
+
+# ── endpoints ──────────────────────────────────────────────────────────────────
+
+@router.get("/", response_model=list[LedgerRead])
+def list_ledgers(
+    user_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    """List all ledgers owned by a user."""
+    return db.query(Ledger).filter(Ledger.owner_id == user_id).all()
+
+
+@router.get("/active", response_model=LedgerRead)
+def get_active_ledger(
+    user_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Get the user's currently active ledger (via users.last_ledger_id)."""
+    user = db.get(User, user_id)
+    if not user or not user.last_ledger_id:
+        raise HTTPException(status_code=404, detail="No active ledger. Please create one first.")
+    ledger = db.get(Ledger, user.last_ledger_id)
+    if not ledger or ledger.owner_id != user_id:
+        raise HTTPException(status_code=404, detail="Active ledger not found.")
+    return ledger
+
+
+@router.post("/", response_model=LedgerRead, status_code=status.HTTP_201_CREATED)
+def create_ledger(
+    payload: LedgerCreate,
+    user_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Create a new ledger. On first ledger, auto-set as active."""
+    # Check for duplicate name
+    existing = (
+        db.query(Ledger)
+        .filter(Ledger.owner_id == user_id, Ledger.name == payload.name)
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ledger '{payload.name}' already exists for this user.",
+        )
+
+    ledger = Ledger(
+        owner_id=user_id,
+        name=payload.name,
+        currency=payload.currency.upper(),
+    )
+    db.add(ledger)
+    db.flush()
+
+    # Auto-activate if this is the user's first ledger
+    user = db.get(User, user_id)
+    if user and user.last_ledger_id is None:
+        user.last_ledger_id = ledger.id
+        db.add(user)
+
+    db.commit()
+    db.refresh(ledger)
+    logger.info("ledger_created", ledger_id=ledger.id, owner_id=user_id, name=ledger.name)
+    return ledger
+
+
+@router.put("/{ledger_id}", response_model=LedgerRead)
+def update_ledger(
+    ledger_id: int,
+    payload: LedgerCreate,  # reuse; only name is editable, currency ignored
+    db: Session = Depends(get_db),
+):
+    """Update ledger name only. Currency is immutable."""
+    ledger = db.get(Ledger, ledger_id)
+    if not ledger:
+        raise HTTPException(status_code=404, detail="Ledger not found")
+
+    _validate_currency_immutable(ledger, payload.currency)
+
+    ledger.name = payload.name
+    db.commit()
+    db.refresh(ledger)
+    logger.info("ledger_updated", ledger_id=ledger_id, name=ledger.name)
+    return ledger
+
+
+@router.delete("/{ledger_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_ledger(ledger_id: int, db: Session = Depends(get_db)):
+    ledger = db.get(Ledger, ledger_id)
+    if not ledger:
+        raise HTTPException(status_code=404, detail="Ledger not found")
+    # Unset user's active ledger if this was the active one
+    user = db.get(User, ledger.owner_id)
+    if user and user.last_ledger_id == ledger_id:
+        user.last_ledger_id = None
+        db.add(user)
+    db.delete(ledger)
+    db.commit()
+    logger.info("ledger_deleted", ledger_id=ledger_id)
+
+
+@router.post("/switch", response_model=LedgerRead)
+def switch_ledger(
+    body: LedgerSwitch,
+    user_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Switch the active ledger for a user."""
+    ledger = db.get(Ledger, body.ledger_id)
+    if not ledger or ledger.owner_id != user_id:
+        raise HTTPException(status_code=404, detail="Ledger not found or not owned by user.")
+
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    user.last_ledger_id = ledger.id
+    db.commit()
+    db.refresh(ledger)
+    logger.info("ledger_switched", user_id=user_id, ledger_id=ledger.id)
+    return ledger

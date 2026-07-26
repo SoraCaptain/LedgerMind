@@ -35,12 +35,29 @@ from app.main import app  # noqa: E402
 
 @pytest.fixture(scope="session", autouse=True)
 def create_tables():
-    """Create all tables once for the entire test session."""
+    """Create all tables and seed test user+ledger once for the entire test session."""
+    import app.models.user  # noqa: F401
+    import app.models.ledger  # noqa: F401
     import app.models.account  # noqa: F401
     import app.models.category  # noqa: F401
     import app.models.transaction  # noqa: F401
 
     Base.metadata.create_all(bind=_test_engine)
+
+    # Seed test user + ledger (transaction tests require ledger_id=1)
+    from app.models.user import User
+    from app.models.ledger import Ledger
+    seed_session = _TestingSessionLocal()
+    try:
+        test_user = User(phone="+00000000000", name="TestUser", base_currency="CNY")
+        seed_session.add(test_user)
+        seed_session.flush()
+        test_ledger = Ledger(owner_id=test_user.id, name="TestLedger", currency="CNY")
+        seed_session.add(test_ledger)
+        seed_session.commit()
+    finally:
+        seed_session.close()
+
     yield
     Base.metadata.drop_all(bind=_test_engine)
 
@@ -61,7 +78,8 @@ def db():
 
 @pytest.fixture()
 def client(db):
-    """FastAPI TestClient with the DB dependency overridden."""
+    """FastAPI TestClient with the DB dependency overridden.
+    Test user + ledger are seeded at session scope in create_tables."""
 
     def override_get_db():
         yield db

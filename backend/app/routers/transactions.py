@@ -22,13 +22,14 @@ def _compute_base_amount(
     currency: str,
     manual_rate: Optional[Decimal],
     base_currency: str,
-) -> tuple[Decimal, Decimal]:
+) -> tuple[Optional[Decimal], Decimal]:
     """
     Returns (exchange_rate, base_amount).
-    Raises HTTPException(503) if rate cannot be fetched and no manual rate provided.
+    When currency == base_currency: exchange_rate is None (no conversion needed).
+    Otherwise: uses manual_rate or fetches live; raises HTTPException(503) on failure.
     """
     if currency == base_currency:
-        return Decimal("1.000000"), original_amount
+        return None, original_amount
 
     if manual_rate is not None:
         return manual_rate, original_amount * manual_rate
@@ -59,8 +60,14 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         payload.original_amount, payload.currency, payload.exchange_rate, base_currency
     )
 
+    # Convert item_lines Pydantic models → list[dict] for JSON column
+    item_lines_raw = None
+    if payload.item_lines:
+        item_lines_raw = [line.model_dump(exclude_none=True) for line in payload.item_lines]
+
     tx = Transaction(
         type=payload.type,
+        ledger_id=payload.ledger_id,
         category_id=payload.category_id,
         account_id=payload.account_id,
         to_account_id=payload.to_account_id,
@@ -69,6 +76,12 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         exchange_rate=exchange_rate,
         base_amount=base_amount,
         base_currency=base_currency,
+        title=payload.title,
+        description=payload.description,
+        merchant=payload.merchant,
+        item_lines=item_lines_raw,
+        foreign_currency=payload.foreign_currency,
+        foreign_currency_rate=payload.foreign_currency_rate,
         notes=payload.notes,
     )
     db.add(tx)
@@ -89,6 +102,7 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
 def list_transactions(
     skip: int = 0,
     limit: int = Query(default=50, le=500),
+    ledger_id: Optional[int] = None,
     account_id: Optional[int] = None,
     category_id: Optional[int] = None,
     currency: Optional[str] = None,
@@ -98,6 +112,8 @@ def list_transactions(
     db: Session = Depends(get_db),
 ):
     q = db.query(Transaction)
+    if ledger_id:
+        q = q.filter(Transaction.ledger_id == ledger_id)
     if account_id:
         q = q.filter(
             (Transaction.account_id == account_id)
@@ -133,6 +149,13 @@ def update_transaction(
         raise HTTPException(status_code=404, detail="Transaction not found")
 
     updates = payload.model_dump(exclude_unset=True)
+
+    # Convert item_lines Pydantic models → list[dict] for JSON column
+    if "item_lines" in updates and updates["item_lines"] is not None:
+        updates["item_lines"] = [
+            line.model_dump(exclude_none=True) if hasattr(line, "model_dump") else line
+            for line in updates["item_lines"]
+        ]
 
     # Recalculate base_amount if amount or currency changed
     recalc_fields = {"original_amount", "currency", "exchange_rate"}

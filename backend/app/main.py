@@ -29,6 +29,8 @@ def _create_tables() -> None:
     """Create all database tables (idempotent – skips existing tables)."""
     from app.database import Base, engine
     # Import all models so SQLAlchemy registers them with Base.metadata
+    import app.models.user  # noqa: F401
+    import app.models.ledger  # noqa: F401
     import app.models.account  # noqa: F401
     import app.models.category  # noqa: F401
     import app.models.currency  # noqa: F401
@@ -65,35 +67,17 @@ def _seed_currencies() -> None:
 
 
 def _seed_defaults() -> None:
-    """Insert default categories and accounts if the tables are empty.
+    """Insert default accounts if the table is empty.
+    Categories are now per-user — seeded on first ledger creation instead.
     Skipped on SQLite (test environment) to avoid fixture name conflicts.
     """
     if settings.DATABASE_URL.startswith("sqlite"):
         return
     from app.database import SessionLocal
-    from app.models.category import Category, CategoryType
     from app.models.account import Account, AccountType
 
     db = SessionLocal()
     try:
-        if db.query(Category).count() == 0:
-            defaults = [
-                Category(name="饮食", type=CategoryType.expense),
-                Category(name="交通", type=CategoryType.expense),
-                Category(name="购物", type=CategoryType.expense),
-                Category(name="娱乐", type=CategoryType.expense),
-                Category(name="住房", type=CategoryType.expense),
-                Category(name="医疗", type=CategoryType.expense),
-                Category(name="教育", type=CategoryType.expense),
-                Category(name="旅行", type=CategoryType.expense),
-                Category(name="工资", type=CategoryType.income),
-                Category(name="奖金", type=CategoryType.income),
-                Category(name="投资收益", type=CategoryType.income),
-                Category(name="转账", type=CategoryType.transfer),
-            ]
-            db.add_all(defaults)
-            logger.info("default_categories_seeded", count=len(defaults))
-
         if db.query(Account).count() == 0:
             defaults = [
                 Account(name="支付宝", type=AccountType.alipay, default_currency="HKD"),
@@ -127,7 +111,7 @@ app.add_middleware(
 )
 
 # ── Routers ──────────────────────────────────────────────────────────────────
-from app.routers import accounts, categories, transactions, reports, signal_webhook  # noqa: E402
+from app.routers import accounts, categories, transactions, reports, signal_webhook, users, ledgers  # noqa: E402
 from app.routers.currencies import router as currencies_router  # noqa: E402
 
 app.include_router(accounts.router, prefix="/api/v1")
@@ -136,6 +120,8 @@ app.include_router(transactions.router, prefix="/api/v1")
 app.include_router(reports.router, prefix="/api/v1")
 app.include_router(signal_webhook.router, prefix="/api/v1")
 app.include_router(currencies_router, prefix="/api/v1")
+app.include_router(users.router, prefix="/api/v1")
+app.include_router(ledgers.router, prefix="/api/v1")
 
 
 # ── Health check ─────────────────────────────────────────────────────────────

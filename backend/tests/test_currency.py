@@ -110,6 +110,7 @@ class TestMultiCurrencyCalculations:
             "/api/v1/transactions/",
             json={
                 "type": "transfer",
+                "ledger_id": 1,
                 "account_id": acc_from["id"],
                 "to_account_id": acc_to["id"],
                 "original_amount": "100",
@@ -131,6 +132,7 @@ class TestMultiCurrencyCalculations:
             "/api/v1/transactions/",
             json={
                 "type": "expense",
+                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": "250",
                 "currency": "EUR",
@@ -141,14 +143,14 @@ class TestMultiCurrencyCalculations:
         assert Decimal(resp.json()["base_amount"]) == Decimal("1950.0000")
 
     def test_usd_to_eur_via_manual_rate(self, client):
-        """200 USD × 0.92 EUR/USD = 184 CNY base (but base_currency is CNY here,
-        so manual rate represents USD→CNY in this system)."""
+        """200 USD × 7.10 CNY/USD = 1420 CNY base (manual rate → base_currency)"""
         acc = self._make_account(client, "USD_EUR_acc", "USD")
 
         resp = client.post(
             "/api/v1/transactions/",
             json={
                 "type": "expense",
+                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": "200",
                 "currency": "USD",
@@ -177,6 +179,7 @@ class TestMultiCurrencyCalculations:
                 "/api/v1/transactions/",
                 json={
                     "type": "expense",
+                    "ledger_id": 1,
                     "account_id": acc["id"],
                     "original_amount": "50",
                     "currency": "USD",
@@ -200,6 +203,7 @@ class TestMultiCurrencyCalculations:
                 "/api/v1/transactions/",
                 json={
                     "type": "expense",
+                    "ledger_id": 1,
                     "account_id": acc["id"],
                     "original_amount": "75",
                     "currency": "GBP",

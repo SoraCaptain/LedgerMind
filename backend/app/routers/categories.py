@@ -1,7 +1,7 @@
-from typing import List
+from typing import List, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -13,17 +13,33 @@ logger = structlog.get_logger()
 
 
 @router.get("/", response_model=List[CategoryRead])
-def list_categories(skip: int = 0, limit: int = 200, db: Session = Depends(get_db)):
-    return db.query(Category).offset(skip).limit(limit).all()
+def list_categories(
+    user_id: Optional[int] = Query(None),
+    skip: int = 0, limit: int = 200,
+    db: Session = Depends(get_db),
+):
+    """List categories. When user_id is provided, includes that user's + global (user_id=NULL) categories."""
+    q = db.query(Category)
+    if user_id is not None:
+        q = q.filter((Category.user_id == user_id) | (Category.user_id.is_(None)))
+    return q.offset(skip).limit(limit).all()
 
 
 @router.post("/", response_model=CategoryRead, status_code=status.HTTP_201_CREATED)
 def create_category(payload: CategoryCreate, db: Session = Depends(get_db)):
-    existing = db.query(Category).filter(Category.name == payload.name).first()
+    """Create a category. Duplicate check is per (user_id, name)."""
+    existing = (
+        db.query(Category)
+        .filter(
+            Category.name == payload.name,
+            Category.user_id == payload.user_id,
+        )
+        .first()
+    )
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Category '{payload.name}' already exists",
+            detail=f"Category '{payload.name}' already exists for this user.",
         )
     category = Category(**payload.model_dump())
     db.add(category)

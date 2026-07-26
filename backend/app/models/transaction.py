@@ -1,8 +1,9 @@
 import enum
 from datetime import datetime
 from decimal import Decimal
+from typing import Optional
 
-from sqlalchemy import String, Enum, DateTime, Numeric, Text, ForeignKey, Integer
+from sqlalchemy import String, Enum, DateTime, Numeric, Text, ForeignKey, Integer, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -21,6 +22,14 @@ class Transaction(Base):
     type: Mapped[str] = mapped_column(
         Enum(TransactionType, native_enum=False, length=20), nullable=False
     )
+    # ── ownership & ledger scope ──
+    user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
+    ledger_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("ledgers.id"), nullable=False, index=True
+    )
+    # ── relationships (existing) ──
     category_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("categories.id"), nullable=True
     )
@@ -30,14 +39,26 @@ class Transaction(Base):
     to_account_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=True
     )
+    # ── money ──
     original_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
-    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)  # NULL when currency==ledger.currency
     base_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     base_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    # ── cross-currency markers (NEW, nullable; NULL when currency == ledger.currency) ──
+    foreign_currency: Mapped[Optional[str]] = mapped_column(String(3), nullable=True)
+    foreign_currency_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 6), nullable=True)
+    # ── description (NEW) ──
+    title: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    merchant: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    item_lines: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # [{name, qty?, unit_price?, total?, category?}]
+    # ── existing misc ──
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
+    # relationships
     category = relationship("Category", foreign_keys=[category_id])
     account = relationship("Account", foreign_keys=[account_id])
     to_account = relationship("Account", foreign_keys=[to_account_id])
+    ledger = relationship("Ledger", foreign_keys=[ledger_id])

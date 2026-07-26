@@ -215,3 +215,5 @@ frontend/.env
 .venv/
 backend/.venv/
 frontend/.venv/
+
+.codegraph/.gitignore

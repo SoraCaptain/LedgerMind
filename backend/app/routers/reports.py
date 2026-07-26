@@ -22,6 +22,7 @@ logger = structlog.get_logger()
 def get_summary(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
+    ledger_id: Optional[int] = None,
     db: Session = Depends(get_db),
 ):
     """Total income / expense / net in the base currency for a date range."""
@@ -30,6 +31,8 @@ def get_summary(
         q = q.filter(Transaction.created_at >= from_date)
     if to_date:
         q = q.filter(Transaction.created_at <= to_date)
+    if ledger_id:
+        q = q.filter(Transaction.ledger_id == ledger_id)
 
     transactions = q.all()
 
@@ -52,10 +55,11 @@ def get_summary(
 
 
 @router.get("/reports/balance")
-def get_balance(db: Session = Depends(get_db)):
+def get_balance(ledger_id: Optional[int] = None, db: Session = Depends(get_db)):
     """
     Per-account balance (income - expenses) in the base currency.
     Transfers are omitted from net balance calculation (they cancel out).
+    Optionally filtered by ledger_id.
     """
     accounts = db.query(Account).all()
     result = []
@@ -67,38 +71,36 @@ def get_balance(db: Session = Depends(get_db)):
             .filter(
                 Transaction.account_id == account.id,
                 Transaction.type == TransactionType.income,
+                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
             )
-            .scalar()
-            or Decimal("0")
+            .scalar() or Decimal("0")
         )
         expense_q = (
             db.query(func.sum(Transaction.base_amount))
             .filter(
                 Transaction.account_id == account.id,
                 Transaction.type == TransactionType.expense,
+                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
             )
-            .scalar()
-            or Decimal("0")
+            .scalar() or Decimal("0")
         )
-        # Transfer-in (money arriving at this account)
         transfer_in = (
             db.query(func.sum(Transaction.base_amount))
             .filter(
                 Transaction.to_account_id == account.id,
                 Transaction.type == TransactionType.transfer,
+                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
             )
-            .scalar()
-            or Decimal("0")
+            .scalar() or Decimal("0")
         )
-        # Transfer-out (money leaving this account)
         transfer_out = (
             db.query(func.sum(Transaction.base_amount))
             .filter(
                 Transaction.account_id == account.id,
                 Transaction.type == TransactionType.transfer,
+                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
             )
-            .scalar()
-            or Decimal("0")
+            .scalar() or Decimal("0")
         )
 
         balance = income_q - expense_q + transfer_in - transfer_out
@@ -120,15 +122,17 @@ def get_balance(db: Session = Depends(get_db)):
 @router.get("/reports/monthly")
 def get_monthly(
     year: int = Query(..., ge=2000, le=2100),
+    ledger_id: Optional[int] = None,
     db: Session = Depends(get_db),
 ):
-    """Monthly income and expenses grouped by month for a given year."""
-    transactions = (
-        db.query(Transaction)
-        .filter(Transaction.created_at >= date(year, 1, 1))
-        .filter(Transaction.created_at < date(year + 1, 1, 1))
-        .all()
+    """Monthly income and expenses grouped by month for a given year, optionally per ledger."""
+    q = db.query(Transaction).filter(
+        Transaction.created_at >= date(year, 1, 1),
+        Transaction.created_at < date(year + 1, 1, 1),
     )
+    if ledger_id:
+        q = q.filter(Transaction.ledger_id == ledger_id)
+    transactions = q.all()
 
     monthly: dict[int, dict] = {
         m: {"month": m, "income": Decimal("0"), "expense": Decimal("0")}

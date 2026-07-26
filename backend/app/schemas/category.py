@@ -12,7 +12,7 @@ class CategoryBase(BaseModel):
 
 
 class CategoryCreate(CategoryBase):
-    pass
+    user_id: Optional[int] = None  # per-user scope; NULL = global
 
 
 class CategoryUpdate(BaseModel):
@@ -22,6 +22,7 @@ class CategoryUpdate(BaseModel):
 
 class CategoryRead(CategoryBase):
     id: int
+    user_id: Optional[int] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

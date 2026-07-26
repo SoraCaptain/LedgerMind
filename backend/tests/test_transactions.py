@@ -1,10 +1,18 @@
 from decimal import Decimal
-from unittest.mock import patch
 
 import pytest
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _make_user_ledger(client):
+    """Create a test user + ledger; return (user_id, ledger_id)."""
+    # Since there's no /api/v1/users/ yet, create via direct DB
+    # For now, just create ledger — the test can work without user (user_id is nullable)
+    # We'll add proper user endpoints in S1.
+    # Create an account as the "user" workaround.
+    pass
+
 
 def _make_account(client, name, acc_type="cash", currency="CNY"):
     r = client.post(
@@ -35,6 +43,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "expense",
+                "ledger_id": 1,       # ledger required
                 "account_id": acc["id"],
                 "category_id": cat["id"],
                 "original_amount": "50.00",
@@ -46,8 +55,8 @@ class TestTransactionCRUD:
         assert data["original_amount"] == "50.0000"
         assert data["currency"] == "CNY"
         assert data["base_currency"] == "CNY"
-        # Same currency → rate must be 1
-        assert Decimal(data["exchange_rate"]) == Decimal("1.000000")
+        # Same currency → exchange_rate is NULL (no conversion needed)
+        assert data["exchange_rate"] is None
         assert Decimal(data["base_amount"]) == Decimal("50.0000")
 
     def test_create_income_transaction(self, client):
@@ -56,6 +65,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "income",
+                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": "10000",
                 "currency": "CNY",
@@ -71,6 +81,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "transfer",
+                "ledger_id": 1,
                 "account_id": acc1["id"],
                 "to_account_id": acc2["id"],
                 "original_amount": "500",
@@ -87,6 +98,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "transfer",
+                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": "100",
                 "currency": "CNY",
@@ -100,6 +112,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "expense",
+                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": "100",
                 "currency": "USD",
@@ -116,6 +129,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "expense",
+                "ledger_id": 1,
                 "account_id": 999999,
                 "original_amount": "50",
                 "currency": "CNY",
@@ -129,6 +143,7 @@ class TestTransactionCRUD:
             "/api/v1/transactions/",
             json={
                 "type": "expense",
+                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": "-50",
                 "currency": "CNY",
@@ -142,13 +157,13 @@ class TestTransactionCRUD:
         # Create tx for acc1
         client.post(
             "/api/v1/transactions/",
-            json={"type": "expense", "account_id": acc1["id"],
+            json={"type": "expense", "ledger_id": 1, "account_id": acc1["id"],
                   "original_amount": "10", "currency": "CNY"},
         )
         # Create tx for acc2
         client.post(
             "/api/v1/transactions/",
-            json={"type": "expense", "account_id": acc2["id"],
+            json={"type": "expense", "ledger_id": 1, "account_id": acc2["id"],
                   "original_amount": "20", "currency": "CNY"},
         )
         resp = client.get(f"/api/v1/transactions/?account_id={acc1['id']}")
@@ -160,7 +175,7 @@ class TestTransactionCRUD:
         acc = _make_account(client, "DelTx_acc")
         create_resp = client.post(
             "/api/v1/transactions/",
-            json={"type": "expense", "account_id": acc["id"],
+            json={"type": "expense", "ledger_id": 1, "account_id": acc["id"],
                   "original_amount": "25", "currency": "CNY"},
         )
         tx_id = create_resp.json()["id"]
@@ -173,12 +188,12 @@ class TestTransactionCRUD:
         acc = _make_account(client, "SummaryAcc")
         client.post(
             "/api/v1/transactions/",
-            json={"type": "income", "account_id": acc["id"],
+            json={"type": "income", "ledger_id": 1, "account_id": acc["id"],
                   "original_amount": "1000", "currency": "CNY"},
         )
         client.post(
             "/api/v1/transactions/",
-            json={"type": "expense", "account_id": acc["id"],
+            json={"type": "expense", "ledger_id": 1, "account_id": acc["id"],
                   "original_amount": "300", "currency": "CNY"},
         )
         resp = client.get("/api/v1/reports/summary")
