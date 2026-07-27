@@ -20,6 +20,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     _create_tables()
     _seed_currencies()
     _seed_defaults()
+    # Initialize agent runtime (graph + tools)
+    try:
+        from app.agent.runtime import agent_runtime
+        await agent_runtime.initialize()
+        logger.info("agent_runtime_initialized")
+    except Exception as exc:
+        logger.warning("agent_runtime_init_failed", error=str(exc))
     logger.info("ledgermind_ready")
     yield
     logger.info("ledgermind_shutdown")
@@ -35,6 +42,7 @@ def _create_tables() -> None:
     import app.models.category  # noqa: F401
     import app.models.currency  # noqa: F401
     import app.models.transaction  # noqa: F401
+    import app.models.budget  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
     logger.info("db_tables_created_or_verified")
@@ -67,7 +75,7 @@ def _seed_currencies() -> None:
 
 
 def _seed_defaults() -> None:
-    """Insert default accounts if the table is empty.
+    """Insert default user and accounts if the table is empty.
     Categories are now per-user — seeded on first ledger creation instead.
     Skipped on SQLite (test environment) to avoid fixture name conflicts.
     """
@@ -75,9 +83,20 @@ def _seed_defaults() -> None:
         return
     from app.database import SessionLocal
     from app.models.account import Account, AccountType
+    from app.models.user import User
 
     db = SessionLocal()
     try:
+        if db.query(User).count() == 0:
+            default_user = User(
+                phone="+0000000000",
+                name="默认用户",
+                base_currency=settings.BASE_CURRENCY,
+            )
+            db.add(default_user)
+            db.flush()
+            logger.info("default_user_seeded", user_id=default_user.id)
+
         if db.query(Account).count() == 0:
             defaults = [
                 Account(name="支付宝", type=AccountType.alipay, default_currency="HKD"),
@@ -113,6 +132,8 @@ app.add_middleware(
 # ── Routers ──────────────────────────────────────────────────────────────────
 from app.routers import accounts, categories, transactions, reports, signal_webhook, users, ledgers  # noqa: E402
 from app.routers.currencies import router as currencies_router  # noqa: E402
+from app.routers.agent import router as agent_router  # noqa: E402
+from app.routers.upload import router as upload_router  # noqa: E402
 
 app.include_router(accounts.router, prefix="/api/v1")
 app.include_router(categories.router, prefix="/api/v1")
@@ -122,6 +143,8 @@ app.include_router(signal_webhook.router, prefix="/api/v1")
 app.include_router(currencies_router, prefix="/api/v1")
 app.include_router(users.router, prefix="/api/v1")
 app.include_router(ledgers.router, prefix="/api/v1")
+app.include_router(agent_router, prefix="/api/v1")
+app.include_router(upload_router, prefix="/api/v1")
 
 
 # ── Health check ─────────────────────────────────────────────────────────────

@@ -1,0 +1,37 @@
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { api } from '../../lib/api';
+
+interface Ledger {
+  id: number;
+  name: string;
+  currency: string;
+}
+
+export function LedgerSwitcher() {
+  const qc = useQueryClient();
+  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/?user_id=1') });
+
+  // For now, hardcoded user_id=1. In production, this would come from auth context.
+  const currentId = 1; // TODO: get from /ledgers/active
+
+  const switchLedger = useMutation({
+    mutationFn: (ledgerId: number) => api.post('/ledgers/switch?user_id=1', { ledger_id: ledgerId }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-sm text-gray-400">账本:</span>
+      <select
+        className="bg-surface-light border border-border text-sm rounded px-2 py-1 focus:outline-none focus:border-blue-500"
+        onChange={(e) => switchLedger.mutate(Number(e.target.value))}
+      >
+        {(ledgers || []).map((l) => (
+          <option key={l.id} value={l.id}>
+            {l.name} ({l.currency})
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}

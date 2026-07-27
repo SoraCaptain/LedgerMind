@@ -1,0 +1,55 @@
+"""LangGraph state definition for the LedgerMind agent."""
+
+from typing import Any, Optional
+
+from typing_extensions import TypedDict
+
+
+class LedgerGraphState(TypedDict, total=False):
+    # ── request ──
+    session_id: str
+    text: str                              # user message text
+    image_path: Optional[str]              # uploaded receipt image
+    sender: Optional[str]                  # Signal sender phone number
+
+    # ── user & ledger ──
+    user_id: Optional[int]
+    user_name: Optional[str]
+    current_ledger_id: Optional[int]
+    current_ledger_currency: Optional[str]
+    current_ledger_name: Optional[str]
+    has_any_ledger: bool
+
+    # ── intent ──
+    intent: Optional[str]
+    intent_confidence: Optional[float]
+    detected_currency: Optional[str]
+    currency_mismatch: bool
+    preliminary_data: dict[str, Any]
+
+    # ── memory ──
+    conversation_history: list[dict[str, Any]]
+    last_result: Optional[str]
+    memory_context: dict[str, Any]
+
+    # ── record / query paths ──
+    transaction_data: dict[str, Any]        # fields extracted for recording
+    missing_fields: list[str]
+    suggested_defaults: dict[str, Any]
+    query_result: Optional[Any]             # raw query output
+    report_result: Optional[Any]
+
+    # ── clarify (HITL) ──
+    asked_count: int
+    pending_interrupt_reason: Optional[str]
+    interrupt_payload: Optional[dict[str, Any]]
+
+    # ── critic ──
+    critic_decision: Optional[str]
+    critic_reason: Optional[str]
+    retry_count: int
+    max_retries: int
+
+    # ── final ──
+    reply: Optional[str]                    # text reply to user
+    task_id: Optional[str]

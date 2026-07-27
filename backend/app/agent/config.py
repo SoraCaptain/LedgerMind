@@ -1,0 +1,44 @@
+"""Agent configuration via environment variables, with sensible defaults."""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AgentSettings(BaseSettings):
+    # LLM
+    llm_api_url: str = "http://10.6.88.13:8002/v1"
+    embed_api_url: str = "http://10.6.88.13:8002/v1/embeddings"
+    model_name: str = "Qwen3-..."
+    llm_request_timeout: int = 120
+
+    # Vision (AIDI servers)
+    cv_server: str = "http://10.6.88.17:8200"
+    vlm_server: str = "http://10.6.88.13:8002"
+    vlm_model: str = "Qwen/Qwen3-VL-8B-Instruct"
+    cv_timeout: int = 60
+    vlm_timeout: int = 120
+
+    # Tool execution
+    tool_execution_mode: str = "hybrid"       # mcp_only | native_only | hybrid
+    vision_source: str = "mcp"                # mcp | native
+    enable_skills: bool = True
+    enable_md_skills: bool = False
+    md_skills_dir: str = "app/agent/skills/md_skills"
+
+    # Memory
+    memory_db_path: str = "data/memory/ledger_memory.sqlite3"
+    habit_lookback_days: int = 90
+    habit_cache_ttl_sec: int = 300
+
+    # Graph
+    pending_interrupt_ttl_min: int = 10
+
+    # Observability
+    enable_langfuse: bool = False
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = ""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_prefix="")
+
+
+settings = AgentSettings()

@@ -270,7 +270,8 @@ def _help_message() -> str:
 @router.post("/signal")
 async def signal_webhook(request: Request, db: Session = Depends(get_db)):
     """
-    Receive a Signal message, classify via LLM agent, route to handler, reply.
+    Receive a Signal message, route via agent graph, reply.
+    Falls back to legacy classify_message + switch if agent is unavailable.
     Always returns 200 so signal-cli-rest-api does not retry.
     """
     try:
@@ -289,6 +290,18 @@ async def signal_webhook(request: Request, db: Session = Depends(get_db)):
 
     logger.info("signal_message_received", sender=sender, text=text)
 
+    # ── Primary path: agent graph ──
+    try:
+        from app.agent.runtime import agent_runtime
+        if agent_runtime.app is not None:
+            result = await agent_runtime.chat(text=text, sender=sender)
+            reply_text = result.get("reply", "")
+            await _send_signal_reply(sender, reply_text)
+            return {"status": "ok", "intent": result.get("intent"), "via": "agent_graph"}
+    except Exception as exc:
+        logger.warning("agent_graph_failed", error=str(exc), sender=sender)
+
+    # ── Fallback: legacy classify_message path ──
     classified = classify_message(text, settings.LLM_API_URL)
     intent = classified.get("intent", "unknown")
     data = classified.get("data", {})

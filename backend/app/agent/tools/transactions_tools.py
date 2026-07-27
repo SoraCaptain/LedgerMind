@@ -1,0 +1,234 @@
+"""Transaction tools — record, query, update, delete with DB session."""
+
+import json
+from datetime import datetime
+from decimal import Decimal
+
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.database import SessionLocal
+from app.models.account import Account
+from app.models.ledger import Ledger
+from app.models.category import Category
+from app.models.transaction import Transaction, TransactionType
+from app.services.exchange_rate import get_rate
+
+
+def _get_session() -> Session:
+    """Get a short-lived DB session for tool execution."""
+    return SessionLocal()
+
+
+def _compute_base(original_amount: Decimal, currency: str, ledger_currency: str, manual_rate: Decimal | None = None):
+    """Quick base-amount computation helper."""
+    if currency == ledger_currency:
+        return None, original_amount
+    if manual_rate is not None:
+        return manual_rate, original_amount * manual_rate
+    fetched = get_rate(currency, ledger_currency)
+    if fetched is None:
+        fetched = 1.0  # fallback for tool — caller should handle
+    rate = Decimal(str(fetched))
+    return rate, original_amount * rate
+
+
+@tool
+def record_transaction(
+    tx_type: str,
+    ledger_id: int,
+    account_id: int,
+    original_amount: float,
+    currency: str,
+    category_id: int | None = None,
+    to_account_id: int | None = None,
+    exchange_rate: float | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    merchant: str | None = None,
+    notes: str | None = None,
+    foreign_currency: str | None = None,
+    foreign_currency_rate: float | None = None,
+    config: RunnableConfig | None = None,
+) -> str:
+    """
+    Record a new transaction in the specified ledger.
+
+    Use this tool when the user wants to record a transaction.
+    tx_type must be one of: expense, income, transfer.
+    When currency differs from the ledger currency, set foreign_currency and foreign_currency_rate.
+    For transfers, a to_account_id is required.
+    """
+    db = _get_session()
+    try:
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger:
+            return json.dumps({"error": f"Ledger {ledger_id} not found"})
+
+        if not db.get(Account, account_id):
+            return json.dumps({"error": f"Account {account_id} not found"})
+
+        if tx_type == "transfer" and to_account_id and not db.get(Account, to_account_id):
+            return json.dumps({"error": f"To-account {to_account_id} not found"})
+
+        amount = Decimal(str(original_amount))
+        er = Decimal(str(exchange_rate)) if exchange_rate else None
+        fxr = Decimal(str(foreign_currency_rate)) if foreign_currency_rate else None
+
+        computed_rate, base_amount = _compute_base(amount, currency.upper(), ledger.currency, er)
+
+        tx = Transaction(
+            type=tx_type,
+            ledger_id=ledger_id,
+            category_id=category_id,
+            account_id=account_id,
+            to_account_id=to_account_id,
+            original_amount=amount,
+            currency=currency.upper(),
+            exchange_rate=computed_rate,
+            base_amount=base_amount,
+            base_currency=ledger.currency,
+            title=title,
+            description=description,
+            merchant=merchant,
+            notes=notes,
+            foreign_currency=foreign_currency.upper() if foreign_currency else None,
+            foreign_currency_rate=fxr,
+        )
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
+        return json.dumps({"ok": True, "tx_id": tx.id, "base_amount": str(tx.base_amount), "base_currency": tx.base_currency})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def query_transactions(
+    ledger_id: int | None = None,
+    account_id: int | None = None,
+    category_id: int | None = None,
+    currency: str | None = None,
+    tx_type: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    limit: int = 20,
+    config: RunnableConfig | None = None,
+) -> str:
+    """
+    Query transactions with optional filters. Returns recent transactions sorted by date desc.
+
+    Use this tool when the user wants to see their transaction history, search for specific transactions,
+    or filter by date range, account, category, or type.
+    """
+    db = _get_session()
+    try:
+        q = db.query(Transaction)
+        if ledger_id:
+            q = q.filter(Transaction.ledger_id == ledger_id)
+        if account_id:
+            q = q.filter((Transaction.account_id == account_id) | (Transaction.to_account_id == account_id))
+        if category_id:
+            q = q.filter(Transaction.category_id == category_id)
+        if currency:
+            q = q.filter(Transaction.currency == currency.upper())
+        if tx_type:
+            q = q.filter(Transaction.type == tx_type)
+        if from_date:
+            q = q.filter(Transaction.created_at >= datetime.fromisoformat(from_date))
+        if to_date:
+            q = q.filter(Transaction.created_at <= datetime.fromisoformat(to_date))
+
+        txs = q.order_by(Transaction.created_at.desc()).limit(min(limit, 50)).all()
+        result = [
+            {
+                "id": t.id,
+                "type": t.type,
+                "amount": str(t.original_amount),
+                "currency": t.currency,
+                "base_amount": str(t.base_amount),
+                "base_currency": t.base_currency,
+                "title": t.title,
+                "merchant": t.merchant,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+            }
+            for t in txs
+        ]
+        return json.dumps(result, ensure_ascii=False, default=str)
+    finally:
+        db.close()
+
+
+@tool
+def update_transaction(
+    tx_id: int,
+    tx_type: str | None = None,
+    category_id: int | None = None,
+    original_amount: float | None = None,
+    currency: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    merchant: str | None = None,
+    notes: str | None = None,
+    config: RunnableConfig | None = None,
+) -> str:
+    """Update fields on an existing transaction. Pass only the fields you want to change."""
+    db = _get_session()
+    try:
+        tx = db.get(Transaction, tx_id)
+        if not tx:
+            return json.dumps({"error": f"Transaction {tx_id} not found"})
+
+        if tx_type:
+            tx.type = tx_type
+        if category_id is not None:
+            tx.category_id = category_id
+        if original_amount is not None:
+            tx.original_amount = Decimal(str(original_amount))
+        if currency:
+            tx.currency = currency.upper()
+            # Recalculate base_amount when currency changes
+            if currency != tx.base_currency:
+                rate, base = _compute_base(tx.original_amount, tx.currency, tx.base_currency)
+                tx.exchange_rate = rate
+                tx.base_amount = base
+        if title is not None:
+            tx.title = title
+        if description is not None:
+            tx.description = description
+        if merchant is not None:
+            tx.merchant = merchant
+        if notes is not None:
+            tx.notes = notes
+
+        db.commit()
+        db.refresh(tx)
+        return json.dumps({"ok": True, "tx_id": tx.id})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def delete_transaction(tx_id: int, config: RunnableConfig | None = None) -> str:
+    """Delete a transaction by its ID. Use with caution."""
+    db = _get_session()
+    try:
+        tx = db.get(Transaction, tx_id)
+        if not tx:
+            return json.dumps({"error": f"Transaction {tx_id} not found"})
+        db.delete(tx)
+        db.commit()
+        return json.dumps({"ok": True})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()

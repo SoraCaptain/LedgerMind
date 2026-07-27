@@ -41,6 +41,7 @@ def create_tables():
     import app.models.account  # noqa: F401
     import app.models.category  # noqa: F401
     import app.models.transaction  # noqa: F401
+    import app.models.budget  # noqa: F401
 
     Base.metadata.create_all(bind=_test_engine)
 

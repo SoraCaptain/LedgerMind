@@ -17,6 +17,7 @@ import app.models.ledger  # noqa: F401, E402
 import app.models.account  # noqa: F401, E402
 import app.models.category  # noqa: F401, E402
 import app.models.transaction  # noqa: F401, E402
+import app.models.budget  # noqa: F401, E402
 
 # this is the Alembic Config object
 config = context.config

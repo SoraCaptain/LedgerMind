@@ -1,0 +1,92 @@
+"""Ledger tools — create, list, active, switch."""
+
+import json
+
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+from sqlalchemy.orm import Session
+
+from app.database import SessionLocal
+from app.models.ledger import Ledger
+from app.models.user import User
+
+
+def _sess() -> Session:
+    return SessionLocal()
+
+
+@tool
+def create_ledger_tool(name: str, currency: str, user_id: int, config: RunnableConfig | None = None) -> str:
+    """
+    Create a new ledger for the specified user. Each ledger has one immutable currency.
+    If this is the user's first ledger, it will be auto-set as the active ledger.
+    """
+    db = _sess()
+    try:
+        existing = db.query(Ledger).filter(Ledger.owner_id == user_id, Ledger.name == name).first()
+        if existing:
+            return json.dumps({"error": f"Ledger '{name}' already exists"})
+
+        ledger = Ledger(owner_id=user_id, name=name, currency=currency.upper())
+        db.add(ledger)
+        db.flush()
+
+        user = db.get(User, user_id)
+        if user and user.last_ledger_id is None:
+            user.last_ledger_id = ledger.id
+            db.add(user)
+
+        db.commit()
+        db.refresh(ledger)
+        return json.dumps({"ok": True, "ledger_id": ledger.id, "name": ledger.name, "currency": ledger.currency})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def list_ledgers_tool(user_id: int, config: RunnableConfig | None = None) -> str:
+    """List all ledgers owned by a user."""
+    db = _sess()
+    try:
+        ledgers = db.query(Ledger).filter(Ledger.owner_id == user_id).all()
+        result = [{"id": l.id, "name": l.name, "currency": l.currency} for l in ledgers]
+        return json.dumps(result, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+@tool
+def get_active_ledger_tool(user_id: int, config: RunnableConfig | None = None) -> str:
+    """Get the user's currently active ledger."""
+    db = _sess()
+    try:
+        user = db.get(User, user_id)
+        if not user or not user.last_ledger_id:
+            return json.dumps({"error": "No active ledger"})
+        ledger = db.get(Ledger, user.last_ledger_id)
+        if not ledger:
+            return json.dumps({"error": "Active ledger not found"})
+        return json.dumps({"ledger_id": ledger.id, "name": ledger.name, "currency": ledger.currency})
+    finally:
+        db.close()
+
+
+@tool
+def switch_ledger_tool(ledger_id: int, user_id: int, config: RunnableConfig | None = None) -> str:
+    """Switch the user's active ledger to a different one."""
+    db = _sess()
+    try:
+        user = db.get(User, user_id)
+        if not user:
+            return json.dumps({"error": "User not found"})
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger or ledger.owner_id != user_id:
+            return json.dumps({"error": "Ledger not found"})
+        user.last_ledger_id = ledger_id
+        db.commit()
+        return json.dumps({"ok": True, "ledger_id": ledger_id, "name": ledger.name, "currency": ledger.currency})
+    finally:
+        db.close()
