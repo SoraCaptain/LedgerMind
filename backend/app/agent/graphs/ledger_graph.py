@@ -93,7 +93,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 
 2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
 3. report_summary → {{"period":"today|week|month|year"}}
-4. create_account → {{"name":"","type":"bank|alipay|...","currency":""}}
+4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":""}}
 5. manage_categories → {{"action":"create|list","name":"","type":"expense|income|transfer"}}
 6. add_currency → {{"code":"","name":""}}
 7. exchange_rate_query → {{"from_currency":"","to_currency":""}}
@@ -105,6 +105,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 13. budget_status → {{"period":"202607"}}      (check budget vs actual)
 14. update_or_delete_transaction → {{"action":"update|delete","tx_id":1,"updates":{{"title":"...","amount":50}}}}
 15. parse_receipt → {{}}  (当用户发送了图片或提到图片时触发。data为空，实际字段从OCR/VLM提取)
+16. create_ledger → {{"name":"账本名称","currency":"3位货币码"}}  (用户想创建/新建/添加账本时触发。从自然语言提取账本名字和3位货币码；自然语言映射：日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP)
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 
@@ -239,6 +240,8 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         cur = (data.get("currency") or ledger_currency).upper()
         tx_type = data.get("type", "expense")
         ledger_id = state.get("current_ledger_id")
+        if not ledger_id:
+            return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
 
         acc_name = data.get("account", "")
         account = db.query(Account).filter(Account.name == acc_name).first()
@@ -623,6 +626,95 @@ OCR文本：
         db.close()
 
 
+async def create_ledger_node(state: LedgerGraphState) -> dict:
+    """Create a new ledger for the user. Uses HITL when name/currency are missing."""
+    data = state.get("preliminary_data", {}) or {}
+    user_id = state.get("user_id")
+    asked = state.get("asked_count", 0)
+    name = (data.get("name") or "").strip()
+    currency = (data.get("currency") or "").strip().upper()
+
+    # Safety valve: too many retries
+    if asked > 3:
+        return {"reply": "创建账本需要名称和货币码。请重新说一次，例如「创建账本 日常 HKD」"}
+
+    # HITL round: missing name
+    if not name:
+        return {
+            "__interrupt__": "好的，告诉我账本名称和货币码，例如「日常 HKD」或「旅行 JPY」",
+            "intent": "create_ledger",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # HITL round: invalid currency (must be exactly 3 uppercase letters)
+    if len(currency) != 3:
+        return {
+            "__interrupt__": f"账本「{name}」用哪种货币？给我3位货币码，例如 HKD / CNY / USD / JPY",
+            "intent": "create_ledger",
+            "preliminary_data": {**data, "name": name},
+            "asked_count": asked + 1,
+        }
+
+    # Execute: create ledger + seed default categories + auto-activate first ledger
+    from app.database import SessionLocal
+    from app.models.ledger import Ledger
+    from app.models.user import User
+    from app.models.category import Category, CategoryType
+
+    db = SessionLocal()
+    try:
+        existing = db.query(Ledger).filter(
+            Ledger.owner_id == user_id, Ledger.name == name
+        ).first()
+        if existing:
+            return {"reply": f"账本「{name}」已存在，无需重建。可以用「切换账本 {name}」激活。"}
+
+        ledger = Ledger(owner_id=user_id, name=name, currency=currency)
+        db.add(ledger)
+        db.flush()
+
+        # Seed default categories, skipping any that already exist for this user
+        default_pairs = [
+            ("饮食", CategoryType.expense), ("交通", CategoryType.expense),
+            ("购物", CategoryType.expense), ("娱乐", CategoryType.expense),
+            ("住房", CategoryType.expense), ("医疗", CategoryType.expense),
+            ("教育", CategoryType.expense), ("旅行", CategoryType.expense),
+            ("工资", CategoryType.income), ("奖金", CategoryType.income),
+            ("投资收益", CategoryType.income), ("转账", CategoryType.transfer),
+        ]
+        existing_names = {
+            r[0] for r in db.query(Category.name).filter(
+                Category.user_id == user_id,
+                Category.name.in_([p[0] for p in default_pairs]),
+            ).all()
+        }
+        for name, ctype in default_pairs:
+            if name not in existing_names:
+                db.add(Category(user_id=user_id, name=name, type=ctype))
+
+        # Auto-activate if first ledger
+        u = db.get(User, user_id)
+        if u and u.last_ledger_id is None:
+            u.last_ledger_id = ledger.id
+            db.add(u)
+
+        db.commit()
+        db.refresh(ledger)
+
+        return {
+            "reply": f"✅ 账本 [{name}] ({currency}) 已创建，默认分类也已就绪。\n现在可以记账了！比如「支出 饮食 50 {currency} 支付宝」",
+            "current_ledger_id": ledger.id,
+            "current_ledger_name": name,
+            "current_ledger_currency": currency,
+        }
+    except Exception as e:
+        db.rollback()
+        return {"reply": f"创建账本失败: {e}"}
+    finally:
+        db.close()
+
+
 async def tool_node(state: LedgerGraphState) -> dict:
     intent = state.get("intent", "")
     data = state.get("preliminary_data", {})
@@ -683,6 +775,7 @@ def route_by_intent(state: LedgerGraphState) -> str:
         "budget_status": "budget_node",
         "update_or_delete_transaction": "update_or_delete",
         "parse_receipt": "parse_receipt",
+        "create_ledger": "create_ledger",
         "create_account": "tool_node",
         "manage_categories": "tool_node",
         "add_currency": "tool_node",
@@ -708,6 +801,7 @@ async def build_ledger_graph():
     graph.add_node("budget_node", budget_node)
     graph.add_node("update_or_delete", update_or_delete_node)
     graph.add_node("parse_receipt", parse_receipt_node)
+    graph.add_node("create_ledger", create_ledger_node)
     graph.add_node("tool_node", tool_node)
 
     graph.set_entry_point("intent_classifier")
@@ -719,9 +813,10 @@ async def build_ledger_graph():
         "budget_node": "budget_node",
         "update_or_delete": "update_or_delete",
         "parse_receipt": "parse_receipt",
+        "create_ledger": "create_ledger",
         "tool_node": "tool_node",
     })
-    for n in ["record_transaction", "query_transactions", "report_summary", "report_period", "budget_node", "update_or_delete", "parse_receipt", "tool_node"]:
+    for n in ["record_transaction", "query_transactions", "report_summary", "report_period", "budget_node", "update_or_delete", "parse_receipt", "create_ledger", "tool_node"]:
         graph.add_edge(n, END)
 
     return graph.compile()

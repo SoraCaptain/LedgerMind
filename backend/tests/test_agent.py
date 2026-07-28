@@ -85,8 +85,9 @@ class TestAgentHITL:
         result = await app.ainvoke(state)
         assert "__interrupt__" in result or "reply" in result
 
+    @require_llm
     async def test_no_ledger_bootstrap(self):
-        """User without ledger gets pending state in runtime (no LLM needed)."""
+        """User without ledger gets soft prompt + pending state (now via LLM classifier)."""
         from app.agent.runtime import agent_runtime
         if agent_runtime.app is None:
             await agent_runtime.initialize()
@@ -94,3 +95,48 @@ class TestAgentHITL:
         agent_runtime._pending.pop("99999", None)
         result = await agent_runtime.chat(text="hello", user_id=99999)
         assert "账本" in result["reply"] or "pending" in result or result.get("intent") is not None
+
+    @require_llm
+    async def test_first_message_explicit_create_ledger(self):
+        """User's first message is 「创建账本 测试 HKD」 — graph creates ledger directly."""
+        from app.agent.runtime import agent_runtime
+        from app.database import SessionLocal
+        from app.models.ledger import Ledger
+
+        if agent_runtime.app is None:
+            await agent_runtime.initialize()
+
+        uid = "99998"
+        agent_runtime._pending.pop(uid, None)
+
+        result = await agent_runtime.chat(text="创建账本 测试 HKD", user_id=99998)
+        assert result.get("intent") == "create_ledger"
+        assert "已创建" in result["reply"]
+
+        # Verify ledger exists in DB
+        db = SessionLocal()
+        try:
+            ledger = db.query(Ledger).filter(Ledger.owner_id == 99998).first()
+            assert ledger is not None
+            assert ledger.name == "测试"
+            assert ledger.currency == "HKD"
+        finally:
+            db.close()
+
+    @require_llm
+    async def test_first_message_record_intent_gets_soft_prompt(self):
+        """User with no ledger saying 「支出 午餐 50 HKD」 gets soft prompt + pending."""
+        from app.agent.runtime import agent_runtime
+
+        if agent_runtime.app is None:
+            await agent_runtime.initialize()
+
+        uid = "99997"
+        agent_runtime._pending.pop(uid, None)
+
+        result = await agent_runtime.chat(text="支出 午餐 50 HKD 支付宝", user_id=99997)
+        # Should get soft prompt, not the old canned one
+        assert "账本" in result["reply"]
+        assert result.get("pending") is True
+        # Should NOT be create_ledger intent
+        assert result.get("intent") != "create_ledger"

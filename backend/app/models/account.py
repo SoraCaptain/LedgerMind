@@ -1,7 +1,8 @@
 import enum
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import String, Enum, DateTime, Text, Integer
+from sqlalchemy import String, Enum, DateTime, Text, Integer, Numeric
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -14,7 +15,9 @@ class AccountType(str, enum.Enum):
     wechat = "wechat"
     cash = "cash"
     bank = "bank"
+    savings_card = "savings_card"
     other = "other"
+    investment = "investment"
 
 
 class Account(Base):
@@ -27,6 +30,9 @@ class Account(Base):
     )
     default_currency: Mapped[str] = mapped_column(
         String(3), nullable=False, server_default="CNY"
+    )
+    balance: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0.00")
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

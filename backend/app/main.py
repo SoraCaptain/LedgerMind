@@ -39,6 +39,7 @@ def _create_tables() -> None:
     import app.models.user  # noqa: F401
     import app.models.ledger  # noqa: F401
     import app.models.account  # noqa: F401
+    import app.models.balance_adjustment  # noqa: F401
     import app.models.category  # noqa: F401
     import app.models.currency  # noqa: F401
     import app.models.transaction  # noqa: F401

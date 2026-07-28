@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Optional
 
 from pydantic import BaseModel, field_validator
@@ -10,6 +11,7 @@ class AccountBase(BaseModel):
     name: str
     type: AccountType
     default_currency: str = "CNY"
+    balance: Decimal = Decimal("0.00")
     notes: Optional[str] = None
 
     @field_validator("default_currency")

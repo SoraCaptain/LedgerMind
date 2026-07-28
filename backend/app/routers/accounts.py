@@ -1,12 +1,14 @@
 from typing import List
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.account import Account
+from app.models.balance_adjustment import BalanceAdjustment
 from app.schemas.account import AccountCreate, AccountRead, AccountUpdate
+from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 logger = structlog.get_logger()
@@ -64,3 +66,65 @@ def delete_account(account_id: int, db: Session = Depends(get_db)):
     db.delete(account)
     db.commit()
     logger.info("account_deleted", account_id=account_id)
+
+
+# ── Balance adjustment ────────────────────────────────────────────────────────
+
+@router.post("/{account_id}/adjust-balance", response_model=AccountRead)
+def adjust_balance(
+    account_id: int,
+    payload: BalanceAdjustmentCreate,
+    adjusted_by: str = Query(default="manual", description="Who made this adjustment"),
+    db: Session = Depends(get_db),
+):
+    """Adjust an account's balance with an audit trail record."""
+    account = db.get(Account, account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    previous = account.balance
+    new = previous + payload.amount
+
+    adjustment = BalanceAdjustment(
+        account_id=account_id,
+        amount=payload.amount,
+        previous_balance=previous,
+        new_balance=new,
+        reason=payload.reason,
+        adjusted_by=adjusted_by,
+    )
+    db.add(adjustment)
+    account.balance = new
+    db.commit()
+    db.refresh(account)
+
+    logger.info(
+        "balance_adjusted",
+        account_id=account_id,
+        amount=str(payload.amount),
+        previous=str(previous),
+        new=str(new),
+        adjusted_by=adjusted_by,
+    )
+    return account
+
+
+@router.get("/{account_id}/adjustments", response_model=List[BalanceAdjustmentRead])
+def list_adjustments(
+    account_id: int,
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    """List all balance adjustments for an account."""
+    account = db.get(Account, account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return (
+        db.query(BalanceAdjustment)
+        .filter(BalanceAdjustment.account_id == account_id)
+        .order_by(BalanceAdjustment.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )

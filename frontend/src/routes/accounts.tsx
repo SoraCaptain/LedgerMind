@@ -10,7 +10,7 @@ export function Accounts() {
   const create = useMutation({ mutationFn: (b: any) => api.post('/accounts/', b), onSuccess: () => { qc.invalidateQueries({ queryKey: ['accounts'] }); setForm({ name: '', type: 'bank', default_currency: 'HKD', notes: '' }); } });
   const del = useMutation({ mutationFn: (id: number) => api.del(`/accounts/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ['accounts'] }) });
 
-  const types = ['bank', 'alipay', 'wechat', 'cash', 'credit_card', 'debit_card', 'other'];
+  const types = ['bank', 'alipay', 'wechat', 'cash', 'credit_card', 'debit_card', 'savings_card', 'investment', 'other'];
 
   return (
     <div className="space-y-6">

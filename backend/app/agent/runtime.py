@@ -79,16 +79,30 @@ class LedgerGraphRuntime:
             saved["text"] = text  # user's answer is the new "text"
             saved["conversation_history"] = mem.get_conversation_history()
 
-            if step == "no_ledger":
-                # User replied with ledger name+currency → create it
-                return await self._create_ledger_from_answer(saved, text, mem, user_id)
-
-            # Re-run graph with saved state for other interrupt types
+            # Re-run graph with saved state for all interrupt types (including create_ledger)
             try:
                 result = await self.app.ainvoke(saved)
-                reply = result.get("reply", "完成。")
-                mem.add_assistant_message(reply)
-                return {"reply": reply, "intent": result.get("intent"), "ledger_id": current_ledger_id}
+                if result.get("__interrupt__"):
+                    saved_state = {
+                        "text": text,
+                        "intent": result.get("intent"),
+                        "preliminary_data": result.get("preliminary_data", {}),
+                        "user_id": user_id,
+                        "current_ledger_id": saved.get("current_ledger_id"),
+                        "current_ledger_currency": saved.get("current_ledger_currency"),
+                        "current_ledger_name": saved.get("current_ledger_name"),
+                        "conversation_history": mem.get_conversation_history(),
+                        "has_any_ledger": saved.get("has_any_ledger", False),
+                        "retry_count": 0,
+                        "max_retries": 2,
+                        "asked_count": result.get("asked_count", 0) + 1,
+                    }
+                    self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify")}
+                    reply = result.get("__interrupt__", "请提供更多信息。")
+                else:
+                    reply = result.get("reply", "完成。")
+                    mem.add_assistant_message(reply)
+                return {"reply": reply, "intent": result.get("intent"), "ledger_id": saved.get("current_ledger_id")}
             except Exception as e:
                 return {"reply": f"处理失败: {e}"}
 
@@ -102,12 +116,53 @@ class LedgerGraphRuntime:
             "retry_count": 0, "max_retries": 2, "asked_count": 0,
         }
 
-        # Handle no-ledger bootstrap inline (no graph node needed)
+        # Handle no-ledger: let the graph classify & route.
+        # If user explicitly asks to create_ledger, create_ledger_node handles it
+        # (with HITL if name/currency missing). For all other intents, give a soft
+        # prompt and keep pending for the user's next reply.
         if not has_ledger:
-            self._pending[uid] = {"state": initial_state, "step": "no_ledger"}
-            reply = "👋 欢迎使用 LedgerMind！你还没有账本。\n请告诉我账本名称和货币，例如：\n`日常 HKD`"
-            mem.add_assistant_message(reply)
-            return {"reply": reply, "pending": True, "intent": "help"}
+            try:
+                result = await self.app.ainvoke(initial_state)
+            except Exception as e:
+                return {"reply": f"处理错误: {e}"}
+
+            intent = result.get("intent")
+            # If graph produced a reply or interrupt, surface it
+            if result.get("__interrupt__"):
+                saved_state = {
+                    "text": text,
+                    "intent": intent,
+                    "preliminary_data": result.get("preliminary_data", {}),
+                    "user_id": user_id,
+                    "current_ledger_id": result.get("current_ledger_id"),
+                    "current_ledger_currency": result.get("current_ledger_currency"),
+                    "current_ledger_name": result.get("current_ledger_name"),
+                    "conversation_history": mem.get_conversation_history(),
+                    "has_any_ledger": has_ledger,
+                    "retry_count": 0,
+                    "max_retries": 2,
+                    "asked_count": result.get("asked_count", 0) + 1,
+                }
+                self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger"}
+                reply = result.get("__interrupt__", "请提供更多信息。")
+                mem.add_assistant_message(reply)
+                return {"reply": reply, "pending": True, "intent": intent}
+
+            if intent == "create_ledger":
+                # Graph handled it and returned a reply (no interrupt needed)
+                reply = result.get("reply", "完成。")
+                mem.add_assistant_message(reply)
+                return {"reply": reply, "intent": intent,
+                        "ledger_id": result.get("current_ledger_id") or current_ledger_id}
+
+            # Non-create-ledger intent: soft prompt, keep pending
+            soft_reply = (
+                "👋 你还没有账本——直接告诉我名称和货币即可创建，例如\n"
+                "「创建账本 日常 HKD」或「建一本旅行账本，用日元」"
+            )
+            self._pending[uid] = {"state": initial_state, "step": "create_ledger"}
+            mem.add_assistant_message(soft_reply)
+            return {"reply": soft_reply, "pending": True, "intent": intent or "help"}
 
         # Auto-select ledger if active one not set
         if current_ledger_id is None:
@@ -155,52 +210,9 @@ class LedgerGraphRuntime:
             return {"reply": reply, "intent": result.get("intent"),
                     "confidence": result.get("intent_confidence"),
                     "pending": uid in self._pending,
-                    "ledger_id": initial_state.get("current_ledger_id")}
+                    "ledger_id": result.get("current_ledger_id") or initial_state.get("current_ledger_id")}
         except Exception as e:
             return {"reply": f"处理错误: {e}"}
-
-    async def _create_ledger_from_answer(self, state: dict, answer: str, mem: MemoryManager, user_id: int) -> dict:
-        """Create a ledger from the user's answer to the bootstrap prompt."""
-        parts = answer.strip().split()
-        name = parts[0] if parts else "Default"
-        currency = parts[1].upper() if len(parts) > 1 else "HKD"
-
-        from app.models.ledger import Ledger
-        from app.models.user import User
-        from app.models.category import Category, CategoryType
-
-        db = SessionLocal()
-        try:
-            ledger = Ledger(owner_id=user_id, name=name, currency=currency)
-            db.add(ledger)
-            db.flush()
-
-            defaults = [
-                Category(user_id=user_id, name=n, type=t) for n, t in [
-                    ("饮食", CategoryType.expense), ("交通", CategoryType.expense),
-                    ("购物", CategoryType.expense), ("娱乐", CategoryType.expense),
-                    ("住房", CategoryType.expense), ("医疗", CategoryType.expense),
-                    ("教育", CategoryType.expense), ("旅行", CategoryType.expense),
-                    ("工资", CategoryType.income), ("奖金", CategoryType.income),
-                    ("投资收益", CategoryType.income), ("转账", CategoryType.transfer),
-                ]
-            ]
-            for c in defaults:
-                db.add(c)
-
-            u = db.get(User, user_id)
-            if u:
-                u.last_ledger_id = ledger.id
-            db.commit()
-
-            reply = f"✅ 账本 [{name}] ({currency}) 已创建，默认分类也已就绪。\n现在可以记账了！比如「支出 饮食 50 {currency} 支付宝」"
-            mem.add_assistant_message(reply)
-            return {"reply": reply, "ledger_id": ledger.id, "ledger_name": name, "ledger_currency": currency}
-        except Exception as e:
-            db.rollback()
-            return {"reply": f"创建账本失败: {e}"}
-        finally:
-            db.close()
 
 
 agent_runtime = LedgerGraphRuntime()

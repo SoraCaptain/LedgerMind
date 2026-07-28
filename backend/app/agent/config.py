@@ -5,13 +5,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class AgentSettings(BaseSettings):
     # LLM
-    llm_api_url: str = "http://10.6.88.13:8002/v1"
-    embed_api_url: str = "http://10.6.88.13:8002/v1/embeddings"
-    model_name: str = "Qwen3-..."
+    llm_api_url: str = "http://10.6.88.13:8003/v1"
+    embed_api_url: str = "http://10.6.88.13:8001/v1/embeddings"
+    model_name: str = "Qwen/Qwen3.6-35B-A3B"
     llm_request_timeout: int = 120
 
     # Vision (AIDI servers)
-    cv_server: str = "http://10.6.88.17:8200"
+    cv_server: str = "http://10.6.88.52:8200"
     vlm_server: str = "http://10.6.88.13:8002"
     vlm_model: str = "Qwen/Qwen3-VL-8B-Instruct"
     cv_timeout: int = 60
