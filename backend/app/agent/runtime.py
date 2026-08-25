@@ -82,7 +82,7 @@ class LedgerGraphRuntime:
             # Re-run graph with saved state for all interrupt types (including create_ledger)
             try:
                 result = await self.app.ainvoke(saved)
-                if result.get("__interrupt__"):
+                if result.get("pending_interrupt_reason"):
                     saved_state = {
                         "text": text,
                         "intent": result.get("intent"),
@@ -98,7 +98,7 @@ class LedgerGraphRuntime:
                         "asked_count": result.get("asked_count", 0) + 1,
                     }
                     self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify")}
-                    reply = result.get("__interrupt__", "请提供更多信息。")
+                    reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 else:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
@@ -128,7 +128,7 @@ class LedgerGraphRuntime:
 
             intent = result.get("intent")
             # If graph produced a reply or interrupt, surface it
-            if result.get("__interrupt__"):
+            if result.get("pending_interrupt_reason"):
                 saved_state = {
                     "text": text,
                     "intent": intent,
@@ -144,7 +144,7 @@ class LedgerGraphRuntime:
                     "asked_count": result.get("asked_count", 0) + 1,
                 }
                 self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger"}
-                reply = result.get("__interrupt__", "请提供更多信息。")
+                reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 mem.add_assistant_message(reply)
                 return {"reply": reply, "pending": True, "intent": intent}
 
@@ -185,7 +185,7 @@ class LedgerGraphRuntime:
             result = await self.app.ainvoke(initial_state)
 
             # Check if the graph requested clarification (manual interrupt flag)
-            if result.get("__interrupt__"):
+            if result.get("pending_interrupt_reason"):
                 # Not a real langgraph interrupt — just a dict we set in the node
                 saved_state = {
                     "text": text,
@@ -202,7 +202,7 @@ class LedgerGraphRuntime:
                     "asked_count": result.get("asked_count", 0) + 1,
                 }
                 self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify")}
-                reply = result.get("__interrupt__", "请提供更多信息。")
+                reply = result.get("pending_interrupt_reason", "请提供更多信息。")
             else:
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)

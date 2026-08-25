@@ -217,3 +217,9 @@ backend/.venv/
 frontend/.venv/
 
 .codegraph/.gitignore
+uploads/
+
+frontend/node_modules/*
+
+backend/data/*
+backend/uv.lock

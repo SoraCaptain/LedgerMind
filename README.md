@@ -16,8 +16,8 @@ uv run uvicorn app.main:app --reload
 
 Step 3 — Run the frontend:
 cd frontend
-uv run streamlit run app.py
-# → http://127.0.0.1:8501
+npm run dev
+# → http://127.0.0.1:5173
 
 Tests (no DB needed):
 cd backend

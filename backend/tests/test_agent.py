@@ -16,6 +16,43 @@ require_llm = pytest.mark.skipif(
 )
 
 
+class _FakeLLM:
+    """Minimal stand-in for the ChatOpenAI client — returns canned classifier JSON."""
+
+    def __init__(self, payload: str):
+        self.payload = payload
+
+    async def ainvoke(self, messages):
+        class _Resp:
+            content = self.payload
+
+        return _Resp()
+
+
+def _patch_llm(monkeypatch, payload: str):
+    monkeypatch.setattr(
+        "app.agent.graphs.ledger_graph.get_text_llm",
+        lambda temperature=0.0: _FakeLLM(payload),
+    )
+
+
+def _base_state(**overrides) -> LedgerGraphState:
+    base: dict = {
+        "text": "hello",
+        "user_id": 1,
+        "current_ledger_id": 1,
+        "current_ledger_currency": "HKD",
+        "current_ledger_name": "Test",
+        "has_any_ledger": True,
+        "conversation_history": [],
+        "retry_count": 0,
+        "max_retries": 2,
+        "asked_count": 0,
+    }
+    base.update(overrides)
+    return LedgerGraphState(**base)  # type: ignore[call-arg]
+
+
 class TestAgentGraph:
     """Smoke tests for the LangGraph agent."""
 
@@ -60,13 +97,42 @@ class TestAgentGraph:
         assert result["intent"] in ("record_transaction", "help")
         assert "preliminary_data" in result
 
+    async def test_low_confidence_input_returns_help_not_crash(self, monkeypatch):
+        """Regression: unrecognized input (e.g. 「修改八达通余额」) must not raise
+        InvalidUpdateError "Must write to at least one of [...]"."""
+        _patch_llm(
+            monkeypatch,
+            '{"intent": "help", "confidence": 0.2, "data": {}, '
+            '"detected_currency": null, "currency_mismatch": false}',
+        )
+        app = await build_ledger_graph()
+        result = await app.ainvoke(
+            _base_state(text="修改八达通余额", intent="help", intent_confidence=0.2)
+        )
+        assert "reply" in result
+        assert len(result["reply"]) > 0
+
+    async def test_missing_amount_surfaces_pending_interrupt(self, monkeypatch):
+        """Regression: HITL marker must survive langgraph 0.1.5 output filtering —
+        a record with no amount asks for it instead of silently returning 完成。."""
+        _patch_llm(
+            monkeypatch,
+            '{"intent": "record_transaction", "confidence": 0.95, '
+            '"data": {"type": "expense", "category": "饮食"}, '
+            '"detected_currency": null, "currency_mismatch": false}',
+        )
+        app = await build_ledger_graph()
+        result = await app.ainvoke(_base_state(text="记录午餐"))
+        assert result.get("pending_interrupt_reason") is not None
+        assert result.get("intent") == "record_transaction"
+
 
 class TestAgentHITL:
     """Manual HITL flow tests."""
 
     @require_llm
     async def test_missing_amount_triggers_interrupt(self):
-        """When amount is empty, graph returns __interrupt__."""
+        """When amount is empty, graph returns pending_interrupt_reason."""
         app = await build_ledger_graph()
         state: LedgerGraphState = {
             "text": "饮食 支付宝",
@@ -83,7 +149,7 @@ class TestAgentHITL:
             "preliminary_data": {"type": "expense", "category": "饮食", "account": "支付宝"},
         }
         result = await app.ainvoke(state)
-        assert "__interrupt__" in result or "reply" in result
+        assert "pending_interrupt_reason" in result or "reply" in result
 
     @require_llm
     async def test_no_ledger_bootstrap(self):

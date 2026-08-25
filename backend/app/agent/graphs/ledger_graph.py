@@ -155,7 +155,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     amount = data.get("amount")
     if amount is None or float(amount) <= 0:
         return {
-            "__interrupt__": "这笔的金额是多少？",
+            "pending_interrupt_reason": "这笔的金额是多少？",
             "intent": "record_transaction",
             "preliminary_data": data,
         }
@@ -166,7 +166,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     account = data.get("account")
     if not account:
         return {
-            "__interrupt__": "用哪个账户付款？",
+            "pending_interrupt_reason": "用哪个账户付款？",
             "intent": "record_transaction",
             "preliminary_data": data,
         }
@@ -177,7 +177,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if asked == 0:
             # First ask: want to switch or keep?
             return {
-                "__interrupt__": (
+                "pending_interrupt_reason": (
                     f"当前账本是 {ledger_currency}，你输入了 {currency}。是要：\n"
                     f"① 保留 {currency} 记账（给汇率）\n"
                     f"② 我去查实时汇率给你确认\n"
@@ -193,7 +193,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             user_answer = state.get("text", "").strip()
             if user_answer in ("1", "①"):
                 return {
-                    "__interrupt__": f"请输入 {currency}→{ledger_currency} 的汇率：",
+                    "pending_interrupt_reason": f"请输入 {currency}→{ledger_currency} 的汇率：",
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "user_choice": "user_rate"},
                     "asked_count": 2,
@@ -204,14 +204,13 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 if rate is None:
                     return {"reply": f"无法获取 {currency}→{ledger_currency} 汇率", "intent": "record_transaction"}
                 return {
-                    "__interrupt__": f"{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
+                    "pending_interrupt_reason": f"{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
                     "asked_count": 2,
                 }
             elif user_answer in ("3", "③"):
-                state["redirect_intent"] = "switch_ledger"
-                return {"redirect_intent": "switch_ledger", "intent": "record_transaction"}
+                return {"reply": "好的，请发送「切换账本 <名称>」切换到其他账本。", "intent": "record_transaction"}
         elif asked >= 2:
             # Confirm rate
             user_answer = state.get("text", "").strip()
@@ -222,7 +221,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     data["foreign_currency"] = currency
                     data["foreign_currency_rate"] = rate
                 except ValueError:
-                    return {"__interrupt__": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}
+                    return {"pending_interrupt_reason": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}
             elif data.get("user_choice") == "agent_rate":
                 if user_answer.lower() not in ("yes", "y", "是", "确认", "ok"):
                     return {"reply": "已取消该笔记账。"}
@@ -547,7 +546,7 @@ OCR文本：
             "intent": "parse_receipt",
             "preliminary_data": fields,
             "asked_count": 1,
-            "__interrupt__": _build_receipt_clarify(fields, ledger_currency),
+            "pending_interrupt_reason": _build_receipt_clarify(fields, ledger_currency),
         }
 
     # Step 3: User responded to clarify questions — parse their answer
@@ -575,7 +574,7 @@ OCR文本：
             "intent": "parse_receipt",
             "preliminary_data": fields,
             "asked_count": asked + 1,
-            "__interrupt__": "我仍然无法确定消费金额。请直接告诉我这笔消费的金额（如 145 HKD）：",
+            "pending_interrupt_reason": "我仍然无法确定消费金额。请直接告诉我这笔消费的金额（如 145 HKD）：",
         }
 
     # Step 5: Record the transaction
@@ -592,7 +591,11 @@ OCR文本：
             account = db.query(Account).first()  # fallback to first account
         if not account:
             db.close()
-            return {"__interrupt__": "请先创建一个账户（如「新建账户 支付宝 支付宝 CNY」），我再帮你记账。"}
+            return {
+                "pending_interrupt_reason": "请先创建一个账户（如「新建账户 支付宝 支付宝 CNY」），我再帮你记账。",
+                "intent": "parse_receipt",
+                "preliminary_data": fields,
+            }
 
         # Find category
         cat_name = fields.get("category", "其它")
@@ -641,7 +644,7 @@ async def create_ledger_node(state: LedgerGraphState) -> dict:
     # HITL round: missing name
     if not name:
         return {
-            "__interrupt__": "好的，告诉我账本名称和货币码，例如「日常 HKD」或「旅行 JPY」",
+            "pending_interrupt_reason": "好的，告诉我账本名称和货币码，例如「日常 HKD」或「旅行 JPY」",
             "intent": "create_ledger",
             "preliminary_data": data,
             "asked_count": asked + 1,
@@ -650,7 +653,7 @@ async def create_ledger_node(state: LedgerGraphState) -> dict:
     # HITL round: invalid currency (must be exactly 3 uppercase letters)
     if len(currency) != 3:
         return {
-            "__interrupt__": f"账本「{name}」用哪种货币？给我3位货币码，例如 HKD / CNY / USD / JPY",
+            "pending_interrupt_reason": f"账本「{name}」用哪种货币？给我3位货币码，例如 HKD / CNY / USD / JPY",
             "intent": "create_ledger",
             "preliminary_data": {**data, "name": name},
             "asked_count": asked + 1,
@@ -719,9 +722,11 @@ async def tool_node(state: LedgerGraphState) -> dict:
     intent = state.get("intent", "")
     data = state.get("preliminary_data", {})
 
-    # If the classifier already produced a reply (low-confidence, etc), keep it
+    # If the classifier already produced a reply (low-confidence, etc), keep it.
+    # NOTE: must write a real state key — langgraph 0.1.5 rejects empty updates
+    # ("Must write to at least one of [...]").
     if intent == "help" and state.get("reply"):
-        return {}
+        return {"reply": state.get("reply")}
 
     if intent == "create_account":
         from app.agent.tools.accounts_tools import create_account_tool

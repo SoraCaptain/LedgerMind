@@ -77,24 +77,27 @@ services:
     #   - video
 
   # ────────────────────────────────────────────────────────────────────────────
-  # Streamlit Frontend
+  # React Frontend (dev: npm run dev on host :5173; production: see nginx below)
   # ────────────────────────────────────────────────────────────────────────────
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    platform: linux/arm64/v8
-    restart: unless-stopped
-    environment:
-      BACKEND_URL: http://backend:8000   # Docker service name (overrides localhost default)
-      UV_CACHE_DIR: /tmp/.uv-cache
-    ports:
-      - "8501:8501"
-    networks:
-      - ledger_net
-    depends_on:
-      backend:
-        condition: service_healthy
+  #
+  # For development: run `npm run dev` from frontend/ — Vite proxies /api → :8000
+  #
+  # For production, uncomment the nginx service below:
+  #
+  # nginx:
+  #   image: nginx:alpine
+  #   platform: linux/arm64/v8
+  #   restart: unless-stopped
+  #   ports:
+  #     - "8501:80"
+  #   volumes:
+  #     - ./frontend/dist:/usr/share/nginx/html:ro
+  #     - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+  #   networks:
+  #     - ledger_net
+  #   depends_on:
+  #     backend:
+  #       condition: service_healthy
 
   # ────────────────────────────────────────────────────────────────────────────
   # Signal CLI REST API

@@ -1,5 +1,10 @@
 import pytest
 
+from decimal import Decimal
+
+from app.agent.tools.accounts_tools import _normalize_currency
+from app.models.account import Account
+
 
 def _make_account(client, name="支付宝", acc_type="alipay", currency="CNY"):
     resp = client.post(
@@ -67,3 +72,25 @@ class TestAccountCRUD:
             json={"name": "BadCurrBank", "type": "bank", "default_currency": "YUAN"},
         )
         assert resp.status_code == 422
+
+
+class TestDirtyDataTolerance:
+    def test_list_tolerates_empty_currency_row(self, db, client):
+        """Regression: a row with '' currency (agent path, pre-validation) used
+        to 500 the whole list endpoint via AccountRead validation."""
+        dirty = Account(name="DirtyBank", type="bank", default_currency="", balance=Decimal("0"))
+        db.add(dirty)
+        db.flush()
+
+        resp = client.get("/api/v1/accounts/")
+        assert resp.status_code == 200
+        rows = resp.json()
+        row = next(a for a in rows if a["name"] == "DirtyBank")
+        assert row["default_currency"] == ""
+
+    def test_normalize_currency(self):
+        assert _normalize_currency("") == "HKD"
+        assert _normalize_currency(None) == "HKD"
+        assert _normalize_currency("cny") == "CNY"
+        assert _normalize_currency(" HKD ") == "HKD"
+        assert _normalize_currency("YUAN") == "HKD"

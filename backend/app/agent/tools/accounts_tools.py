@@ -38,6 +38,12 @@ def _normalize_account_type(raw: str) -> str:
     return cleaned  # will be rejected by SQLAlchemy with a clear error
 
 
+def _normalize_currency(raw: str | None) -> str:
+    """Validate a currency code; fall back to HKD when missing or malformed."""
+    cleaned = (raw or "").strip().upper()
+    return cleaned if len(cleaned) == 3 and cleaned.isalpha() else "HKD"
+
+
 def _sess() -> Session:
     return SessionLocal()
 
@@ -50,7 +56,7 @@ def create_account_tool(name: str, acc_type: str, currency: str = "HKD", initial
         if db.query(Account).filter(Account.name == name).first():
             return json.dumps({"error": f"Account '{name}' already exists"})
         acc = Account(
-            name=name, type=_normalize_account_type(acc_type), default_currency=currency.upper(),
+            name=name, type=_normalize_account_type(acc_type), default_currency=_normalize_currency(currency),
             balance=Decimal(str(initial_balance)), notes=notes,
         )
         db.add(acc)

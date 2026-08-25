@@ -45,3 +45,11 @@ class AccountRead(AccountBase):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("default_currency")
+    @classmethod
+    def validate_currency(cls, v: str) -> str:
+        # Same name as AccountBase's validator → overrides it. The read path
+        # must tolerate legacy/dirty rows (e.g. '' written by the agent path
+        # before validation existed) without failing the whole list.
+        return v.upper() if len(v) == 3 else v

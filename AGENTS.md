@@ -1,0 +1,154 @@
+# LedgerMind — Agent Instructions
+
+## Architecture
+
+Two-package monorepo, Python 3.11, ARM64 (Jetson Orin), managed by **uv**:
+
+| Package | Path | Framework | Runs on |
+|---------|------|-----------|---------|
+| backend | `backend/` | FastAPI + SQLAlchemy + Alembic + LangGraph | `:8000` |
+| frontend | `frontend/` | **Vite + React 18 + TS + Tailwind 3** (replaced Streamlit) | `:5173` (dev) / `:8501` (nginx) |
+
+PostgreSQL + signal-cli-rest-api run in Docker Compose. Signal webhook at `/api/v1/webhook/signal` routes through **LangGraph agent** (`app/agent/`) which handles intent classification, record/query/report, HITL (missing-field clarify, currency mismatch), and tool calling. Exchange rates from frankfurter.app (1h cache).
+
+### Agent subpackage (`backend/app/agent/`)
+
+```
+app/agent/
+├── config.py              # AgentSettings (reads .env)
+├── state.py               # LedgerGraphState TypedDict
+├── local_models.py         # get_text_llm() — ChatOpenAI → vLLM
+├── runtime.py              # LedgerGraphRuntime (graph + memory + HITL)
+├── graphs/
+│   └── ledger_graph.py     # StateGraph: intent_classifier → router → handlers
+├── tools/                  # Native @tool (hybrid mode)
+│   ├── transactions_tools.py
+│   ├── ledgers_tools.py
+│   ├── accounts_tools.py
+│   ├── categories_tools.py
+│   ├── currencies_tools.py
+│   ├── habit_tools.py
+│   └── tool_registry.py
+├── memory/                 # SessionMemory + PersistentMemory (SQLite)
+├── skills/                 # BaseSkill + SkillRegistry
+├── mcp_clients/            # Vision MCP bridge (stub)
+├── mcp_servers/            # Vision bridge FastMCP server (stub)
+└── observability/          # Langfuse / Prometheus (stub)
+```
+
+Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`).
+
+### HITL mechanism
+
+**Manual state-machine HITL** (langgraph 0.1.5 compatible — too old for builtin `interrupt()`/`Command(resume=...)`):
+- Graph nodes return `__interrupt__` dict when they need more info
+- `Runtime._pending[user_id]` stores partial state + step marker
+- Next message from same sender: runtime detects pending → merges answer → re-invokes graph
+- Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm)
+
+### Multi-user + ledger model
+
+- `users` table: phone (Signal sender), name, base_currency, last_ledger_id
+- `ledgers` table: owner_id, name, currency (immutable after creation), UNIQUE(owner_id, name)
+- Categories are **per-user**: `(user_id, name)` unique, user_id=NULL for global defaults
+- Transactions are **per-ledger**: `ledger_id` NOT NULL FK, `user_id` FK
+- Each user's active ledger tracked via `users.last_ledger_id`
+- New user bootstrap: ask to create ledger → seed default categories per user
+
+### Transactions model — key fields
+
+| Field | Notes |
+|-------|-------|
+| `title` (varchar 120) | One-line summary (e.g. "午餐") |
+| `description` (Text) | Long description |
+| `merchant` (varchar 120) | Merchant name |
+| `item_lines` (JSONB) | Line items: `[{name, qty?, unit_price?, total?, category?}]` |
+| `foreign_currency` (char 3 nullable) | Set when txn currency ≠ ledger currency; NULL otherwise |
+| `foreign_currency_rate` (Numeric nullable) | Rate between foreign currency and ledger currency; NULL otherwise |
+| `exchange_rate` (Numeric nullable) | NULL when currency == ledger.currency (was 1.000000 before) |
+
+## Development commands
+
+```bash
+# Backend dev server (auto-creates tables + seed data on startup)
+cd backend && uv run uvicorn app.main:app --reload
+
+# Run tests — SQLite in-memory, NO PostgreSQL required
+cd backend && uv run pytest -v
+
+# Single test file
+cd backend && uv run pytest -v tests/test_transactions.py
+
+# Frontend dev server (requires node)
+cd frontend && npm install && npm run dev   # :5173, proxies /api → :8000
+
+# Alembic (needs running PostgreSQL)
+cd backend && uv run alembic upgrade head
+cd backend && uv run alembic revision --autogenerate -m "description"
+
+# Docker Compose (start PostgreSQL + signal-cli)
+docker compose up -d postgres signal-cli
+```
+
+## Package manager: uv
+
+Both packages use `uv` (not pip/poetry). Dependencies in `pyproject.toml`, lockfiles in `uv.lock`.
+
+- Install deps: `cd backend && uv sync`
+- Add a dep: `cd backend && uv add <package>`
+- Docker builds use `uv sync --frozen` — lockfile **must** be committed and up-to-date.
+- Frontend uses `npm` (not uv); run `npm install` in `frontend/`.
+
+## Tests: SQLite in-memory, no DB needed
+
+`conftest.py` patches `os.environ["DATABASE_URL"] = "sqlite:///:memory:"` **before** any app imports, then replaces `app.database.engine` and `SessionLocal` with SQLite equivalents. Tests use transactional rollback per test via the `db` fixture. The `client` fixture overrides `get_db` dependency.
+
+A **test user + ledger** is seeded at session scope (in `create_tables` fixture) so all `ledger_id=1` references in tests work.
+pgvector columns are skipped on SQLite.
+
+pytest config in `backend/pyproject.toml` sets `pythonpath = ["."]` — run tests from `backend/`.
+
+## Database: tables auto-created, seeds skip SQLite
+
+`main.py` lifespan calls `Base.metadata.create_all()` and seeds currencies/accounts. Alembic is for **migration history**, not initial creation. Seed functions bail out when `DATABASE_URL` starts with `"sqlite"` to avoid fixture conflicts during tests.
+
+**Categories are now per-user** — seeded on first ledger creation, not globally.
+
+New models must be imported in **three places** for autodiscovery:
+- `backend/app/main.py` (`_create_tables`)
+- `backend/alembic/env.py`
+- `backend/tests/conftest.py` (`create_tables`)
+
+Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`.
+
+## Key env vars
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `DATABASE_URL` | `postgresql://...` | Override to `sqlite:///:memory:` for tests |
+| `BASE_CURRENCY` | HKD | Global fallback; per-user via `users.base_currency` |
+| `SIGNAL_API_URL` | `http://signal-cli:8080` | Docker service name |
+| `SIGNAL_PHONE_NUMBER` | (empty) | Required for Signal replies (E.164) |
+| `LLM_API_URL` | `http://10.6.88.13:8002/v1` | LLM for agent intent classifier |
+| `MODEL_NAME` | Qwen3-... | Model name passed to vLLM |
+| `CV_SERVER` | `http://10.6.88.17:8200` | AIDI CV server for OCR |
+| `VLM_SERVER` | `http://10.6.88.13:8002` | AIDI VLM server |
+| `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing |
+| `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
+
+## Cross-module dependency note
+
+`signal_webhook.py` imports `_compute_base_amount` directly from `routers/transactions.py` (module-level function, not a router method). **Don't move or rename** without checking this reference.
+
+**Signature changed** in S0: now returns `tuple[Optional[Decimal], Decimal]` — `exchange_rate` is `None` when `currency == base_currency` (was `Decimal("1.000000")`).
+
+## Signal setup (one-time)
+
+1. `docker compose up -d signal-cli`
+2. Open `http://<IP>:8080/v1/qrcodelink?device_name=LedgerMind`
+3. Link device in Signal app on phone (scan QR)
+4. Set `SIGNAL_PHONE_NUMBER` in `.env`
+
+## CodeGraph
+
+This repo has a `.codegraph/` index. Prefer `codegraph_explore` for code questions over grep/read loops.
