@@ -44,6 +44,7 @@ def _create_tables() -> None:
     import app.models.currency  # noqa: F401
     import app.models.transaction  # noqa: F401
     import app.models.budget  # noqa: F401
+    import app.models.chat_message  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
     logger.info("db_tables_created_or_verified")
@@ -76,14 +77,14 @@ def _seed_currencies() -> None:
 
 
 def _seed_defaults() -> None:
-    """Insert default user and accounts if the table is empty.
-    Categories are now per-user — seeded on first ledger creation instead.
-    Skipped on SQLite (test environment) to avoid fixture name conflicts.
+    """Insert default user if the table is empty.
+    Categories AND accounts are now seeded per-user on first ledger creation
+    (see create_ledger_node). Skipped on SQLite (test environment) to avoid
+    fixture name conflicts.
     """
     if settings.DATABASE_URL.startswith("sqlite"):
         return
     from app.database import SessionLocal
-    from app.models.account import Account, AccountType
     from app.models.user import User
 
     db = SessionLocal()
@@ -95,19 +96,8 @@ def _seed_defaults() -> None:
                 base_currency=settings.BASE_CURRENCY,
             )
             db.add(default_user)
-            db.flush()
+            db.commit()
             logger.info("default_user_seeded", user_id=default_user.id)
-
-        if db.query(Account).count() == 0:
-            defaults = [
-                Account(name="支付宝", type=AccountType.alipay, default_currency="HKD"),
-                Account(name="微信", type=AccountType.wechat, default_currency="HKD"),
-                Account(name="现金", type=AccountType.cash, default_currency="HKD"),
-            ]
-            db.add_all(defaults)
-            logger.info("default_accounts_seeded", count=len(defaults))
-
-        db.commit()
     except Exception as exc:
         logger.error("seed_failed", error=str(exc))
         db.rollback()

@@ -1,8 +1,14 @@
+import json
+
 import pytest
 
 from decimal import Decimal
 
-from app.agent.tools.accounts_tools import _normalize_currency
+from app.agent.tools.accounts_tools import (
+    _normalize_currency,
+    adjust_account_balance_tool,
+    create_account_tool,
+)
 from app.models.account import Account
 
 
@@ -78,7 +84,7 @@ class TestDirtyDataTolerance:
     def test_list_tolerates_empty_currency_row(self, db, client):
         """Regression: a row with '' currency (agent path, pre-validation) used
         to 500 the whole list endpoint via AccountRead validation."""
-        dirty = Account(name="DirtyBank", type="bank", default_currency="", balance=Decimal("0"))
+        dirty = Account(user_id=1, name="DirtyBank", type="bank", default_currency="", balance=Decimal("0"))
         db.add(dirty)
         db.flush()
 
@@ -94,3 +100,45 @@ class TestDirtyDataTolerance:
         assert _normalize_currency("cny") == "CNY"
         assert _normalize_currency(" HKD ") == "HKD"
         assert _normalize_currency("YUAN") == "HKD"
+
+
+class TestAdjustBalanceTool:
+    """Tool-level tests. Tools use the conftest-patched SessionLocal (StaticPool),
+    so they share the same in-memory DB as the fixtures; each test commits
+    directly via the tool and asserts only on returned JSON."""
+
+    def _create(self, name: str, initial: float = 100.0) -> None:
+        r = json.loads(create_account_tool.invoke(
+            {"name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": initial}
+        ))
+        assert r.get("ok"), r
+
+    def test_positive_delta(self):
+        self._create("AdjBankPos")
+        r = json.loads(adjust_account_balance_tool.invoke(
+            {"name": "AdjBankPos", "amount": 30, "reason": "充值"}
+        ))
+        assert r.get("ok"), r
+        assert r["previous_balance"] == 100.0
+        assert r["new_balance"] == 130.0
+
+    def test_negative_delta(self):
+        self._create("AdjBankNeg")
+        r = json.loads(adjust_account_balance_tool.invoke(
+            {"name": "AdjBankNeg", "amount": -30}
+        ))
+        assert r.get("ok"), r
+        assert r["previous_balance"] == 100.0
+        assert r["new_balance"] == 70.0
+
+    def test_account_not_found(self):
+        r = json.loads(adjust_account_balance_tool.invoke(
+            {"name": "NoSuchAccountAdj", "amount": 10}
+        ))
+        assert "error" in r
+        assert "not found" in r["error"]
+
+
+def test_adjust_balance_routes_to_tool_node():
+    from app.agent.graphs.ledger_graph import route_by_intent
+    assert route_by_intent({"intent": "adjust_balance"}) == "tool_node"

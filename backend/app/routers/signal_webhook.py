@@ -27,11 +27,18 @@ from app.models.account import Account
 from app.models.category import Category, CategoryType
 from app.models.currency import Currency
 from app.models.transaction import Transaction
+from app.models.user import User
 from app.services.llm_agent import classify_message
 from app.routers.transactions import _compute_base_amount
 
 router = APIRouter(prefix="/webhook", tags=["webhook"])
 logger = structlog.get_logger()
+
+
+def _resolve_user_id(db: Session, sender: str) -> int:
+    """Resolve the Signal sender to a user id; fallback to user 1."""
+    user = db.query(User).filter(User.phone == sender).first() if sender else None
+    return user.id if user else 1
 
 
 # ── Signal reply helper ────────────────────────────────────────────────────────
@@ -70,7 +77,9 @@ async def _handle_record_transaction(data: dict, sender: str, db: Session) -> di
         await _send_signal_reply(sender, f"❌ {err}")
         return {"status": "error", "detail": err}
 
-    account = db.query(Account).filter(Account.name == account_name).first()
+    account = db.query(Account).filter(
+        Account.user_id == _resolve_user_id(db, sender), Account.name == account_name
+    ).first()
     if not account:
         err = f"账户 '{account_name}' 未找到，请先创建账户。\n发送: 新建账户 <名称> <货币> <类型>"
         await _send_signal_reply(sender, f"❌ {err}")
@@ -78,18 +87,23 @@ async def _handle_record_transaction(data: dict, sender: str, db: Session) -> di
 
     to_account = None
     if tx_type == "transfer" and to_account_name:
-        to_account = db.query(Account).filter(Account.name == to_account_name).first()
+        to_account = db.query(Account).filter(
+            Account.user_id == account.user_id, Account.name == to_account_name
+        ).first()
         if not to_account:
             err = f"转入账户 '{to_account_name}' 未找到"
             await _send_signal_reply(sender, f"❌ {err}")
             return {"status": "error", "detail": err}
 
-    category = db.query(Category).filter(Category.name == category_name).first()
+    tx_user_id = account.user_id
+    category = db.query(Category).filter(
+        Category.user_id == tx_user_id, Category.name == category_name
+    ).first()
     if not category:
         cat_type = CategoryType.expense if tx_type == "expense" else (
             CategoryType.income if tx_type == "income" else CategoryType.transfer
         )
-        category = Category(name=category_name, type=cat_type)
+        category = Category(user_id=tx_user_id, name=category_name, type=cat_type)
         db.add(category)
         db.flush()
 
@@ -104,6 +118,7 @@ async def _handle_record_transaction(data: dict, sender: str, db: Session) -> di
 
     tx = Transaction(
         type=tx_type,
+        user_id=tx_user_id,
         category_id=category.id,
         account_id=account.id,
         to_account_id=to_account.id if to_account else None,
@@ -143,12 +158,13 @@ async def _handle_create_account(data: dict, sender: str, db: Session) -> dict:
         await _send_signal_reply(sender, f"❌ {err}")
         return {"status": "error", "detail": err}
 
-    existing = db.query(Account).filter(Account.name == name).first()
+    uid = _resolve_user_id(db, sender)
+    existing = db.query(Account).filter(Account.user_id == uid, Account.name == name).first()
     if existing:
         await _send_signal_reply(sender, f"ℹ️ 账户 '{name}' 已存在 (ID: {existing.id})")
         return {"status": "exists"}
 
-    acc = Account(name=name, type=acc_type, default_currency=currency, notes=notes)
+    acc = Account(user_id=uid, name=name, type=acc_type, default_currency=currency, notes=notes)
     db.add(acc)
     db.commit()
     db.refresh(acc)
@@ -175,7 +191,9 @@ async def _handle_query_summary(data: dict, sender: str, db: Session) -> dict:
     else:
         start = None
 
-    q = db.query(Transaction)
+    q = db.query(Transaction).filter(
+        Transaction.user_id == _resolve_user_id(db, sender)
+    )
     if start:
         q = q.filter(Transaction.created_at >= start)
     txs = q.all()
@@ -202,10 +220,13 @@ async def _handle_query_transactions(data: dict, sender: str, db: Session) -> di
     account_name = data.get("account")
 
     q = db.query(Transaction).order_by(Transaction.created_at.desc())
+    q = q.filter(Transaction.user_id == _resolve_user_id(db, sender))
     if tx_type:
         q = q.filter(Transaction.type == tx_type)
     if account_name:
-        acc = db.query(Account).filter(Account.name == account_name).first()
+        acc = db.query(Account).filter(
+            Account.user_id == _resolve_user_id(db, sender), Account.name == account_name
+        ).first()
         if acc:
             q = q.filter(Transaction.account_id == acc.id)
 

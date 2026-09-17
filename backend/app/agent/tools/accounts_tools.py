@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models.account import Account, AccountType
+from app.models.balance_adjustment import BalanceAdjustment
 
 
 # LLM may output informal type names; map them to valid enum values
@@ -49,13 +50,14 @@ def _sess() -> Session:
 
 
 @tool
-def create_account_tool(name: str, acc_type: str, currency: str = "HKD", initial_balance: float = 0.0, notes: str | None = None, config: RunnableConfig | None = None) -> str:
-    """Create a new payment account (bank, alipay, wechat, cash, etc.). Optionally set an initial balance."""
+def create_account_tool(name: str, acc_type: str, currency: str = "HKD", initial_balance: float = 0.0, notes: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Create a new payment account (bank, alipay, wechat, cash, etc.) for a user. Optionally set an initial balance."""
     db = _sess()
     try:
-        if db.query(Account).filter(Account.name == name).first():
+        if db.query(Account).filter(Account.user_id == user_id, Account.name == name).first():
             return json.dumps({"error": f"Account '{name}' already exists"})
         acc = Account(
+            user_id=user_id,
             name=name, type=_normalize_account_type(acc_type), default_currency=_normalize_currency(currency),
             balance=Decimal(str(initial_balance)), notes=notes,
         )
@@ -71,15 +73,43 @@ def create_account_tool(name: str, acc_type: str, currency: str = "HKD", initial
 
 
 @tool
-def list_accounts_tool(config: RunnableConfig | None = None) -> str:
-    """List all available payment accounts."""
+def list_accounts_tool(user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """List a user's available payment accounts."""
     db = _sess()
     try:
-        accs = db.query(Account).all()
+        accs = db.query(Account).filter(Account.user_id == user_id).all()
         return json.dumps(
             [{"id": a.id, "name": a.name, "type": a.type, "default_currency": a.default_currency, "balance": float(a.balance)}
              for a in accs],
             ensure_ascii=False,
         )
+    finally:
+        db.close()
+
+
+@tool
+def adjust_account_balance_tool(name: str, amount: float, reason: str | None = None, adjusted_by: str = "agent", user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Adjust an existing account's balance by a delta (positive=increase, negative=decrease). Writes an audit record."""
+    db = _sess()
+    try:
+        acc = db.query(Account).filter(Account.user_id == user_id, Account.name == name).first()
+        if not acc:
+            return json.dumps({"error": f"Account '{name}' not found"})
+        delta = Decimal(str(amount))
+        previous = acc.balance
+        new = previous + delta
+        db.add(BalanceAdjustment(
+            user_id=acc.user_id,
+            account_id=acc.id, amount=delta, previous_balance=previous,
+            new_balance=new, reason=reason, adjusted_by=adjusted_by,
+        ))
+        acc.balance = new
+        db.commit()
+        db.refresh(acc)
+        return json.dumps({"ok": True, "account_id": acc.id, "name": acc.name,
+                           "previous_balance": float(previous), "new_balance": float(new)})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
     finally:
         db.close()

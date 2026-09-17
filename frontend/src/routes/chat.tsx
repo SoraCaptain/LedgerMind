@@ -44,6 +44,15 @@ interface UploadResponse {
   filename: string;
 }
 
+/** Item shape of GET /api/v1/agent/history (ascending, oldest → newest) */
+interface ChatHistoryItem {
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  intent: string | null;
+  created_at: string;
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 function relativeTime(ts: number): string {
@@ -157,6 +166,37 @@ export function Chat() {
   useEffect(() => {
     scrollToBottom(false);
   }, [scrollToBottom]);
+
+  // ─── Load chat history (best-effort, once on mount) ────────────
+
+  useEffect(() => {
+    let cancelled = false;
+
+    api
+      .get<ChatHistoryItem[]>('/agent/history?user_id=1&limit=50')
+      .then((history) => {
+        if (cancelled) return;
+        const loaded: Message[] = history.map((h) => {
+          const ts = Date.parse(h.created_at);
+          return {
+            id: String(h.id),
+            role: h.role,
+            content: h.content,
+            timestamp: Number.isNaN(ts) ? 0 : ts,
+            intent: h.intent ?? undefined,
+          };
+        });
+        // Seed initial state only — never clobber messages already sent.
+        setMessages((existing) => (existing.length > 0 ? existing : loaded));
+      })
+      .catch((e) => {
+        console.warn('Failed to load chat history:', e);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // ─── File handling ─────────────────────────────────────────────
 

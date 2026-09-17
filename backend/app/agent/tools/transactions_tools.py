@@ -67,10 +67,12 @@ def record_transaction(
         if not ledger:
             return json.dumps({"error": f"Ledger {ledger_id} not found"})
 
-        if not db.get(Account, account_id):
+        # Accounts must belong to the ledger's owner (user-scoped)
+        owner_id = ledger.owner_id
+        if not db.query(Account).filter(Account.id == account_id, Account.user_id == owner_id).first():
             return json.dumps({"error": f"Account {account_id} not found"})
 
-        if tx_type == "transfer" and to_account_id and not db.get(Account, to_account_id):
+        if tx_type == "transfer" and to_account_id and not db.query(Account).filter(Account.id == to_account_id, Account.user_id == owner_id).first():
             return json.dumps({"error": f"To-account {to_account_id} not found"})
 
         amount = Decimal(str(original_amount))
@@ -82,6 +84,7 @@ def record_transaction(
         tx = Transaction(
             type=tx_type,
             ledger_id=ledger_id,
+            user_id=ledger.owner_id,
             category_id=category_id,
             account_id=account_id,
             to_account_id=to_account_id,

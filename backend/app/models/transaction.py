@@ -23,8 +23,8 @@ class Transaction(Base):
         Enum(TransactionType, native_enum=False, length=20), nullable=False
     )
     # ── ownership & ledger scope ──
-    user_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("users.id"), nullable=True, index=True
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
     )
     ledger_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("ledgers.id"), nullable=False, index=True

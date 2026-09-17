@@ -48,7 +48,7 @@ def _compute_base_amount(
 
 
 @router.post("/", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
-def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)):
+def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: Session = Depends(get_db)):
     # Validate account exists
     if not db.get(Account, payload.account_id):
         raise HTTPException(status_code=404, detail="Account not found")
@@ -68,6 +68,7 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
     tx = Transaction(
         type=payload.type,
         ledger_id=payload.ledger_id,
+        user_id=user_id,
         category_id=payload.category_id,
         account_id=payload.account_id,
         to_account_id=payload.to_account_id,
