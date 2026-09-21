@@ -225,6 +225,18 @@ async def test_update_account_rename_collision_rejected():
     assert _get_acc(acc_id).name == "UARenameA"
 
 
+async def test_update_account_rename_persists():
+    """Regression: a successful rename must be written to the DB (previously the
+    reply claimed success but account.name was never assigned)."""
+    acc_id = _mk_acc("UARenamePersistA", currency="HKD")
+    result = await update_account_node(
+        _state({"name": "UARenamePersistA", "updates": {"name": "UARenamePersistB"}})
+    )
+    assert "✅" in result["reply"]
+    assert "UARenamePersistA→UARenamePersistB" in result["reply"]
+    assert _get_acc(acc_id).name == "UARenamePersistB"
+
+
 async def test_update_account_unknown_key_ignored_and_mentioned():
     acc_id = _mk_acc("UAUnknownKey", currency="HKD")
     result = await update_account_node(

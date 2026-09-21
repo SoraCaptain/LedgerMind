@@ -7,9 +7,11 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.database import SessionLocal
 from app.models.account import Account, AccountType
 from app.models.balance_adjustment import BalanceAdjustment
+from app.services.account_balance import current_balance
 
 
 # LLM may output informal type names; map them to valid enum values
@@ -39,10 +41,10 @@ def _normalize_account_type(raw: str) -> str:
     return cleaned  # will be rejected by SQLAlchemy with a clear error
 
 
-def _normalize_currency(raw: str | None) -> str:
-    """Validate a currency code; fall back to HKD when missing or malformed."""
+def _normalize_currency(raw: str | None) -> str | None:
+    """Validate a 3-letter currency code; return None when missing or malformed."""
     cleaned = (raw or "").strip().upper()
-    return cleaned if len(cleaned) == 3 and cleaned.isalpha() else "HKD"
+    return cleaned if len(cleaned) == 3 and cleaned.isalpha() else None
 
 
 def _sess() -> Session:
@@ -50,15 +52,18 @@ def _sess() -> Session:
 
 
 @tool
-def create_account_tool(name: str, acc_type: str, currency: str = "HKD", initial_balance: float = 0.0, notes: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
     """Create a new payment account (bank, alipay, wechat, cash, etc.) for a user. Optionally set an initial balance."""
     db = _sess()
     try:
+        normalized_currency = _normalize_currency(currency)
+        if normalized_currency is None:
+            return json.dumps({"error": "currency is required: 3-letter ISO code (e.g. HKD, CNY, USD)"})
         if db.query(Account).filter(Account.user_id == user_id, Account.name == name).first():
             return json.dumps({"error": f"Account '{name}' already exists"})
         acc = Account(
             user_id=user_id,
-            name=name, type=_normalize_account_type(acc_type), default_currency=_normalize_currency(currency),
+            name=name, type=_normalize_account_type(acc_type), default_currency=normalized_currency,
             balance=Decimal(str(initial_balance)), notes=notes,
         )
         db.add(acc)
@@ -74,12 +79,14 @@ def create_account_tool(name: str, acc_type: str, currency: str = "HKD", initial
 
 @tool
 def list_accounts_tool(user_id: int = 1, config: RunnableConfig | None = None) -> str:
-    """List a user's available payment accounts."""
+    """List a user's available payment accounts with their current balance
+    (opening balance + recorded transactions) in the base currency."""
     db = _sess()
     try:
         accs = db.query(Account).filter(Account.user_id == user_id).all()
         return json.dumps(
-            [{"id": a.id, "name": a.name, "type": a.type, "default_currency": a.default_currency, "balance": float(a.balance)}
+            [{"id": a.id, "name": a.name, "type": a.type, "default_currency": a.default_currency,
+              "balance": float(current_balance(db, a)), "balance_currency": settings.BASE_CURRENCY}
              for a in accs],
             ensure_ascii=False,
         )

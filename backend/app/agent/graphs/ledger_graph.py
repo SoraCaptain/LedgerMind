@@ -147,6 +147,96 @@ def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
     return None, "not_found"
 
 
+# Natural-language currency aliases users may type instead of a 3-letter code
+_CURRENCY_ALIASES: dict[str, str] = {
+    "港币": "HKD", "港元": "HKD",
+    "人民币": "CNY", "rmb": "CNY", "元": "CNY",
+    "日元": "JPY", "日圆": "JPY",
+    "美元": "USD", "美金": "USD",
+    "欧元": "EUR",
+    "英镑": "GBP",
+}
+
+
+def _normalize_account_currency(raw) -> str | None:
+    """Normalize a user/LLM-supplied currency code or alias to a 3-letter code.
+    Returns None when missing or malformed (caller must ask the user)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    alias = _CURRENCY_ALIASES.get(cleaned.lower())
+    if alias:
+        return alias
+    code = cleaned.upper()
+    if len(code) == 3 and code.isalpha():
+        return code
+    return None
+
+
+def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str, role: str = "") -> str:
+    """User-facing prompt when an account reference cannot be resolved.
+    Shared by record/transfer/receipt paths so every caller asks the same way."""
+    from app.models.account import Account
+
+    name = (name or "").strip()
+    label = f"{role}账户" if role else "账户"
+    acc_q = db.query(Account)
+    if user_id is not None:
+        acc_q = acc_q.filter(Account.user_id == user_id)
+
+    if reason == "ambiguous":
+        candidates = [a.name for a in acc_q.filter(Account.name.contains(name)).all()]
+        return f"「{name}」匹配到多个{label}：{'、'.join(candidates)}。请用完整名称。"
+
+    all_accs = acc_q.all()
+    if not all_accs:
+        return "你还没有账户。请先创建账户（如「新建账户 支付宝 支付宝 CNY」），然后再记账。"
+    names = [a.name for a in all_accs[:10]]
+    acc_list = "、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")
+    if not name:
+        return f"请告诉我要用哪个{label}。可用账户：{acc_list}"
+    return f"未找到{label}「{name}」。可用账户：{acc_list}（可发送「新建账户 {name}」创建）"
+
+
+def _resolve_category(db, name: str | None, user_id: int | None):
+    """Resolve a category by exact name, scoped to the user.
+    categories.user_id is NOT NULL (per-user, no global defaults) — an unscoped
+    lookup can silently attach another user's same-named category."""
+    from app.models.category import Category
+
+    name = (name or "").strip()
+    if not name or user_id is None:
+        return None
+    return db.query(Category).filter(Category.name == name, Category.user_id == user_id).first()
+
+
+def _resolve_ledger(ledgers: list[dict], name: str | None, currency: str | None) -> tuple:
+    """Resolve a ledger from list_ledgers_tool output.
+    Order: exact name → exact currency → unique name contains-match.
+    Returns (ledger|None, reason) with reason in exact|currency|fuzzy|ambiguous|not_found|no_target."""
+    name = (name or "").strip()
+    currency = (currency or "").strip().upper()
+    if not name and not currency:
+        return None, "no_target"
+    if name:
+        for l in ledgers:
+            if l.get("name") == name:
+                return l, "exact"
+    if currency:
+        matches = [l for l in ledgers if (l.get("currency") or "").upper() == currency]
+        if len(matches) == 1:
+            return matches[0], "currency"
+        if len(matches) >= 2:
+            return None, "ambiguous"
+    if name:
+        matches = [l for l in ledgers if name in (l.get("name") or "")]
+        if len(matches) == 1:
+            return matches[0], "fuzzy"
+        if len(matches) >= 2:
+            return None, "ambiguous"
+    return None, "not_found"
+
+
 # ═══════════════════════════════════════════════════════════════════
 # Node: intent_classifier
 # ═══════════════════════════════════════════════════════════════════
@@ -159,6 +249,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 已知实体（实时查询，供模糊匹配参考）：
 {known_entities}
 
+{resume_context}
 支持的意图及 data 字段：
 1. record_transaction → {{"type":"expense|income|transfer","amount":数字,"currency":"货币码","category":"分类","account":"账户","to_account":"转入账户","title":"摘要","merchant":"商家","notes":"备注"}}
    若用户货币(detected_currency)≠账本货币→设currency_mismatch=true，保持用户货币不变。
@@ -166,6 +257,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
 3. report_summary → {{"period":"today|week|month|year"}}
 4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":""}}
+   currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。
 5. manage_categories → {{"action":"create|list","name":"","type":"expense|income|transfer"}}
 6. add_currency → {{"code":"","name":""}}
 7. exchange_rate_query → {{"from_currency":"","to_currency":""}}
@@ -199,11 +291,22 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         )
     except Exception:
         known_entities = ""
+    pending_question = (state.get("pending_question") or "").strip()
+    hitl_data = state.get("hitl_data") or {}
+    if pending_question:
+        resume_context = (
+            f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
+            f"此前已提取的字段（合并用）：{json.dumps(hitl_data, ensure_ascii=False)}\n"
+            "用户本条消息很可能是对该追问的回答——请结合对话历史与此前字段，输出合并后的完整 intent 和 data（保留用户此前已提供的信息，补齐新信息）。"
+        )
+    else:
+        resume_context = ""
     prompt = INTENT_PROMPT.format(
         ledger_name=state.get("current_ledger_name", ""),
         ledger_currency=state.get("current_ledger_currency", "HKD"),
         history=history,
         known_entities=known_entities,
+        resume_context=resume_context,
     )
     resp = await llm.ainvoke([
         {"role": "system", "content": prompt},
@@ -252,6 +355,13 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     if not account:
         return {
             "pending_interrupt_reason": "用哪个账户付款？",
+            "intent": "record_transaction",
+            "preliminary_data": data,
+        }
+
+    if (data.get("type") or "expense") == "transfer" and not data.get("to_account"):
+        return {
+            "pending_interrupt_reason": "转入哪个账户？",
             "intent": "record_transaction",
             "preliminary_data": data,
         }
@@ -314,8 +424,6 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
 
     # ── Execute record ──
     from app.agent.tools.transactions_tools import _compute_base, _get_session
-    from app.models.account import Account
-    from app.models.category import Category
     from app.models.transaction import Transaction
 
     db = _get_session()
@@ -331,19 +439,19 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         state_user_id = state.get("user_id")
         account, acc_reason = _resolve_account(db, acc_name, state_user_id)
         if account is None:
-            acc_q = db.query(Account)
-            if state_user_id is not None:
-                acc_q = acc_q.filter(Account.user_id == state_user_id)
-            if acc_reason == "ambiguous":
-                candidates = [a.name for a in acc_q.filter(Account.name.contains(acc_name.strip())).all()]
-                return {"reply": f"账号 '{acc_name}' 匹配到多个账户：{'、'.join(candidates)}。请用完整名称再试一次。"}
-            all_accs = acc_q.all()
-            names = [a.name for a in all_accs[:10]]
-            acc_list = ("、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")) if names else "（无）"
-            return {"reply": f"账号 '{acc_name}' 未找到。请先发送「新建账户 {acc_name}」创建。\n现有账户：{acc_list}"}
+            return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason)}
+
+        to_account = None
+        if tx_type == "transfer":
+            to_name = data.get("to_account")
+            to_account, to_reason = _resolve_account(db, to_name, state_user_id)
+            if to_account is None:
+                return {"reply": _account_clarify_text(db, to_name, state_user_id, to_reason, role="转入")}
+            if to_account.id == account.id:
+                return {"reply": "转出和转入不能是同一个账户，请换一个转入账户。"}
 
         cat_name = data.get("category", "")
-        cat = db.query(Category).filter(Category.name == cat_name).first() if cat_name else None
+        cat = _resolve_category(db, cat_name, state.get("user_id"))
 
         manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate)
@@ -354,7 +462,8 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
             user_id=state.get("user_id"),
-            account_id=account.id, original_amount=amt, currency=cur,
+            account_id=account.id, to_account_id=to_account.id if to_account else None,
+            original_amount=amt, currency=cur,
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
             title=data.get("title"), merchant=data.get("merchant"), notes=data.get("notes"),
             foreign_currency=foreign_cur, foreign_currency_rate=foreign_rate,
@@ -363,7 +472,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         db.commit()
         db.refresh(tx)
 
-        reply = f"✅ 已记录 {tx_type} · {cat_name or '其它'} · {amt} {cur}"
+        reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '其它'} · {amt} {cur}"
+        if to_account is not None:
+            reply += f"\n{account.name} → {to_account.name}"
         if cur != ledger_currency:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"
@@ -471,7 +582,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
 
 
 async def budget_node(state: LedgerGraphState) -> dict:
-    data = state.get("preliminary_data", {})
+    data = state.get("preliminary_data") or {}
     intent = state.get("intent", "")
     user_id = state.get("user_id")
     ledger_id = state.get("current_ledger_id")
@@ -491,18 +602,25 @@ async def budget_node(state: LedgerGraphState) -> dict:
 
     elif intent == "budget_advice":
         from app.agent.tools.budget_tools import recommend_category_split_tool
-        total = data.get("total_limit", 10000)
+        total = data.get("total_limit") or 10000
         r = json.loads(recommend_category_split_tool.invoke({
             "user_id": user_id, "ledger_id": ledger_id, "total_limit": total,
         }))
+        if r.get("error"):
+            return {"reply": f"预算建议生成失败: {r['error']}"}
         lc = state.get("current_ledger_currency", "")
-        lines = [f"💡 基于过去90天消费习惯的预算建议 (总额 {total:,.0f} {lc})：", ""]
+        period = data.get("period") or datetime.utcnow().strftime("%Y%m")
         rec = r.get("recommended", {})
+        lines = [f"💡 基于过去90天消费习惯的预算建议 (总额 {total:,.0f} {lc})：", ""]
         for cat, amt in rec.items():
             pct = (amt / total * 100) if total > 0 else 0
             lines.append(f"  {cat}: {amt:,.0f} {lc} ({pct:.0f}%)")
         lines.append("")
-        lines.append("确认后回复「设置预算 总额 {:.0f} {} ...」即可".format(total, lc))
+        if rec:
+            split = "、".join(f"{cat} {amt:,.0f}" for cat, amt in rec.items())
+            lines.append(f"确认后回复：设置预算 {period} 总额 {total:,.0f} {lc} {split}")
+        else:
+            lines.append(f"过去90天没有支出记录，无法拆分分类。可直接回复「设置预算 {period} 总额 {total:,.0f} {lc}」只设总额。")
         return {"reply": "\n".join(lines)}
 
     elif intent == "budget_status":
@@ -563,8 +681,6 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
     from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
     from app.agent.local_models import get_text_llm
     from app.models.transaction import TransactionType
-    from app.models.account import Account
-    from app.models.category import Category
     from app.agent.tools.transactions_tools import _compute_base, _get_session
     from decimal import Decimal
 
@@ -680,26 +796,22 @@ OCR文本：
         amt = Decimal(str(amount))
         tx_type = fields.get("type", "expense")
 
-        # Find or default account (scoped to the user)
-        acc_name = fields.get("account", "")
+        # Resolve the payment account (scoped to the user). No silent fallback:
+        # booking to an arbitrary account would put the money in the wrong place,
+        # so an unresolved account goes back to the user as a HITL question.
+        acc_name = fields.get("account")
         receipt_uid = state.get("user_id")
-        acc_q = db.query(Account)
-        if receipt_uid is not None:
-            acc_q = acc_q.filter(Account.user_id == receipt_uid)
-        account = acc_q.filter(Account.name == acc_name).first() if acc_name else None
-        if not account:
-            account = acc_q.first()  # fallback to user's first account
-        if not account:
-            db.close()
+        account, acc_reason = _resolve_account(db, acc_name, receipt_uid)
+        if account is None:
             return {
-                "pending_interrupt_reason": "请先创建一个账户（如「新建账户 支付宝 支付宝 CNY」），我再帮你记账。",
+                "pending_interrupt_reason": _account_clarify_text(db, acc_name, receipt_uid, acc_reason, role="付款"),
                 "intent": "parse_receipt",
                 "preliminary_data": fields,
             }
 
-        # Find category
+        # Find category (scoped to the user — never match another user's category)
         cat_name = fields.get("category", "其它")
-        cat = db.query(Category).filter(Category.name == cat_name).first()
+        cat = _resolve_category(db, cat_name, receipt_uid)
 
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
 
@@ -717,7 +829,7 @@ OCR文本：
         db.refresh(tx)
 
         item_count = len(fields.get("item_lines", [])) or 0
-        reply = f"📸 已从小票识别并记录 · {cat_name or '其它'} · {amt} {cur}"
+        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"
         if item_count:
             reply += f"（{item_count}项明细）"
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
@@ -828,6 +940,65 @@ async def create_ledger_node(state: LedgerGraphState) -> dict:
         db.close()
 
 
+async def create_account_node(state: LedgerGraphState) -> dict:
+    """Create a new account. Uses HITL when name/currency are missing —
+    the currency is never defaulted silently."""
+    saved = state.get("hitl_data") or {}
+    fresh = state.get("preliminary_data") or {}
+    data = {**saved, **{k: v for k, v in fresh.items() if v not in (None, "", [], {})}}
+    asked = state.get("asked_count", 0)
+
+    # Safety valve: too many retries
+    if asked > 3:
+        return {"reply": "创建账户需要名称和3位货币码。请重新说一次，例如「新建账户 招商银行 HKD」"}
+
+    name = (data.get("name") or "").strip()
+    acc_type = (data.get("type") or "").strip()
+    currency = _normalize_account_currency(data.get("currency"))
+
+    # HITL round: missing name and currency
+    if not name and not currency:
+        return {
+            "pending_interrupt_reason": "新账户叫什么名字、用什么货币？例如「招商银行 HKD」",
+            "intent": "create_account",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # HITL round: missing name
+    if not name:
+        return {
+            "pending_interrupt_reason": "好的，告诉我账户名称，例如「招商银行」",
+            "intent": "create_account",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # HITL round: missing/invalid currency (must be a 3-letter code or alias)
+    if not currency:
+        return {
+            "pending_interrupt_reason": f"账户「{name}」使用哪种货币？回复3位货币码，例如 HKD / CNY / USD / JPY",
+            "intent": "create_account",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # Execute
+    from app.agent.tools.accounts_tools import create_account_tool
+
+    r = json.loads(create_account_tool.invoke({
+        "name": name,
+        "acc_type": acc_type or "other",
+        "currency": currency,
+        "user_id": state.get("user_id") or 1,
+    }))
+    if r.get("ok"):
+        return {"reply": f"✅ 账号 '{r['name']}' 已创建 (货币: {currency}, ID:{r['account_id']})"}
+    if "already exists" in str(r.get("error", "")):
+        return {"reply": f"账户「{name}」已存在，无需重复创建。"}
+    return {"reply": f"创建账户失败: {r.get('error')}"}
+
+
 async def update_account_node(state: LedgerGraphState) -> dict:
     """Update an existing account's currency/name/type via conversational entity resolution.
     Direct execution — no confirmation step, no HITL."""
@@ -882,6 +1053,7 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                 if candidate != old:
                     change_lines.append(f"名称 {old}→{candidate}")
                     new_name = candidate
+                    account.name = candidate
             elif key == "type":
                 t = str(value).strip().lower()
                 if t not in AccountType.__members__:
@@ -911,7 +1083,7 @@ async def update_account_node(state: LedgerGraphState) -> dict:
 
 async def tool_node(state: LedgerGraphState) -> dict:
     intent = state.get("intent", "")
-    data = state.get("preliminary_data", {})
+    data = state.get("preliminary_data") or {}
 
     # If the classifier already produced a reply (low-confidence, etc), keep it.
     # NOTE: must write a real state key — langgraph 0.1.5 rejects empty updates
@@ -919,12 +1091,6 @@ async def tool_node(state: LedgerGraphState) -> dict:
     if intent == "help" and state.get("reply"):
         return {"reply": state.get("reply")}
 
-    if intent == "create_account":
-        from app.agent.tools.accounts_tools import create_account_tool
-        r = json.loads(create_account_tool.invoke({"name": data.get("name",""), "acc_type": data.get("type","other"),
-                        "currency": data.get("currency", state.get("current_ledger_currency","HKD")),
-                        "user_id": state.get("user_id") or 1}))
-        return {"reply": f"✅ 账号 '{r['name']}' 已创建 (ID:{r['account_id']})" if r.get("ok") else f"失败: {r.get('error')}"}
     if intent == "adjust_balance":
         from app.agent.tools.accounts_tools import adjust_account_balance_tool, list_accounts_tool
         r = json.loads(adjust_account_balance_tool.invoke({
@@ -960,9 +1126,16 @@ async def tool_node(state: LedgerGraphState) -> dict:
         from app.agent.tools.ledgers_tools import list_ledgers_tool, switch_ledger_tool
         uid = state.get("user_id")
         leds = json.loads(list_ledgers_tool.invoke({"user_id": uid}))
-        tgt = next((l for l in leds if l["name"]==data.get("target_name","") or l["currency"]==data.get("target_currency","").upper()), None)
+        target_name = data.get("target_name")
+        target_currency = data.get("target_currency")
+        tgt, reason = _resolve_ledger(leds, target_name, target_currency)
         if not tgt:
-            return {"reply": f"未找到账本 '{data.get('target_name','')}'。可用的账本：" + ", ".join(f"{l['name']}({l['currency']})" for l in leds)}
+            available = "、".join(f"{l['name']}({l['currency']})" for l in leds) or "（无）"
+            if reason == "no_target":
+                return {"reply": f"请告诉我要切换到哪个账本，例如「切换账本 日常」或「切换到 HKD 账本」。\n可用账本：{available}"}
+            if reason == "ambiguous":
+                return {"reply": f"「{(target_name or target_currency or '').strip()}」匹配到多个账本，请说完整名称。\n可用账本：{available}"}
+            return {"reply": f"未找到账本 '{(target_name or target_currency or '').strip()}'。\n可用账本：{available}"}
         r = json.loads(switch_ledger_tool.invoke({"ledger_id": tgt["id"], "user_id": uid}))
         if r.get("ok"):
             return {"reply": f"✅ 已切换到 [{r['name']}] ({r['currency']})",
@@ -989,7 +1162,7 @@ def route_by_intent(state: LedgerGraphState) -> str:
         "parse_receipt": "parse_receipt",
         "create_ledger": "create_ledger",
         "update_account": "update_account",
-        "create_account": "tool_node",
+        "create_account": "create_account",
         "adjust_balance": "tool_node",
         "manage_categories": "tool_node",
         "add_currency": "tool_node",
@@ -1016,6 +1189,7 @@ async def build_ledger_graph():
     graph.add_node("update_or_delete", update_or_delete_node)
     graph.add_node("parse_receipt", parse_receipt_node)
     graph.add_node("create_ledger", create_ledger_node)
+    graph.add_node("create_account", create_account_node)
     graph.add_node("update_account", update_account_node)
     graph.add_node("tool_node", tool_node)
 
@@ -1029,10 +1203,11 @@ async def build_ledger_graph():
         "update_or_delete": "update_or_delete",
         "parse_receipt": "parse_receipt",
         "create_ledger": "create_ledger",
+        "create_account": "create_account",
         "update_account": "update_account",
         "tool_node": "tool_node",
     })
-    for n in ["record_transaction", "query_transactions", "report_summary", "report_period", "budget_node", "update_or_delete", "parse_receipt", "create_ledger", "update_account", "tool_node"]:
+    for n in ["record_transaction", "query_transactions", "report_summary", "report_period", "budget_node", "update_or_delete", "parse_receipt", "create_ledger", "create_account", "update_account", "tool_node"]:
         graph.add_edge(n, END)
 
     return graph.compile()

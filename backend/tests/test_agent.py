@@ -206,3 +206,34 @@ class TestAgentHITL:
         assert result.get("pending") is True
         # Should NOT be create_ledger intent
         assert result.get("intent") != "create_ledger"
+
+
+class TestBudgetAdviceReply:
+    """Regression: budget_advice must end with a concrete, copy-pasteable
+    「设置预算 ...」 command (no literal '...' placeholder) and must not crash
+    on a null total_limit."""
+
+    async def test_advice_reply_contains_concrete_command(self):
+        from app.agent.graphs.ledger_graph import budget_node
+
+        result = await budget_node(_base_state(
+            intent="budget_advice",
+            current_ledger_currency="CNY",
+            preliminary_data={"total_limit": 10000},
+        ))
+        reply = result["reply"]
+        assert "预算建议" in reply
+        assert "设置预算" in reply
+        assert "..." not in reply
+        assert "10,000" in reply
+
+    async def test_advice_null_total_limit_defaults(self):
+        from app.agent.graphs.ledger_graph import budget_node
+
+        result = await budget_node(_base_state(
+            intent="budget_advice",
+            current_ledger_currency="CNY",
+            preliminary_data={"total_limit": None},
+        ))
+        assert "10,000" in result["reply"]
+        assert "设置预算" in result["reply"]

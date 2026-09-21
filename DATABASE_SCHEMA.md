@@ -1,6 +1,6 @@
 # LedgerMind 数据库表结构
 
-共 **6 张表**，模型定义位于 `backend/app/models/`。表由 `main.py` lifespan 自动创建（`Base.metadata.create_all()`），Alembic 仅用于迁移历史。
+共 **10 张表**，模型定义位于 `backend/app/models/`。表由 `main.py` lifespan 自动创建（`Base.metadata.create_all()`），Alembic 仅用于迁移历史。
 
 ## 1. `users` — 用户
 
@@ -11,7 +11,7 @@
 | name | String(100) | nullable | |
 | base_currency | String(3) | NOT NULL, 默认 "HKD" | 用户本位币 |
 | last_ledger_id | Integer | nullable | 软引用 → `ledgers.id`（当前活跃账本） |
-| created_at | DateTime | 默认 utcnow | |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
 
 ## 2. `ledgers` — 账本
 
@@ -21,31 +21,32 @@
 | owner_id | Integer | FK → `users.id`, NOT NULL, index | |
 | name | String(100) | NOT NULL | UNIQUE(owner_id, name) |
 | currency | String(3) | NOT NULL | 创建后不可变（immutable） |
-| created_at | DateTime | 默认 utcnow | |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
 
-## 3. `accounts` — 账户
+## 3. `accounts` — 账户（per-user）
 
 | 字段 | 类型 | 约束 / 默认值 | 说明 |
 |---|---|---|---|
 | id | Integer | PK, index | |
-| name | String(100) | unique, NOT NULL | |
-| type | Enum(AccountType) | NOT NULL | credit_card / debit_card / alipay / wechat / cash / bank / savings_card / investment / other |
+| user_id | Integer | FK → `users.id`, NOT NULL, index | 账户归属用户 |
+| name | String(100) | NOT NULL | UNIQUE(user_id, name)，按用户隔离 |
+| type | Enum(AccountType) | NOT NULL, VARCHAR(20) | credit_card / debit_card / alipay / wechat / cash / bank / savings_card / other / investment |
 | default_currency | String(3) | NOT NULL, server_default "CNY" | |
 | balance | Numeric(12,2) | NOT NULL, 默认 0.00 | |
 | notes | Text | nullable | |
-| created_at | DateTime | 默认 utcnow | |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
 
 ## 4. `categories` — 分类（per-user）
 
 | 字段 | 类型 | 约束 / 默认值 | 说明 |
 |---|---|---|---|
 | id | Integer | PK, index | |
-| user_id | Integer | FK → `users.id`, nullable, index | NULL = 全局默认分类 |
+| user_id | Integer | FK → `users.id`, **NOT NULL**, index | 分类完全按用户隔离，无全局 NULL 分类 |
 | name | String(100) | NOT NULL | UNIQUE(user_id, name) |
-| type | Enum(CategoryType) | NOT NULL | expense / income / transfer |
-| created_at | DateTime | 默认 utcnow | |
+| type | Enum(CategoryType) | NOT NULL, VARCHAR(20) | expense / income / transfer |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
 
-分类按用户隔离；新用户首次创建账本时按用户播种默认分类。
+新用户首次创建账本时按用户播种默认分类。
 
 ## 5. `currencies` — 币种
 
@@ -54,15 +55,15 @@
 | id | Integer | PK, index | |
 | code | String(3) | unique, NOT NULL, index | ISO 4217，如 HKD / CNY / USD |
 | name | String(100) | NOT NULL | |
-| created_at | DateTime | 默认 utcnow | |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
 
 ## 6. `transactions` — 交易（核心表）
 
 | 字段 | 类型 | 约束 / 默认值 | 说明 |
 |---|---|---|---|
 | id | Integer | PK, index | |
-| type | Enum(TransactionType) | NOT NULL | expense / income / transfer |
-| user_id | Integer | FK → `users.id`, nullable, index | |
+| type | Enum(TransactionType) | NOT NULL, VARCHAR(20) | expense / income / transfer |
+| user_id | Integer | FK → `users.id`, **NOT NULL**, index | |
 | ledger_id | Integer | FK → `ledgers.id`, NOT NULL, index | 交易属于账本 |
 | category_id | Integer | FK → `categories.id`, nullable | |
 | account_id | Integer | FK → `accounts.id`, NOT NULL | 支出/收入账户 |
@@ -79,21 +80,84 @@
 | merchant | String(120) | nullable | 商户名 |
 | item_lines | JSON | nullable | 行项目 `[{name, qty?, unit_price?, total?, category?}]` |
 | notes | Text | nullable | |
-| created_at | DateTime | 默认 utcnow | |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
+
+## 7. `budgets` — 月度预算（per-ledger）
+
+| 字段 | 类型 | 约束 / 默认值 | 说明 |
+|---|---|---|---|
+| id | Integer | PK, index | |
+| user_id | Integer | FK → `users.id`, NOT NULL, index | |
+| ledger_id | Integer | FK → `ledgers.id`, NOT NULL, index | |
+| period | String(6) | NOT NULL | 格式 `yyyymm` |
+| total_limit | Numeric(18,4) | nullable | 总预算上限 |
+| per_category_limits | JSON | nullable | 分类限额 `{"饮食": 5000, "交通": 1000, ...}` |
+| created_at | DateTime | NOT NULL, server_default now() | |
+| updated_at | DateTime | NOT NULL, server_default now(), onupdate now() | |
+
+约束：UNIQUE(user_id, ledger_id, period)（`uq_budget_user_ledger_period`）。
+
+## 8. `budget_alerts` — 超支提醒记录
+
+| 字段 | 类型 | 约束 / 默认值 | 说明 |
+|---|---|---|---|
+| id | Integer | PK, index | |
+| user_id | Integer | FK → `users.id`, NOT NULL, index | |
+| ledger_id | Integer | FK → `ledgers.id`, NOT NULL, index | |
+| period | String(6) | NOT NULL | 格式 `yyyymm` |
+| category | String(100) | nullable | NULL 表示总预算告警 |
+| used_amount | Numeric(18,4) | NOT NULL | 已用金额 |
+| limit_amount | Numeric(18,4) | NOT NULL | 限额 |
+| alerted_at | DateTime | NOT NULL, server_default now() | 记录发送时间，同一分类 24h 内不重复提醒 |
+
+## 9. `balance_adjustments` — 余额调整审计日志
+
+| 字段 | 类型 | 约束 / 默认值 | 说明 |
+|---|---|---|---|
+| id | Integer | PK, index | |
+| user_id | Integer | FK → `users.id`, NOT NULL, index | |
+| account_id | Integer | FK → `accounts.id`, NOT NULL, index | |
+| amount | Numeric(12,2) | NOT NULL | 正数=增加，负数=减少 |
+| previous_balance | Numeric(12,2) | NOT NULL | 调整前余额 |
+| new_balance | Numeric(12,2) | NOT NULL | 调整后余额 |
+| reason | Text | nullable | |
+| adjusted_by | String(100) | nullable | 如用户名、手机号或 'system' |
+| created_at | DateTime | NOT NULL, 默认 utcnow | |
+
+每次手动修改账户余额都会写入一条记录。
+
+## 10. `chat_messages` — 对话历史
+
+| 字段 | 类型 | 约束 / 默认值 | 说明 |
+|---|---|---|---|
+| id | Integer | PK, index | |
+| user_id | Integer | FK → `users.id`, NOT NULL, index | |
+| session_id | String(64) | nullable, index | 如 `user:{user_id}` |
+| role | String(16) | NOT NULL | `user` / `assistant` |
+| content | Text | NOT NULL | |
+| intent | String(50) | nullable | 意图分类结果 |
+| created_at | DateTime | NOT NULL, 默认 utcnow, index | |
+
+由 agent runtime 在每次对话后写入，供前端历史记录接口使用。
 
 ## 关系图
 
 ```
 users 1──* ledgers 1──* transactions *──1 categories
-  │                        │  │
-  │                        │  └──* accounts (account_id / to_account_id)
-  └── last_ledger_id ──────┘
+  │  │        │           │  │
+  │  │        │           │  └──* accounts (account_id / to_account_id)
+  │  │        │           └──* budgets 1──* budget_alerts（user_id + ledger_id + period）
+  │  │        └──* chat_messages（user_id）
+  │  ├──* accounts 1──* balance_adjustments（手动余额调整审计）
+  │  ├──* categories
+  │  └── last_ledger_id ──→ ledgers.id（当前活跃账本）
 currencies（独立字典表）
 ```
 
 ## 要点
 
 - 多用户多账本模型：用户 → 账本 → 交易；每个用户的活跃账本通过 `users.last_ledger_id` 跟踪。
-- 分类按用户隔离（`(user_id, name)` 唯一，`user_id = NULL` 为全局默认）。
+- 所有业务表（accounts / categories / transactions / chat_messages / balance_adjustments / budgets / budget_alerts）的 `user_id` 均为 **NOT NULL**，数据按用户隔离（迁移 `a3f7c21d94e8` 已将此前 categories/transactions/chat_messages 的 NULL 全局数据回填到用户并收紧为 NOT NULL）。
+- 账户名唯一性从全局唯一改为 `UNIQUE(user_id, name)`；分类为 `UNIQUE(user_id, name)`。
 - 跨币种信息通过 `foreign_currency` + `foreign_currency_rate` 标记；`exchange_rate` 在交易币种与账本币种相同时为 NULL（S0 改动，此前为 1.000000）。
 - 新增模型需在三处注册以被自动发现：`backend/app/main.py`（`_create_tables`）、`backend/alembic/env.py`、`backend/tests/conftest.py`（`create_tables`）。

@@ -9,7 +9,7 @@ interface Ledger {
 
 export function LedgerSwitcher() {
   const qc = useQueryClient();
-  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/?user_id=1') });
+  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get<Ledger[]>('/ledgers/?user_id=1') });
 
   // For now, hardcoded user_id=1. In production, this would come from auth context.
   const currentId = 1; // TODO: get from /ledgers/active
@@ -26,7 +26,7 @@ export function LedgerSwitcher() {
         className="bg-surface-light border border-border text-sm rounded px-2 py-1 focus:outline-none focus:border-blue-500"
         onChange={(e) => switchLedger.mutate(Number(e.target.value))}
       >
-        {(ledgers || []).map((l) => (
+        {(ledgers || []).map((l: Ledger) => (
           <option key={l.id} value={l.id}>
             {l.name} ({l.currency})
           </option>

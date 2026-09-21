@@ -102,6 +102,10 @@ class LedgerGraphRuntime:
             step = pending.get("step", "")
             saved["text"] = text  # user's answer is the new "text"
             saved["conversation_history"] = mem.get_conversation_history()
+            # Preserve the question + extracted fields: the classifier overwrites
+            # preliminary_data on resume, so the merge source must live elsewhere.
+            saved["pending_question"] = pending.get("question") or ""
+            saved["hitl_data"] = saved.get("preliminary_data") or {}
 
             # Re-run graph with saved state for all interrupt types (including create_ledger)
             try:
@@ -121,8 +125,8 @@ class LedgerGraphRuntime:
                         "max_retries": 2,
                         "asked_count": result.get("asked_count", 0) + 1,
                     }
-                    self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify")}
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                    self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
                 else:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
@@ -170,8 +174,8 @@ class LedgerGraphRuntime:
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                 }
-                self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger"}
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger", "question": reply}
                 mem.add_assistant_message(reply)
                 self._persist_chat(user_id, "assistant", reply, intent=intent)
                 return {"reply": reply, "pending": True, "intent": intent}
@@ -189,7 +193,7 @@ class LedgerGraphRuntime:
                 "👋 你还没有账本——直接告诉我名称和货币即可创建，例如\n"
                 "「创建账本 日常 HKD」或「建一本旅行账本，用日元」"
             )
-            self._pending[uid] = {"state": initial_state, "step": "create_ledger"}
+            self._pending[uid] = {"state": initial_state, "step": "create_ledger", "question": soft_reply}
             mem.add_assistant_message(soft_reply)
             self._persist_chat(user_id, "assistant", soft_reply, intent=intent or "help")
             return {"reply": soft_reply, "pending": True, "intent": intent or "help"}
@@ -231,8 +235,8 @@ class LedgerGraphRuntime:
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                 }
-                self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify")}
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
             else:
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)

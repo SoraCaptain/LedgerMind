@@ -1,23 +1,23 @@
 # LedgerMind
 Automatical accounting by AI agent
 
-Step 1 — Start PostgreSQL once (only needed after reboot):
-# After logging out/in (docker group applied):
+# Step 1 — Start PostgreSQL once (only needed after reboot):
+## After logging out/in (docker group applied):
 docker compose up -d postgres
 
-# Until then, use:
+## Until then, use:
 newgrp docker -c "docker compose up -d postgres"
 
-Step 2 — Run the backend:
+# Step 2 — Run the backend:
 cd backend
 uv run uvicorn app.main:app --reload
-# → http://127.0.0.1:8000
-# → http://127.0.0.1:8000/docs  (Swagger UI)
+ → http://127.0.0.1:8000
+ → http://127.0.0.1:8000/docs  (Swagger UI)
 
-Step 3 — Run the frontend:
+# Step 3 — Run the frontend:
 cd frontend
 npm run dev
-# → http://127.0.0.1:5173
+ → http://127.0.0.1:5173
 
 Tests (no DB needed):
 cd backend

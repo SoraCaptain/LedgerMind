@@ -44,7 +44,7 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 - Graph nodes return `__interrupt__` dict when they need more info
 - `Runtime._pending[user_id]` stores partial state + step marker
 - Next message from same sender: runtime detects pending → merges answer → re-invokes graph
-- Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm)
+- Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm), `create_ledger`/`create_account` missing name/currency
 
 ### Multi-user + ledger model
 

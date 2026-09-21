@@ -8,8 +8,13 @@ from app.agent.tools.accounts_tools import (
     _normalize_currency,
     adjust_account_balance_tool,
     create_account_tool,
+    list_accounts_tool,
 )
+from app.core.config import settings
+from app.database import SessionLocal
 from app.models.account import Account
+from app.models.ledger import Ledger
+from app.models.transaction import Transaction, TransactionType
 
 
 def _make_account(client, name="支付宝", acc_type="alipay", currency="CNY"):
@@ -95,11 +100,11 @@ class TestDirtyDataTolerance:
         assert row["default_currency"] == ""
 
     def test_normalize_currency(self):
-        assert _normalize_currency("") == "HKD"
-        assert _normalize_currency(None) == "HKD"
+        assert _normalize_currency("") is None
+        assert _normalize_currency(None) is None
+        assert _normalize_currency("YUAN") is None
         assert _normalize_currency("cny") == "CNY"
         assert _normalize_currency(" HKD ") == "HKD"
-        assert _normalize_currency("YUAN") == "HKD"
 
 
 class TestAdjustBalanceTool:
@@ -137,6 +142,53 @@ class TestAdjustBalanceTool:
         ))
         assert "error" in r
         assert "not found" in r["error"]
+
+
+class TestListAccountsTool:
+    """Tool-level tests. Uses the conftest-patched SessionLocal like
+    TestAdjustBalanceTool; commits directly and asserts on returned JSON."""
+
+    def test_balance_is_opening_plus_transaction_flows(self):
+        name = "ListUnifiedBank"
+        r = json.loads(create_account_tool.invoke(
+            {"name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": 100.0}
+        ))
+        assert r.get("ok"), r
+        account_id = r["account_id"]
+
+        # Record an income flow via a short-lived session (tools commit durably)
+        db = SessionLocal()
+        tx = None
+        try:
+            ledger = db.query(Ledger).first()
+            assert ledger is not None
+            tx = Transaction(
+                type=TransactionType.income,
+                user_id=1,
+                ledger_id=ledger.id,
+                account_id=account_id,
+                original_amount=Decimal("50"),
+                currency=settings.BASE_CURRENCY,
+                base_amount=Decimal("50"),
+                base_currency=settings.BASE_CURRENCY,
+            )
+            db.add(tx)
+            db.commit()
+
+            accounts = json.loads(list_accounts_tool.invoke({"user_id": 1}))
+            row = next(a for a in accounts if a["name"] == name)
+            assert row["balance"] == 150.0  # 100 opening + 50 income
+            assert row["balance_currency"] == settings.BASE_CURRENCY
+        finally:
+            # This test commits durably; remove its rows so other tests
+            # (e.g. /reports/summary) don't see this flow.
+            if tx is not None and tx.id is not None:
+                db.delete(tx)
+            account = db.get(Account, account_id)
+            if account is not None:
+                db.delete(account)
+            db.commit()
+            db.close()
 
 
 def test_adjust_balance_routes_to_tool_node():

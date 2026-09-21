@@ -43,6 +43,8 @@ class LedgerGraphState(TypedDict, total=False):
     asked_count: int
     pending_interrupt_reason: Optional[str]
     interrupt_payload: Optional[dict[str, Any]]
+    pending_question: Optional[str]      # last question the system asked (HITL resume hint)
+    hitl_data: dict[str, Any]            # fields saved before an interrupt (resume merge source)
 
     # ── critic ──
     critic_decision: Optional[str]

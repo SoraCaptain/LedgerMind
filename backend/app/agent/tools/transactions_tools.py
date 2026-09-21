@@ -195,11 +195,13 @@ def update_transaction(
             tx.original_amount = Decimal(str(original_amount))
         if currency:
             tx.currency = currency.upper()
-            # Recalculate base_amount when currency changes
-            if currency != tx.base_currency:
-                rate, base = _compute_base(tx.original_amount, tx.currency, tx.base_currency)
-                tx.exchange_rate = rate
-                tx.base_amount = base
+
+        if original_amount is not None or currency:
+            # Reuse the existing rate only when the currency itself didn't change
+            manual_rate = None if currency else tx.exchange_rate
+            rate, base = _compute_base(tx.original_amount, tx.currency, tx.base_currency, manual_rate)
+            tx.exchange_rate = rate
+            tx.base_amount = base
         if title is not None:
             tx.title = title
         if description is not None:

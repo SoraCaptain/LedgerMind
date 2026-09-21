@@ -1,6 +1,16 @@
+import json
 from decimal import Decimal
 
 import pytest
+
+from app.agent.tools.accounts_tools import create_account_tool
+from app.agent.tools.transactions_tools import update_transaction
+from app.core.config import settings
+from app.database import SessionLocal
+from app.models.account import Account
+from app.models.ledger import Ledger
+from app.models.transaction import Transaction, TransactionType
+from app.services.account_balance import current_balance
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -202,3 +212,57 @@ class TestTransactionCRUD:
         assert Decimal(data["total_income"]) >= Decimal("1000")
         assert Decimal(data["total_expense"]) >= Decimal("300")
         assert "net" in data
+
+
+class TestUpdateTransactionTool:
+    """Tool-level tests for update_transaction. Uses the conftest-patched
+    SessionLocal like the other tool tests; commits directly and cleans up
+    its rows in a finally so other tests are unaffected."""
+
+    def test_amount_edit_recalculates_base_amount_and_balance(self):
+        account_name = "UpdateTxToolBank"
+        r = json.loads(create_account_tool.invoke(
+            {"name": account_name, "acc_type": "bank", "currency": settings.BASE_CURRENCY}
+        ))
+        assert r.get("ok"), r
+        account_id = r["account_id"]
+
+        db = SessionLocal()
+        tx = None
+        try:
+            ledger = db.query(Ledger).first()
+            assert ledger is not None
+            tx = Transaction(
+                type=TransactionType.expense,
+                user_id=1,
+                ledger_id=ledger.id,
+                account_id=account_id,
+                original_amount=Decimal("100"),
+                currency=settings.BASE_CURRENCY,  # base currency → no FX network call
+                base_amount=Decimal("100"),
+                base_currency=settings.BASE_CURRENCY,
+            )
+            db.add(tx)
+            db.commit()
+            tx_id = tx.id
+
+            result = json.loads(update_transaction.invoke({"tx_id": tx_id, "original_amount": 250}))
+            assert result.get("ok"), result
+
+            db.expire_all()
+            persisted = db.get(Transaction, tx_id)
+            assert persisted.base_amount == Decimal("250")
+
+            account = db.get(Account, account_id)
+            assert account is not None
+            assert current_balance(db, account) == Decimal("-250")  # 0 opening - 250 expense
+        finally:
+            # This test commits durably; remove its rows so other tests
+            # (e.g. /reports/summary) don't see this flow.
+            if tx is not None and tx.id is not None:
+                db.delete(db.get(Transaction, tx.id))
+            account = db.get(Account, account_id)
+            if account is not None:
+                db.delete(account)
+            db.commit()
+            db.close()

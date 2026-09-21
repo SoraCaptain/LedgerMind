@@ -4,7 +4,6 @@ from typing import Optional
 
 import structlog
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -12,6 +11,7 @@ from app.database import get_db
 from app.models.account import Account
 from app.models.transaction import Transaction, TransactionType
 from app.schemas.transaction import TransactionSummary
+from app.services.account_balance import current_balance
 from app.services.jetson_monitor import get_jetson_stats
 
 router = APIRouter(tags=["reports"])
@@ -55,55 +55,22 @@ def get_summary(
 
 
 @router.get("/reports/balance")
-def get_balance(ledger_id: Optional[int] = None, db: Session = Depends(get_db)):
+def get_balance(
+    ledger_id: Optional[int] = None,
+    user_id: int = Query(1),
+    db: Session = Depends(get_db),
+):
     """
-    Per-account balance (income - expenses) in the base currency.
-    Transfers are omitted from net balance calculation (they cancel out).
+    Per-account current balance (opening balance + transaction flows) in the
+    base currency, scoped to the given user's accounts.
     Optionally filtered by ledger_id.
     """
-    accounts = db.query(Account).all()
+    accounts = db.query(Account).filter(Account.user_id == user_id).all()
     result = []
     base_currency = settings.BASE_CURRENCY
 
     for account in accounts:
-        income_q = (
-            db.query(func.sum(Transaction.base_amount))
-            .filter(
-                Transaction.account_id == account.id,
-                Transaction.type == TransactionType.income,
-                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-            )
-            .scalar() or Decimal("0")
-        )
-        expense_q = (
-            db.query(func.sum(Transaction.base_amount))
-            .filter(
-                Transaction.account_id == account.id,
-                Transaction.type == TransactionType.expense,
-                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-            )
-            .scalar() or Decimal("0")
-        )
-        transfer_in = (
-            db.query(func.sum(Transaction.base_amount))
-            .filter(
-                Transaction.to_account_id == account.id,
-                Transaction.type == TransactionType.transfer,
-                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-            )
-            .scalar() or Decimal("0")
-        )
-        transfer_out = (
-            db.query(func.sum(Transaction.base_amount))
-            .filter(
-                Transaction.account_id == account.id,
-                Transaction.type == TransactionType.transfer,
-                *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-            )
-            .scalar() or Decimal("0")
-        )
-
-        balance = income_q - expense_q + transfer_in - transfer_out
+        balance = current_balance(db, account, ledger_id)
 
         result.append(
             {
