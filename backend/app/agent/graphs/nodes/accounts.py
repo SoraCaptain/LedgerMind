@@ -7,8 +7,12 @@ from app.agent.graphs.resolvers import _resolve_account, _resolve_ledger
 from app.agent.graphs.utils import _normalize_account_currency
 from app.agent.state import LedgerGraphState
 from app.agent.tools.accounts_tools import (
+    ACCOUNT_TYPE_LABELS,
     adjust_account_balance_tool,
     create_account_tool,
+    delete_account_tool,
+    get_account_balance_tool,
+    get_account_types_tool,
     list_accounts_tool,
 )
 from app.agent.tools.categories_tools import create_category_tool, list_categories_tool
@@ -16,6 +20,8 @@ from app.agent.tools.currencies_tools import add_currency_tool
 from app.agent.tools.ledgers_tools import list_ledgers_tool, switch_ledger_tool
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account, AccountType
+from app.models.balance_adjustment import BalanceAdjustment
+from app.models.transaction import Transaction
 from app.services.exchange_rate import get_rate
 
 
@@ -71,7 +77,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
         "user_id": state.get("user_id") or 1,
     }))
     if r.get("ok"):
-        return {"reply": f"✅ 账号 '{r['name']}' 已创建 (货币: {currency}, ID:{r['account_id']})"}
+        return {"reply": f"✅ 账户 '{r['name']}' 已创建 (货币: {currency}, ID:{r['account_id']})"}
     if "already exists" in str(r.get("error", "")):
         return {"reply": f"账户「{name}」已存在，无需重复创建。"}
     return {"reply": f"创建账户失败: {r.get('error')}"}
@@ -157,6 +163,111 @@ async def update_account_node(state: LedgerGraphState) -> dict:
         db.close()
 
 
+# Confirmation words for the delete-account flow (lowercased compare) —
+# mirrors delete_ledger's confirm sets
+_ACC_DEL_YES = {"yes", "y", "是", "好", "确认", "确定", "ok", "嗯", "删", "删除", "确认删除"}
+_ACC_DEL_NO = {"no", "n", "不", "否", "取消", "算了", "别", "别删", "不删"}
+
+
+def _delete_account_interrupt(reason: str, data: dict, asked: int) -> dict:
+    return {
+        "pending_interrupt_reason": reason,
+        "intent": "delete_account",
+        "preliminary_data": data,
+        "asked_count": asked + 1,
+    }
+
+
+def _acc_names_line(db, user_id: int) -> str:
+    """Compact account list for prompts, capped at 10 with overflow note."""
+    accs = db.query(Account).filter(Account.user_id == user_id).order_by(Account.id).all()
+    names = [a.name for a in accs[:10]]
+    if not names:
+        return "（无）"
+    return "、".join(names) + (f" …还有{len(accs) - 10}个" if len(accs) > 10 else "")
+
+
+async def delete_account_node(state: LedgerGraphState) -> dict:
+    """Delete an account with HITL: ask which account if unresolved, then require
+    an explicit yes/no confirmation. Transactions referencing the account (as
+    payer or transfer destination) block deletion; adjustments go with it."""
+    data = state.get("preliminary_data") or {}
+    user_id = state.get("user_id")
+    asked = state.get("asked_count", 0)
+    text = (state.get("text") or "").strip().lower()
+
+    if asked > 3:
+        return {"reply": "删除账户需要账户名称和确认。请重新发起，例如「删除账户 支付宝」"}
+
+    db = _get_session()
+    try:
+        if not db.query(Account).filter(Account.user_id == user_id).first():
+            return {"reply": "你还没有任何账户，无需删除。"}
+
+        available = _acc_names_line(db, user_id)
+        name = (data.get("name") or "").strip()
+        if not name:
+            # _resolve_account returns not_found for empty input — distinguish it here
+            reason = "no_target"
+            acc = None
+        else:
+            acc, reason = _resolve_account(db, name, user_id)
+        confirmed = asked >= 1 and text in _ACC_DEL_YES
+
+        # A prior interrupt is pending: interpret the user's answer
+        if asked >= 1 and not confirmed:
+            if text in _ACC_DEL_NO:
+                return {"reply": "已取消删除账户。"}
+            if acc is None:
+                if reason == "ambiguous":
+                    return {"reply": f"「{name}」匹配到多个账户：{_acc_names_line(db, user_id)}。请用完整名称。"}
+                if reason == "not_found":
+                    return {"reply": f"未找到账户「{name}」。\n你的账户：{available}"}
+                # no_target — the answer was probably the account name but the
+                # classifier failed to merge it; ask explicitly
+                return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
+            # target resolved but no explicit yes — keep asking for confirmation
+
+        if acc is None:
+            if reason == "ambiguous":
+                return {"reply": f"「{name}」匹配到多个账户：{_acc_names_line(db, user_id)}。请用完整名称。"}
+            if reason == "not_found":
+                return {"reply": f"未找到账户「{name}」。\n你的账户：{available}"}
+            return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
+
+        # Pre-flight: transactions referencing this account block deletion
+        tx_count = db.query(Transaction).filter(
+            (Transaction.account_id == acc.id) | (Transaction.to_account_id == acc.id)
+        ).count()
+        if tx_count > 0:
+            return {"reply": f"❌ 账户「{acc.name}」还有 {tx_count} 笔交易引用，暂不能删除。"
+                    + "请先删除这些交易（例如「删除 #123」）。未来将支持账户归档。"}
+
+        adj_count = db.query(BalanceAdjustment).filter(
+            BalanceAdjustment.account_id == acc.id
+        ).count()
+
+        if not confirmed:
+            note = f"（其 {adj_count} 条余额调整记录将一并删除）" if adj_count else ""
+            return _delete_account_interrupt(
+                f"确认删除账户「{acc.name}」{note}吗？此操作不可恢复。回复 yes 确认 / no 取消",
+                # store the resolved exact name so resume re-resolves unambiguously
+                {**data, "name": acc.name},
+                asked,
+            )
+
+        r = json.loads(delete_account_tool.invoke({"account_id": acc.id, "user_id": user_id}))
+        if not r.get("ok"):
+            return {"reply": f"❌ 无法删除「{acc.name}」：{r.get('error')}"}
+
+        reply = f"🗑️ 已删除账户「{r['name']}」"
+        if r.get("adjustments_deleted"):
+            reply += f"（顺带删除 {r['adjustments_deleted']} 条余额调整记录）"
+        return {"reply": reply}
+    finally:
+        db.close()
+
+
 async def tool_node(state: LedgerGraphState) -> dict:
     intent = state.get("intent", "")
     data = state.get("preliminary_data") or {}
@@ -238,4 +349,60 @@ async def tool_node(state: LedgerGraphState) -> dict:
         if len(leds) == 1:
             return {"reply": f"💱 账本 [{leds[0]['name']}] 的货币是 {leds[0]['currency']}"}
         return {"reply": "💱 你的账本：" + available}
-    return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」「删除账本 <名称>」"}
+    if intent == "query_accounts":
+        uid = state.get("user_id")
+        if data.get("action") == "types":
+            types = json.loads(get_account_types_tool.invoke({}))
+            lines = [f"  - {t['value']}：{t['label']}" for t in types]
+            return {"reply": "🏦 创建账户时可以选择以下类型：\n" + "\n".join(lines)
+                    + "\n例如：「新建账户 招商银行 credit_card HKD」"}
+        # action=balance — query one account's balance (exact → unique fuzzy name match)
+        if data.get("action") == "balance":
+            name = (data.get("account") or "").strip()
+            r = json.loads(get_account_balance_tool.invoke({
+                "name": name,
+                "user_id": uid or 1,
+            }))
+            if r.get("ok"):
+                reply = (f"💰 账户「{r['name']}」[{r['type_label']}] 余额：{r['balance']:.2f} {r['balance_currency']}"
+                         f"（期初 {r['opening_balance']:.2f} + 交易流水 {r['transaction_flow']:+.2f}）")
+                if r.get("default_currency") and r["default_currency"] != r["balance_currency"]:
+                    reply += f"\n（余额按基准货币 {r['balance_currency']} 折算，账户默认货币为 {r['default_currency']}）"
+                return {"reply": reply}
+            if r.get("error") == "ambiguous":
+                return {"reply": f"「{name}」匹配到多个账户：{'、'.join(r.get('candidates', []))}。请用完整名称。"}
+            available = "、".join(r.get("available") or []) or "（无）"
+            if not name:
+                return {"reply": f"请告诉我要查哪个账户的余额。你的账户：{available}"}
+            return {"reply": f"未找到账户「{name}」。你的账户：{available}"}
+        # action=list — conditional query over the user's accounts
+        def _num(key: str) -> float | None:
+            v = data.get(key)
+            try:
+                return float(v) if v is not None and v != "" else None
+            except (TypeError, ValueError):
+                return None
+        accs = json.loads(list_accounts_tool.invoke({
+            "user_id": uid,
+            "acc_type": data.get("type") or None,
+            "name_contains": data.get("name_contains") or None,
+            "min_balance": _num("min_balance"),
+            "max_balance": _num("max_balance"),
+        }))
+        conds: list[str] = []
+        if data.get("type"):
+            conds.append(ACCOUNT_TYPE_LABELS.get(data["type"], str(data["type"])))
+        if data.get("name_contains"):
+            conds.append(f"名称含「{data['name_contains']}」")
+        if _num("min_balance") is not None:
+            conds.append(f"余额≥{_num('min_balance')}")
+        if _num("max_balance") is not None:
+            conds.append(f"余额≤{_num('max_balance')}")
+        head = f"🏦 你的账户（条件：{'、'.join(conds)}）" if conds else "🏦 你的账户"
+        if not accs:
+            return {"reply": f"{head}\n没有匹配的账户。"
+                    + ("可先运行「我的账户」查看全部。" if conds else "还没有账户，可以说「新建账户 招商银行 HKD」创建。")}
+        lines = [f"  - {a['name']} [{a['type_label']}] {a['balance']:.2f} {a['balance_currency']}（默认货币 {a['default_currency']}）"
+                 for a in accs]
+        return {"reply": head + f"（{len(accs)}个）：\n" + "\n".join(lines)}
+    return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n账户: 「我的账户」「有哪些账户类型」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」「删除账本 <名称>」"}

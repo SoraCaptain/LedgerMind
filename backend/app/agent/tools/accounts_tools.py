@@ -11,7 +11,8 @@ from app.core.config import settings
 from app.database import SessionLocal
 from app.models.account import Account, AccountType
 from app.models.balance_adjustment import BalanceAdjustment
-from app.services.account_balance import current_balance
+from app.models.transaction import Transaction
+from app.services.account_balance import current_balance, transaction_flows
 
 
 # LLM may output informal type names; map them to valid enum values
@@ -27,6 +28,19 @@ _TYPE_SYNONYMS: dict[str, str] = {
     "借记卡": "debit_card",
     "投资": "investment",
     "支付寶": "alipay",
+}
+
+# Human-readable labels for each account type (used in agent replies)
+ACCOUNT_TYPE_LABELS: dict[str, str] = {
+    "credit_card": "信用卡",
+    "debit_card": "借记卡",
+    "alipay": "支付宝",
+    "wechat": "微信支付",
+    "cash": "现金",
+    "bank": "银行账户",
+    "savings_card": "储蓄卡",
+    "investment": "投资账户",
+    "other": "其他",
 }
 
 
@@ -78,18 +92,112 @@ def create_account_tool(name: str, acc_type: str, currency: str | None = None, i
 
 
 @tool
-def list_accounts_tool(user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_contains: str | None = None, min_balance: float | None = None, max_balance: float | None = None, config: RunnableConfig | None = None) -> str:
     """List a user's available payment accounts with their current balance
-    (opening balance + recorded transactions) in the base currency."""
+    (opening balance + recorded transactions) in the base currency.
+    Optional filters: acc_type (e.g. credit_card, alipay — informal names like
+    '信用卡' are accepted), name_contains (fuzzy name match),
+    min_balance / max_balance (range on current balance)."""
     db = _sess()
     try:
-        accs = db.query(Account).filter(Account.user_id == user_id).all()
-        return json.dumps(
-            [{"id": a.id, "name": a.name, "type": a.type, "default_currency": a.default_currency,
-              "balance": float(current_balance(db, a)), "balance_currency": settings.BASE_CURRENCY}
-             for a in accs],
-            ensure_ascii=False,
-        )
+        q = db.query(Account).filter(Account.user_id == user_id)
+        if acc_type and (normalized := _normalize_account_type(acc_type)) in AccountType.__members__:
+            q = q.filter(Account.type == AccountType(normalized))
+        if name_contains and (needle := name_contains.strip()):
+            q = q.filter(Account.name.contains(needle))
+        accs = q.all()
+        rows = [
+            {"id": a.id, "name": a.name, "type": a.type.value if hasattr(a.type, "value") else str(a.type),
+             "type_label": ACCOUNT_TYPE_LABELS.get(a.type.value if hasattr(a.type, "value") else str(a.type), str(a.type)),
+             "default_currency": a.default_currency,
+             "balance": float(current_balance(db, a)), "balance_currency": settings.BASE_CURRENCY}
+            for a in accs
+        ]
+        if min_balance is not None:
+            rows = [r for r in rows if r["balance"] >= min_balance]
+        if max_balance is not None:
+            rows = [r for r in rows if r["balance"] <= max_balance]
+        return json.dumps(rows, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+@tool
+def get_account_balance_tool(name: str = "", user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Query a single account's current balance (opening balance + recorded
+    transaction flows) in the base currency. `name` accepts an exact account
+    name or a unique partial match; returns error=ambiguous/not_found otherwise."""
+    db = _sess()
+    try:
+        needle = (name or "").strip()
+        q = db.query(Account).filter(Account.user_id == user_id)
+        acc = q.filter(Account.name == needle).first() if needle else None
+        if acc is None and needle:
+            matches = q.filter(Account.name.contains(needle)).all()
+            if len(matches) == 1:
+                acc = matches[0]
+            elif len(matches) >= 2:
+                return json.dumps({"error": "ambiguous", "candidates": [m.name for m in matches]}, ensure_ascii=False)
+        if acc is None:
+            available = [a.name for a in q.order_by(Account.id).limit(10).all()]
+            return json.dumps({"error": "not_found", "available": available}, ensure_ascii=False)
+        flows = transaction_flows(db, acc.id)
+        t = acc.type.value if hasattr(acc.type, "value") else str(acc.type)
+        return json.dumps({
+            "ok": True, "account_id": acc.id, "name": acc.name,
+            "type": t, "type_label": ACCOUNT_TYPE_LABELS.get(t, t),
+            "default_currency": acc.default_currency,
+            "balance": float(current_balance(db, acc)), "balance_currency": settings.BASE_CURRENCY,
+            "opening_balance": float(acc.balance or Decimal("0")), "transaction_flow": float(flows),
+        }, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+@tool
+def get_account_types_tool(config: RunnableConfig | None = None) -> str:
+    """Return the account types a user can pick when creating an account,
+    with a Chinese label for each (metadata query — not user data)."""
+    return json.dumps(
+        [
+            {"value": t.value, "label": ACCOUNT_TYPE_LABELS.get(t.value, t.value)}
+            for t in AccountType
+        ],
+        ensure_ascii=False,
+    )
+
+
+@tool
+def delete_account_tool(account_id: int, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Delete an account. Transactions referencing it — as the payer
+    (account_id) or the transfer destination (to_account_id) — block deletion;
+    its balance-adjustment audit records are cascade-deleted in the same tx."""
+    db = _sess()
+    try:
+        acc = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
+        if not acc:
+            return json.dumps({"error": "Account not found"})
+        tx_count = db.query(Transaction).filter(
+            (Transaction.account_id == account_id) | (Transaction.to_account_id == account_id)
+        ).count()
+        if tx_count > 0:
+            return json.dumps({
+                "error": f"Account still has {tx_count} transaction(s); delete them first.",
+                "tx_count": tx_count,
+            })
+        adjustments_deleted = db.query(BalanceAdjustment).filter(
+            BalanceAdjustment.account_id == account_id
+        ).delete(synchronize_session=False)
+        name = acc.name
+        db.delete(acc)
+        db.commit()
+        return json.dumps({
+            "ok": True, "account_id": account_id, "name": name,
+            "adjustments_deleted": adjustments_deleted,
+        }, ensure_ascii=False)
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
     finally:
         db.close()
 

@@ -13,7 +13,14 @@ from app.agent.tools.ledgers_tools import (
     update_ledger_tool,
     delete_ledger_tool,
 )
-from app.agent.tools.accounts_tools import create_account_tool, list_accounts_tool, adjust_account_balance_tool
+from app.agent.tools.accounts_tools import (
+    create_account_tool,
+    list_accounts_tool,
+    get_account_balance_tool,
+    get_account_types_tool,
+    adjust_account_balance_tool,
+    delete_account_tool,
+)
 from app.agent.tools.categories_tools import (
     create_category_tool,
     list_categories_tool,
@@ -43,7 +50,10 @@ __all__ = [
     "delete_ledger_tool",
     "create_account_tool",
     "list_accounts_tool",
+    "get_account_balance_tool",
+    "get_account_types_tool",
     "adjust_account_balance_tool",
+    "delete_account_tool",
     "create_category_tool",
     "list_categories_tool",
     "update_category_tool",

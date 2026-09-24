@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
+from app.models.transaction import Transaction
 from app.schemas.account import AccountCreate, AccountRead, AccountUpdate
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
 
@@ -62,9 +63,22 @@ def update_account(
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_account(account_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
+    """Delete an account. Transactions referencing it (payer or transfer
+    destination) block deletion with 409; balance adjustments go with it."""
     account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
+    tx_count = db.query(Transaction).filter(
+        (Transaction.account_id == account_id) | (Transaction.to_account_id == account_id)
+    ).count()
+    if tx_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Account still has {tx_count} transaction(s); delete them first.",
+        )
+    db.query(BalanceAdjustment).filter(
+        BalanceAdjustment.account_id == account_id
+    ).delete(synchronize_session=False)
     db.delete(account)
     db.commit()
     logger.info("account_deleted", account_id=account_id)
