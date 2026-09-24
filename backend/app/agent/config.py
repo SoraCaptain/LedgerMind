@@ -4,8 +4,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class AgentSettings(BaseSettings):
-    # LLM
+    # LLM (any OpenAI-compatible endpoint: local vLLM or online token API)
     llm_api_url: str = "http://10.6.88.13:8003/v1"
+    llm_api_key: str = ""  # empty → "dummy" (local vLLM); set for online APIs
+    llm_disable_thinking: bool = False  # vLLM/Qwen3: skip reasoning tokens (16s → 1s)
     embed_api_url: str = "http://10.6.88.13:8001/v1/embeddings"
     model_name: str = "Qwen/Qwen3.6-35B-A3B"
     llm_request_timeout: int = 120

@@ -76,6 +76,9 @@ cd backend && uv run uvicorn app.main:app --reload
 # Run tests — SQLite in-memory, NO PostgreSQL required
 cd backend && uv run pytest -v
 
+# Eval candidate LLMs for the intent classifier (20-case quality/latency benchmark)
+cd backend && uv run python scripts/eval_classifier.py --models local-nothink ds-flash
+
 # Single test file
 cd backend && uv run pytest -v tests/test_transactions.py
 
@@ -129,8 +132,11 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `BASE_CURRENCY` | HKD | Global fallback; per-user via `users.base_currency` |
 | `SIGNAL_API_URL` | `http://signal-cli:8080` | Docker service name |
 | `SIGNAL_PHONE_NUMBER` | (empty) | Required for Signal replies (E.164) |
-| `LLM_API_URL` | `http://10.6.88.13:8002/v1` | LLM for agent intent classifier |
-| `MODEL_NAME` | Qwen3-... | Model name passed to vLLM |
+| `LLM_API_URL` | `http://10.6.88.13:8002/v1` | LLM endpoint（agent 主路径 + Signal fallback，本地 vLLM 或网上 OpenAI-compatible API） |
+| `LLM_API_KEY` | (empty) | 网上 token API 的密钥；空 = 不带认证（本地 vLLM） |
+| `MODEL_NAME` | Qwen3.6-35B-A3B | Agent 主路径模型名 |
+| `LLM_MODEL` | (empty) | Signal webhook fallback 路径的模型名（网上 API 必填，本地 vLLM 可留空） |
+| `LLM_DISABLE_THINKING` | false | 本地 Qwen3 thinking 模型建议设 1：跳过 reasoning tokens（分类任务 16s → 1s）；网上 API 保持关闭 |
 | `CV_SERVER` | `http://10.6.88.17:8200` | AIDI CV server for OCR |
 | `VLM_SERVER` | `http://10.6.88.13:8002` | AIDI VLM server |
 | `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing |

@@ -1,0 +1,95 @@
+"""Intent classification node — LLM prompt + node implementation."""
+
+import json
+
+from app.agent.graphs.resolvers import _build_entity_context
+from app.agent.graphs.utils import _safe_json
+from app.agent.local_models import get_text_llm
+from app.agent.state import LedgerGraphState
+
+INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
+根据用户输入和上下文，输出 JSON 识别意图。
+
+当前上下文：账本 {ledger_name} ({ledger_currency})，对话历史 {history}
+
+已知实体（实时查询，供模糊匹配参考）：
+{known_entities}
+
+{resume_context}
+支持的意图及 data 字段：
+1. record_transaction → {{"type":"expense|income|transfer","amount":数字,"currency":"货币码","category":"分类","account":"账户","to_account":"转入账户","title":"摘要","merchant":"商家","notes":"备注"}}
+   若用户货币(detected_currency)≠账本货币→设currency_mismatch=true，保持用户货币不变。
+
+2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
+3. report_summary → {{"period":"today|week|month|year"}}
+4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":""}}
+   currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。
+5. manage_categories → {{"action":"create|list","name":"","type":"expense|income|transfer"}}
+6. add_currency → {{"code":"","name":""}}
+7. exchange_rate_query → {{"from_currency":"","to_currency":""}}
+8. switch_ledger → {{"target_name":"","target_currency":""}}
+9. help → {{}}
+10. report_period → {{"period":"202607","type":"monthly|annual|custom"}}
+11. budget_set → {{"period":"202607","total_limit":10000,"per_category_limits":{{"饮食":5000,"交通":1000}}}}
+12. budget_advice → {{"total_limit":10000}}   (recommend split based on habit)
+13. budget_status → {{"period":"202607"}}      (check budget vs actual)
+14. update_or_delete_transaction → {{"action":"update|delete","tx_id":1,"updates":{{"title":"...","amount":50}}}}
+15. parse_receipt → {{}}  (当用户发送了图片或提到图片时触发。data为空，实际字段从OCR/VLM提取)
+16. create_ledger → {{"name":"账本名称","currency":"3位货币码"}}  (用户想创建/新建/添加账本时触发。从自然语言提取账本名字和3位货币码；自然语言映射：日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP)
+17. adjust_balance → {{"account":"账户名","amount":数字增量(可负,如-50或+100),"reason":"原因(可选,用户没提就不要编)"}}  (用户想修改/调整账户余额时触发。amount是相对增减量不是新余额)
+18. update_account → {{"name":"","updates":{{"currency":"","name":"","type":""}}}}  (用户想修改/更新已有账户的属性（默认货币/改名/账户类型）时触发。updates 只包含用户明确要改的字段)
+19. update_ledger → {{"target_name":"原账本名","new_name":"新账本名"}}  (用户想给账本改名/重命名时触发。账本货币不可修改，只改名字)
+
+若无法明确判断意图，confidence应 < 0.5，intent填help。
+
+严格 JSON：{{"intent":"<意图>","confidence":0.0~1.0,"data":{{...}},"detected_currency":"CNY|null","currency_mismatch":false}}"""
+
+
+async def intent_classifier_node(state: LedgerGraphState) -> dict:
+    llm = get_text_llm(temperature=0.0)
+    history = json.dumps(state.get("conversation_history", [])[-6:], ensure_ascii=False)
+    known_entities = ""
+    try:
+        known_entities = _build_entity_context(
+            state.get("user_id"),
+            state.get("current_ledger_id"),
+            state.get("current_ledger_name"),
+        )
+    except Exception:
+        known_entities = ""
+    pending_question = (state.get("pending_question") or "").strip()
+    hitl_data = state.get("hitl_data") or {}
+    if pending_question:
+        resume_context = (
+            f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
+            f"此前已提取的字段（合并用）：{json.dumps(hitl_data, ensure_ascii=False)}\n"
+            "用户本条消息很可能是对该追问的回答——请结合对话历史与此前字段，输出合并后的完整 intent 和 data（保留用户此前已提供的信息，补齐新信息）。"
+        )
+    else:
+        resume_context = ""
+    prompt = INTENT_PROMPT.format(
+        ledger_name=state.get("current_ledger_name", ""),
+        ledger_currency=state.get("current_ledger_currency", "HKD"),
+        history=history,
+        known_entities=known_entities,
+        resume_context=resume_context,
+    )
+    resp = await llm.ainvoke([
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": state["text"]},
+    ])
+    p = _safe_json(resp.content)
+    confidence = p.get("confidence", 0.0)
+    if confidence < 0.4:
+        return {
+            "intent": "help",
+            "intent_confidence": confidence,
+            "reply": "抱歉我没太理解，能换个说法吗？你是要：\n💸 记账\n🔍 查账\n📊 报告\n💰 预算\n🔄 更新/删除",
+        }
+    return {
+        "intent": p.get("intent", "help"),
+        "intent_confidence": confidence,
+        "detected_currency": p.get("detected_currency"),
+        "currency_mismatch": p.get("currency_mismatch", False),
+        "preliminary_data": p.get("data", {}),
+    }

@@ -85,9 +85,12 @@ def _extract_json(text: str) -> dict:
     raise ValueError(f"无法从LLM响应中提取JSON: {text[:200]}")
 
 
-def classify_message(text: str, llm_api_url: str, model: str = "") -> dict[str, Any]:
+def classify_message(text: str, llm_api_url: str, model: str = "", api_key: str = "") -> dict[str, Any]:
     """
-    Send a message to the local LLM and return structured intent + data.
+    Send a message to an OpenAI-compatible LLM and return structured intent + data.
+
+    api_key is optional: local vLLM needs none, online token APIs require it
+    (sent as Authorization: Bearer <key>).
 
     Returns:
         {"intent": str, "data": dict}
@@ -102,10 +105,11 @@ def classify_message(text: str, llm_api_url: str, model: str = "") -> dict[str, 
         "temperature": 0.0,
         "max_tokens": 512,
     }
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
 
     try:
         with httpx.Client(timeout=30.0) as client:
-            resp = client.post(f"{llm_api_url}/chat/completions", json=payload)
+            resp = client.post(f"{llm_api_url}/chat/completions", json=payload, headers=headers)
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]
             result = _extract_json(content)

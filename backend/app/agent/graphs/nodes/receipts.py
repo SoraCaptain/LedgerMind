@@ -1,0 +1,197 @@
+"""Receipt (image) node — OCR → VLM → LLM field extraction → HITL clarify → record."""
+
+import json
+import os
+from decimal import Decimal
+
+from app.agent.graphs.prompts import RECEIPT_EXTRACTION_PROMPT
+from app.agent.graphs.resolvers import (
+    _account_clarify_text,
+    _resolve_account,
+    _resolve_category,
+)
+from app.agent.graphs.utils import _safe_json
+from app.agent.local_models import get_text_llm
+from app.agent.state import LedgerGraphState
+from app.agent.tools.transactions_tools import _compute_base, _get_session
+from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
+from app.models.transaction import Transaction
+
+
+def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
+    """Build a clarification message for receipt extraction results."""
+    parts = []
+    amount = fields.get("amount")
+    currency = fields.get("currency", ledger_currency)
+    merchant = fields.get("merchant")
+    items = fields.get("item_lines", [])
+    account = fields.get("account")
+    category = fields.get("category")
+
+    parts.append("📸 小票识别结果：")
+    if merchant:
+        parts.append(f"🏪 商家: {merchant}")
+    if amount and float(amount) > 0:
+        parts.append(f"💰 总金额: {amount} {currency}")
+    if items:
+        parts.append("📋 明细:")
+        for item in items[:8]:  # max 8 items
+            name = item.get("name", "?")
+            total = item.get("total", "")
+            parts.append(f"   · {name}{' ' + str(total) + ' ' + currency if total else ''}")
+    if account:
+        parts.append(f"💳 付款方式: {account}")
+    if category:
+        parts.append(f"📂 分类: {category}")
+
+    # Highlight missing fields
+    missing = []
+    if not amount or float(amount) <= 0:
+        missing.append("金额")
+    if not account:
+        missing.append("付款方式")
+
+    if missing:
+        parts.append("")
+        parts.append(f"⚠️ 请补充: {', '.join(missing)}")
+        parts.append("直接回复信息即可，例如「145 HKD 支付宝」")
+
+    return "\n".join(parts)
+
+
+async def parse_receipt_node(state: LedgerGraphState) -> dict:
+    """Parse a receipt image: OCR → extract fields → clarify/record."""
+
+    image_path = state.get("image_path")
+    ledger_currency = state.get("current_ledger_currency", "HKD")
+    ledger_id = state.get("current_ledger_id")
+
+    if not image_path or not os.path.isfile(image_path):
+        return {"reply": "请发送一张小票或账单图片，我帮你识别并记账。"}
+
+    asked = state.get("asked_count", 0)
+
+    # Step 1: OCR
+    if asked == 0:
+        ocr_resp = json.loads(ocr_image_tool.invoke({"image_path": image_path}))
+        ocr_text = ocr_resp.get("text", "")
+
+        if not ocr_text or len(ocr_text.strip()) < 3:
+            # OCR failed or too little text — try VLM
+            vlm_resp = json.loads(vlm_understand_image_tool.invoke({
+                "image_path": image_path,
+                "question": "请详细描述这张小票或账单图片中的所有文字和数字，包括商家名称、日期、每项商品名称和价格、总金额、付款方式。"
+            }))
+            ocr_text = vlm_resp.get("text", "")
+
+        if not ocr_text or len(ocr_text.strip()) < 3:
+            return {"reply": "抱歉，无法从这张图片中识别出文字。请拍照重试或手动输入记账信息。"}
+
+        # Step 2: LLM extracts structured fields
+        llm = get_text_llm(temperature=0.0)
+        resp = await llm.ainvoke([
+            {"role": "system", "content": RECEIPT_EXTRACTION_PROMPT.format(
+                ledger_currency=ledger_currency,
+                ocr_text=ocr_text[:4000],  # truncate if very long
+            )}
+        ])
+        fields = _safe_json(resp.content)
+        fields["ocr_text"] = ocr_text  # keep for reference
+
+        # Check if OCR was too vague
+        if not fields.get("amount") or float(fields.get("amount", 0)) <= 0:
+            # Try VLM to see if it can find the amount
+            vlm_resp = json.loads(vlm_understand_image_tool.invoke({
+                "image_path": image_path,
+                "question": "这张图片中的总金额是多少？（只回答数字和货币，如 145.00 HKD）"
+            }))
+            vlm_text = vlm_resp.get("text", "")
+            if vlm_text:
+                # Try to extract amount + currency from VLM answer
+                fields["vlm_amount_hint"] = vlm_text
+
+        return {
+            "intent": "parse_receipt",
+            "preliminary_data": fields,
+            "asked_count": 1,
+            "pending_interrupt_reason": _build_receipt_clarify(fields, ledger_currency),
+        }
+
+    # Step 3: User responded to clarify questions — parse their answer
+    data = state.get("preliminary_data", {})
+    user_answer = state.get("text", "").strip()
+
+    # Try to update fields based on user answer
+    # The user might provide missing info like "金额是 145 HKD" or "支付宝"
+    update_prompt = f"""用户对系统关于小票识别的追问给出了回答。请把用户回答中提供的信息更新到原有字段中。
+
+原字段: {json.dumps(data, ensure_ascii=False, default=str)}
+用户回答: {user_answer}
+
+输出更新后的完整JSON（保留原先已有的字段，只补充/修正用户新给的信息）："""
+    llm = get_text_llm(temperature=0.0)
+    resp = await llm.ainvoke([{"role": "user", "content": update_prompt}])
+    fields = _safe_json(resp.content)
+    if not fields:
+        fields = data  # keep original if parsing fails
+
+    # Step 4: Check completeness
+    amount = fields.get("amount")
+    if not amount or float(amount) <= 0:
+        return {
+            "intent": "parse_receipt",
+            "preliminary_data": fields,
+            "asked_count": asked + 1,
+            "pending_interrupt_reason": "我仍然无法确定消费金额。请直接告诉我这笔消费的金额（如 145 HKD）：",
+        }
+
+    # Step 5: Record the transaction
+    db = _get_session()
+    try:
+        cur = (fields.get("currency") or ledger_currency).upper()
+        amt = Decimal(str(amount))
+        tx_type = fields.get("type", "expense")
+
+        # Resolve the payment account (scoped to the user). No silent fallback:
+        # booking to an arbitrary account would put the money in the wrong place,
+        # so an unresolved account goes back to the user as a HITL question.
+        acc_name = fields.get("account")
+        receipt_uid = state.get("user_id")
+        account, acc_reason = _resolve_account(db, acc_name, receipt_uid)
+        if account is None:
+            return {
+                "pending_interrupt_reason": _account_clarify_text(db, acc_name, receipt_uid, acc_reason, role="付款"),
+                "intent": "parse_receipt",
+                "preliminary_data": fields,
+            }
+
+        # Find category (scoped to the user — never match another user's category)
+        cat_name = fields.get("category", "其它")
+        cat = _resolve_category(db, cat_name, receipt_uid)
+
+        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
+
+        tx = Transaction(
+            type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
+            user_id=state.get("user_id"),
+            account_id=account.id, original_amount=amt, currency=cur,
+            exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
+            title=fields.get("title"), merchant=fields.get("merchant"), notes=fields.get("notes"),
+            item_lines=fields.get("item_lines"),
+        )
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
+
+        item_count = len(fields.get("item_lines", [])) or 0
+        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"
+        if item_count:
+            reply += f"（{item_count}项明细）"
+        reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
+        reply += f"\n#ID{tx.id}"
+        return {"reply": reply, "intent": "parse_receipt"}
+    except Exception as e:
+        db.rollback()
+        return {"reply": f"小票记账失败: {e}"}
+    finally:
+        db.close()

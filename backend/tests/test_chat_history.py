@@ -20,7 +20,7 @@ class _FakeLLM:
 
 def _patch_llm(monkeypatch, payload: str):
     monkeypatch.setattr(
-        "app.agent.graphs.ledger_graph.get_text_llm",
+        "app.agent.graphs.classifier.get_text_llm",
         lambda temperature=0.0: _FakeLLM(payload),
     )
 

@@ -148,9 +148,12 @@ class _EmptyLLM:
 
 
 def _patch_receipt_llm(monkeypatch):
-    import app.agent.local_models as lm
+    # Patch the consumer module — parse_receipt_node binds get_text_llm at import
+    # time (module-level import since the graphs/ decoupling), so patching the
+    # source module (local_models) would not take effect.
+    import app.agent.graphs.nodes.receipts as receipts_mod
 
-    monkeypatch.setattr(lm, "get_text_llm", lambda temperature=0.0: _EmptyLLM())
+    monkeypatch.setattr(receipts_mod, "get_text_llm", lambda temperature=0.0: _EmptyLLM())
 
 
 def _receipt_state(prelim: dict, image_path: str, **extra) -> dict:

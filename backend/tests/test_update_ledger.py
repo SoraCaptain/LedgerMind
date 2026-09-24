@@ -182,7 +182,7 @@ class _SeqLLM:
 
 def _patch_llm_seq(monkeypatch, payloads: list[str]):
     monkeypatch.setattr(
-        "app.agent.graphs.ledger_graph.get_text_llm",
+        "app.agent.graphs.classifier.get_text_llm",
         lambda temperature=0.0: _SeqLLM(payloads),
     )
 

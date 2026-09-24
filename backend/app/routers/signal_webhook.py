@@ -323,7 +323,9 @@ async def signal_webhook(request: Request, db: Session = Depends(get_db)):
         logger.warning("agent_graph_failed", error=str(exc), sender=sender)
 
     # ── Fallback: legacy classify_message path ──
-    classified = classify_message(text, settings.LLM_API_URL)
+    classified = classify_message(
+        text, settings.LLM_API_URL, model=settings.LLM_MODEL, api_key=settings.LLM_API_KEY
+    )
     intent = classified.get("intent", "unknown")
     data = classified.get("data", {})
     logger.info("signal_intent_classified", intent=intent, sender=sender)

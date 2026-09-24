@@ -1,0 +1,214 @@
+"""Account nodes — create/update account (HITL) plus misc single-tool intents
+(adjust_balance, add_currency, manage_categories, exchange_rate_query, switch_ledger, help)."""
+
+import json
+
+from app.agent.graphs.resolvers import _resolve_account, _resolve_ledger
+from app.agent.graphs.utils import _normalize_account_currency
+from app.agent.state import LedgerGraphState
+from app.agent.tools.accounts_tools import (
+    adjust_account_balance_tool,
+    create_account_tool,
+    list_accounts_tool,
+)
+from app.agent.tools.categories_tools import create_category_tool, list_categories_tool
+from app.agent.tools.currencies_tools import add_currency_tool
+from app.agent.tools.ledgers_tools import list_ledgers_tool, switch_ledger_tool
+from app.agent.tools.transactions_tools import _get_session
+from app.models.account import Account, AccountType
+from app.services.exchange_rate import get_rate
+
+
+async def create_account_node(state: LedgerGraphState) -> dict:
+    """Create a new account. Uses HITL when name/currency are missing —
+    the currency is never defaulted silently."""
+    saved = state.get("hitl_data") or {}
+    fresh = state.get("preliminary_data") or {}
+    data = {**saved, **{k: v for k, v in fresh.items() if v not in (None, "", [], {})}}
+    asked = state.get("asked_count", 0)
+
+    # Safety valve: too many retries
+    if asked > 3:
+        return {"reply": "创建账户需要名称和3位货币码。请重新说一次，例如「新建账户 招商银行 HKD」"}
+
+    name = (data.get("name") or "").strip()
+    acc_type = (data.get("type") or "").strip()
+    currency = _normalize_account_currency(data.get("currency"))
+
+    # HITL round: missing name and currency
+    if not name and not currency:
+        return {
+            "pending_interrupt_reason": "新账户叫什么名字、用什么货币？例如「招商银行 HKD」",
+            "intent": "create_account",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # HITL round: missing name
+    if not name:
+        return {
+            "pending_interrupt_reason": "好的，告诉我账户名称，例如「招商银行」",
+            "intent": "create_account",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # HITL round: missing/invalid currency (must be a 3-letter code or alias)
+    if not currency:
+        return {
+            "pending_interrupt_reason": f"账户「{name}」使用哪种货币？回复3位货币码，例如 HKD / CNY / USD / JPY",
+            "intent": "create_account",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    # Execute
+
+    r = json.loads(create_account_tool.invoke({
+        "name": name,
+        "acc_type": acc_type or "other",
+        "currency": currency,
+        "user_id": state.get("user_id") or 1,
+    }))
+    if r.get("ok"):
+        return {"reply": f"✅ 账号 '{r['name']}' 已创建 (货币: {currency}, ID:{r['account_id']})"}
+    if "already exists" in str(r.get("error", "")):
+        return {"reply": f"账户「{name}」已存在，无需重复创建。"}
+    return {"reply": f"创建账户失败: {r.get('error')}"}
+
+
+async def update_account_node(state: LedgerGraphState) -> dict:
+    """Update an existing account's currency/name/type via conversational entity resolution.
+    Direct execution — no confirmation step, no HITL."""
+    data = state.get("preliminary_data", {})
+    name = data.get("name")
+    updates = data.get("updates") or {}
+
+    if not name or not updates:
+        return {"reply": "请告诉我要更新哪个账户的哪个属性，例如「把招商银行的默认货币改成CNY」或「把支付宝改名为支付宝主账户」。"}
+
+
+    db = _get_session()
+    try:
+        state_user_id = state.get("user_id")
+        account, reason = _resolve_account(db, name, state_user_id)
+        if account is None:
+            acc_q = db.query(Account)
+            if state_user_id is not None:
+                acc_q = acc_q.filter(Account.user_id == state_user_id)
+            if reason == "ambiguous":
+                candidates = [a.name for a in acc_q.filter(Account.name.contains(name.strip())).all()]
+                return {"reply": f"账户名「{name}」匹配到多个账户：{'、'.join(candidates)}。请告诉我要操作哪一个。"}
+            all_accs = acc_q.all()
+            names = [a.name for a in all_accs[:10]]
+            acc_list = ("、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")) if names else "（无）"
+            return {"reply": f"未找到账户「{name}」。现有账户：{acc_list}"}
+
+        change_lines: list[str] = []
+        ignored_keys: list[str] = []
+        new_name: str | None = None
+        for key, value in updates.items():
+            if key == "currency":
+                cur = str(value).strip().upper()
+                if len(cur) != 3 or not cur.isalpha():
+                    return {"reply": f"货币代码 '{value}' 无效，请用3位货币码（如 HKD、CNY、USD）。"}
+                old = account.default_currency
+                if cur != old:
+                    change_lines.append(f"货币 {old}→{cur}")
+                    account.default_currency = cur
+            elif key == "name":
+                candidate = str(value).strip()
+                if not candidate:
+                    return {"reply": "新账户名不能为空。"}
+                dup_q = db.query(Account).filter(Account.name == candidate)
+                if state_user_id is not None:
+                    dup_q = dup_q.filter(Account.user_id == state_user_id)
+                if candidate != account.name and dup_q.first():
+                    return {"reply": f"账户「{candidate}」已存在，改名会冲突，请换一个名字。"}
+                old = account.name
+                if candidate != old:
+                    change_lines.append(f"名称 {old}→{candidate}")
+                    new_name = candidate
+                    account.name = candidate
+            elif key == "type":
+                t = str(value).strip().lower()
+                if t not in AccountType.__members__:
+                    return {"reply": f"账户类型 '{value}' 无效。可选类型：{'|'.join(AccountType.__members__)}"}
+                old_t = account.type.value if hasattr(account.type, "value") else str(account.type)
+                if t != old_t:
+                    change_lines.append(f"类型 {old_t}→{t}")
+                    account.type = AccountType(t)
+            else:
+                ignored_keys.append(key)
+
+        if not change_lines:
+            return {"reply": f"账户「{account.name}」没有需要修改的字段。"}
+
+        db.commit()
+
+        reply = f"✅ 已更新 {new_name or account.name}：\n" + "\n".join(change_lines)
+        if ignored_keys:
+            reply += f"\n（已忽略不支持的字段：{'、'.join(ignored_keys)}）"
+        return {"reply": reply}
+    except Exception as e:
+        db.rollback()
+        return {"reply": f"处理错误: {e}"}
+    finally:
+        db.close()
+
+
+async def tool_node(state: LedgerGraphState) -> dict:
+    intent = state.get("intent", "")
+    data = state.get("preliminary_data") or {}
+
+    # If the classifier already produced a reply (low-confidence, etc), keep it.
+    # NOTE: must write a real state key — langgraph 0.1.5 rejects empty updates
+    # ("Must write to at least one of [...]").
+    if intent == "help" and state.get("reply"):
+        return {"reply": state.get("reply")}
+
+    if intent == "adjust_balance":
+        r = json.loads(adjust_account_balance_tool.invoke({
+            "name": data.get("account", ""),
+            "amount": data.get("amount", 0),
+            "reason": data.get("reason"),
+            "adjusted_by": f"agent:user{state.get('user_id') or '?'}",
+            "user_id": state.get("user_id") or 1,
+        }))
+        if r.get("ok"):
+            return {"reply": f"✅ 账户 '{r['name']}' 余额已调整：{r['previous_balance']} → {r['new_balance']}"}
+        if "not found" in str(r.get("error", "")):
+            names = ", ".join(a["name"] for a in json.loads(list_accounts_tool.invoke({"user_id": state.get("user_id") or 1})))
+            return {"reply": f"未找到账户 '{data.get('account', '')}'。可用账户：{names}"}
+        return {"reply": f"调整失败: {r.get('error')}"}
+    if intent == "add_currency":
+        r = json.loads(add_currency_tool.invoke({"code": data.get("code",""), "name": data.get("name","")}))
+        return {"reply": f"✅ 货币 {r['code']} ({r['name']}) 已添加" if r.get("ok") else f"失败: {r.get('error')}"}
+    if intent == "manage_categories":
+        if data.get("action") == "create":
+            r = json.loads(create_category_tool.invoke({"name": data.get("name",""), "cat_type": data.get("type","expense"), "user_id": state.get("user_id")}))
+            return {"reply": f"✅ 分类 '{data.get('name')}' 已创建" if r.get("ok") else f"失败: {r.get('error')}"}
+        cats = json.loads(list_categories_tool.invoke({"user_id": state.get("user_id")}))
+        return {"reply": "\n".join(["📂 分类列表："] + [f"  [{c['type']}] {c['name']}" for c in cats])}
+    if intent == "exchange_rate_query":
+        rate = get_rate(data.get("from_currency",""), data.get("to_currency",""))
+        return {"reply": f"💱 {data.get('from_currency')}→{data.get('to_currency')}: {rate}" if rate else "无法获取汇率"}
+    if intent == "switch_ledger":
+        uid = state.get("user_id")
+        leds = json.loads(list_ledgers_tool.invoke({"user_id": uid}))
+        target_name = data.get("target_name")
+        target_currency = data.get("target_currency")
+        tgt, reason = _resolve_ledger(leds, target_name, target_currency)
+        if not tgt:
+            available = "、".join(f"{l['name']}({l['currency']})" for l in leds) or "（无）"
+            if reason == "no_target":
+                return {"reply": f"请告诉我要切换到哪个账本，例如「切换账本 日常」或「切换到 HKD 账本」。\n可用账本：{available}"}
+            if reason == "ambiguous":
+                return {"reply": f"「{(target_name or target_currency or '').strip()}」匹配到多个账本，请说完整名称。\n可用账本：{available}"}
+            return {"reply": f"未找到账本 '{(target_name or target_currency or '').strip()}'。\n可用账本：{available}"}
+        r = json.loads(switch_ledger_tool.invoke({"ledger_id": tgt["id"], "user_id": uid}))
+        if r.get("ok"):
+            return {"reply": f"✅ 已切换到 [{r['name']}] ({r['currency']})",
+                    "current_ledger_id": r["ledger_id"], "current_ledger_name": r["name"], "current_ledger_currency": r["currency"]}
+        return {"reply": f"切换失败: {r.get('error')}"}
+    return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」"}
