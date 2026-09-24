@@ -5,9 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.budget import Budget
 from app.models.ledger import Ledger
+from app.models.transaction import Transaction
 from app.models.user import User
-from app.schemas.ledger import LedgerCreate, LedgerRead, LedgerSwitch
+from app.schemas.ledger import LedgerCreate, LedgerRead, LedgerSwitch, LedgerUpdate
 
 router = APIRouter(prefix="/ledgers", tags=["ledgers"])
 logger = structlog.get_logger()
@@ -92,17 +94,40 @@ def create_ledger(
 @router.put("/{ledger_id}", response_model=LedgerRead)
 def update_ledger(
     ledger_id: int,
-    payload: LedgerCreate,  # reuse; only name is editable, currency ignored
+    payload: LedgerUpdate,
+    user_id: int = Query(...),
     db: Session = Depends(get_db),
 ):
     """Update ledger name only. Currency is immutable."""
     ledger = db.get(Ledger, ledger_id)
-    if not ledger:
+    if not ledger or ledger.owner_id != user_id:
         raise HTTPException(status_code=404, detail="Ledger not found")
 
     _validate_currency_immutable(ledger, payload.currency)
 
-    ledger.name = payload.name
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Ledger name must not be empty.",
+        )
+
+    duplicate = (
+        db.query(Ledger)
+        .filter(
+            Ledger.owner_id == user_id,
+            Ledger.name == name,
+            Ledger.id != ledger_id,
+        )
+        .first()
+    )
+    if duplicate:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ledger '{name}' already exists for this user.",
+        )
+
+    ledger.name = name
     db.commit()
     db.refresh(ledger)
     logger.info("ledger_updated", ledger_id=ledger_id, name=ledger.name)
@@ -110,10 +135,23 @@ def update_ledger(
 
 
 @router.delete("/{ledger_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_ledger(ledger_id: int, db: Session = Depends(get_db)):
+def delete_ledger(
+    ledger_id: int,
+    user_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
     ledger = db.get(Ledger, ledger_id)
-    if not ledger:
+    if not ledger or ledger.owner_id != user_id:
         raise HTTPException(status_code=404, detail="Ledger not found")
+
+    tx_count = db.query(Transaction).filter(Transaction.ledger_id == ledger_id).count()
+    budget_count = db.query(Budget).filter(Budget.ledger_id == ledger_id).count()
+    if tx_count > 0 or budget_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ledger still has {tx_count} transaction(s) and {budget_count} budget(s); delete them first.",
+        )
+
     # Unset user's active ledger if this was the active one
     user = db.get(User, ledger.owner_id)
     if user and user.last_ledger_id == ledger_id:

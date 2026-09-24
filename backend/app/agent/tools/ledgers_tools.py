@@ -1,4 +1,4 @@
-"""Ledger tools — create, list, active, switch."""
+"""Ledger tools — create, list, active, switch, update."""
 
 import json
 
@@ -88,5 +88,35 @@ def switch_ledger_tool(ledger_id: int, user_id: int, config: RunnableConfig | No
         user.last_ledger_id = ledger_id
         db.commit()
         return json.dumps({"ok": True, "ledger_id": ledger_id, "name": ledger.name, "currency": ledger.currency})
+    finally:
+        db.close()
+
+
+@tool
+def update_ledger_tool(ledger_id: int, name: str, user_id: int, config: RunnableConfig | None = None) -> str:
+    """Rename a ledger. Ledger currency is immutable — only the name changes."""
+    db = _sess()
+    try:
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger or ledger.owner_id != user_id:
+            return json.dumps({"error": "Ledger not found"})
+        new_name = (name or "").strip()
+        if not new_name:
+            return json.dumps({"error": "Ledger name cannot be empty"})
+        if new_name == ledger.name:
+            return json.dumps({"ok": True, "ledger_id": ledger.id, "name": ledger.name, "unchanged": True})
+        dup = db.query(Ledger).filter(
+            Ledger.owner_id == user_id, Ledger.name == new_name, Ledger.id != ledger.id
+        ).first()
+        if dup:
+            return json.dumps({"error": f"Ledger '{new_name}' already exists"})
+        old_name = ledger.name
+        ledger.name = new_name
+        db.commit()
+        db.refresh(ledger)
+        return json.dumps({"ok": True, "ledger_id": ledger.id, "name": ledger.name, "old_name": old_name})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
     finally:
         db.close()

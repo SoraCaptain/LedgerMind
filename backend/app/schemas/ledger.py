@@ -16,6 +16,21 @@ class LedgerCreate(BaseModel):
         return v.upper()
 
 
+class LedgerUpdate(BaseModel):
+    """Rename payload. Currency is immutable: it is accepted only when unchanged."""
+    name: str
+    currency: Optional[str] = None
+
+    @field_validator("currency")
+    @classmethod
+    def validate_currency(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if len(v) != 3:
+            raise ValueError("Currency must be a 3-letter ISO 4217 code")
+        return v.upper()
+
+
 class LedgerRead(BaseModel):
     id: int
     owner_id: int

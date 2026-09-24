@@ -272,6 +272,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 16. create_ledger → {{"name":"账本名称","currency":"3位货币码"}}  (用户想创建/新建/添加账本时触发。从自然语言提取账本名字和3位货币码；自然语言映射：日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP)
 17. adjust_balance → {{"account":"账户名","amount":数字增量(可负,如-50或+100),"reason":"原因(可选,用户没提就不要编)"}}  (用户想修改/调整账户余额时触发。amount是相对增减量不是新余额)
 18. update_account → {{"name":"","updates":{{"currency":"","name":"","type":""}}}}  (用户想修改/更新已有账户的属性（默认货币/改名/账户类型）时触发。updates 只包含用户明确要改的字段)
+19. update_ledger → {{"target_name":"原账本名","new_name":"新账本名"}}  (用户想给账本改名/重命名时触发。账本货币不可修改，只改名字)
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 
@@ -1081,6 +1082,55 @@ async def update_account_node(state: LedgerGraphState) -> dict:
         db.close()
 
 
+async def update_ledger_node(state: LedgerGraphState) -> dict:
+    """Rename a ledger (currency is immutable). HITL when fields are missing."""
+    data = state.get("preliminary_data") or {}
+    user_id = state.get("user_id")
+    asked = state.get("asked_count", 0)
+
+    if asked > 3:
+        return {"reply": "改账本名需要「哪个账本」和「新名字」，例如「把账本 日常 改名为 生活」"}
+
+    target_name = (data.get("target_name") or "").strip()
+    new_name = (data.get("new_name") or "").strip()
+
+    if not target_name:
+        return {
+            "pending_interrupt_reason": "要改哪个账本的名字？",
+            "intent": "update_ledger",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+    if not new_name:
+        return {
+            "pending_interrupt_reason": f"账本「{target_name}」改成什么名字？",
+            "intent": "update_ledger",
+            "preliminary_data": data,
+            "asked_count": asked + 1,
+        }
+
+    from app.agent.tools.ledgers_tools import list_ledgers_tool, update_ledger_tool
+    leds = json.loads(list_ledgers_tool.invoke({"user_id": user_id}))
+    tgt, reason = _resolve_ledger(leds, target_name, None)
+    if tgt is None:
+        available = "、".join(f"{l['name']}({l['currency']})" for l in leds) or "（无）"
+        if reason == "ambiguous":
+            return {"reply": f"「{target_name}」匹配到多个账本，请说完整名称。\n可用账本：{available}"}
+        return {"reply": f"未找到账本「{target_name}」。\n可用账本：{available}"}
+
+    r = json.loads(update_ledger_tool.invoke({
+        "ledger_id": tgt["id"], "name": new_name, "user_id": user_id,
+    }))
+    if not r.get("ok"):
+        return {"reply": f"改名失败: {r.get('error')}"}
+    if r.get("unchanged"):
+        return {"reply": f"账本「{tgt['name']}」已经是这个名字了。"}
+    out = {"reply": f"✅ 账本已改名：{r['old_name']} → {r['name']}"}
+    if state.get("current_ledger_id") == tgt["id"]:
+        out["current_ledger_name"] = r["name"]
+    return out
+
+
 async def tool_node(state: LedgerGraphState) -> dict:
     intent = state.get("intent", "")
     data = state.get("preliminary_data") or {}
@@ -1161,6 +1211,7 @@ def route_by_intent(state: LedgerGraphState) -> str:
         "update_or_delete_transaction": "update_or_delete",
         "parse_receipt": "parse_receipt",
         "create_ledger": "create_ledger",
+        "update_ledger": "update_ledger",
         "update_account": "update_account",
         "create_account": "create_account",
         "adjust_balance": "tool_node",
@@ -1189,6 +1240,7 @@ async def build_ledger_graph():
     graph.add_node("update_or_delete", update_or_delete_node)
     graph.add_node("parse_receipt", parse_receipt_node)
     graph.add_node("create_ledger", create_ledger_node)
+    graph.add_node("update_ledger", update_ledger_node)
     graph.add_node("create_account", create_account_node)
     graph.add_node("update_account", update_account_node)
     graph.add_node("tool_node", tool_node)
@@ -1203,11 +1255,12 @@ async def build_ledger_graph():
         "update_or_delete": "update_or_delete",
         "parse_receipt": "parse_receipt",
         "create_ledger": "create_ledger",
+        "update_ledger": "update_ledger",
         "create_account": "create_account",
         "update_account": "update_account",
         "tool_node": "tool_node",
     })
-    for n in ["record_transaction", "query_transactions", "report_summary", "report_period", "budget_node", "update_or_delete", "parse_receipt", "create_ledger", "create_account", "update_account", "tool_node"]:
+    for n in ["record_transaction", "query_transactions", "report_summary", "report_period", "budget_node", "update_or_delete", "parse_receipt", "create_ledger", "update_ledger", "create_account", "update_account", "tool_node"]:
         graph.add_edge(n, END)
 
     return graph.compile()

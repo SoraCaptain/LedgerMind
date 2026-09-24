@@ -50,8 +50,8 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 
 - `users` table: phone (Signal sender), name, base_currency, last_ledger_id
 - `ledgers` table: owner_id, name, currency (immutable after creation), UNIQUE(owner_id, name)
-- Categories are **per-user**: `(user_id, name)` unique, user_id=NULL for global defaults
-- Transactions are **per-ledger**: `ledger_id` NOT NULL FK, `user_id` FK
+- Categories are **per-user**: `(user_id, name)` unique, `user_id` NOT NULL (no global NULL rows; migration `a3f7c21d94e8` backfilled and tightened)
+- Transactions are **per-ledger**: `ledger_id` NOT NULL FK, `user_id` NOT NULL FK
 - Each user's active ledger tracked via `users.last_ledger_id`
 - New user bootstrap: ask to create ledger → seed default categories per user
 
@@ -119,7 +119,7 @@ New models must be imported in **three places** for autodiscovery:
 - `backend/alembic/env.py`
 - `backend/tests/conftest.py` (`create_tables`)
 
-Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`.
+Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message` (10 tables — see DATABASE_SCHEMA.md).
 
 ## Key env vars
 

@@ -8,7 +8,7 @@ export function Ledgers() {
   const [form, setForm] = useState({ name: '', currency: 'HKD' });
 
   const create = useMutation({ mutationFn: (b: any) => api.post(`/ledgers/?user_id=1`, b), onSuccess: () => { qc.invalidateQueries({ queryKey: ['ledgers'] }); setForm({ name: '', currency: 'HKD' }); } });
-  const del = useMutation({ mutationFn: (id: number) => api.del(`/ledgers/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ['ledgers'] }) });
+  const del = useMutation({ mutationFn: (id: number) => api.del(`/ledgers/${id}?user_id=1`), onSuccess: () => qc.invalidateQueries({ queryKey: ['ledgers'] }) });
   const switchLedger = useMutation({ mutationFn: (id: number) => api.post(`/ledgers/switch?user_id=1`, { ledger_id: id }), onSuccess: () => qc.invalidateQueries() });
 
   return (
