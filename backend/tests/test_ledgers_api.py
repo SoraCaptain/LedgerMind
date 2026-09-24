@@ -8,7 +8,7 @@ fixture rolls everything back.
 from decimal import Decimal
 
 from app.models.account import Account
-from app.models.budget import Budget
+from app.models.budget import Budget, BudgetAlert
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 
@@ -130,10 +130,21 @@ def test_delete_ledger_with_budget_rejected(client, db):
         total_limit=Decimal("1000"),
         per_category_limits={},
     )
+    alert = BudgetAlert(
+        user_id=1,
+        ledger_id=ledger["id"],
+        period="202601",
+        category="饮食",
+        used_amount=Decimal("100"),
+        limit_amount=Decimal("80"),
+    )
     db.add(budget)
+    db.add(alert)
     db.flush()
+    budget_id, alert_id = budget.id, alert.id
 
     resp = client.delete(f"/api/v1/ledgers/{ledger['id']}?user_id=1")
-    assert resp.status_code == 409, resp.text
-    assert db.get(Ledger, ledger["id"]) is not None
-    assert db.get(Budget, budget.id) is not None
+    assert resp.status_code == 204, resp.text
+    assert db.get(Ledger, ledger["id"]) is None
+    assert db.get(Budget, budget_id) is None      # cascaded
+    assert db.get(BudgetAlert, alert_id) is None  # cascaded

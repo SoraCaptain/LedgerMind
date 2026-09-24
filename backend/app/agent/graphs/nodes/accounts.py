@@ -211,4 +211,31 @@ async def tool_node(state: LedgerGraphState) -> dict:
             return {"reply": f"✅ 已切换到 [{r['name']}] ({r['currency']})",
                     "current_ledger_id": r["ledger_id"], "current_ledger_name": r["name"], "current_ledger_currency": r["currency"]}
         return {"reply": f"切换失败: {r.get('error')}"}
-    return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」"}
+    if intent == "query_ledger_currency":
+        uid = state.get("user_id")
+        leds = json.loads(list_ledgers_tool.invoke({"user_id": uid}))
+        if not leds:
+            return {"reply": "你还没有账本，所以还没有货币设置。"}
+        available = "、".join(f"{l['name']}({l['currency']})" for l in leds)
+        tgt, reason = _resolve_ledger(leds, data.get("target_name"), data.get("target_currency"))
+        if tgt:
+            others = [l for l in leds if l["id"] != tgt["id"]]
+            reply = f"💱 账本 [{tgt['name']}] 的货币是 {tgt['currency']}"
+            if others:
+                reply += "\n其他账本：" + "、".join(f"{l['name']}({l['currency']})" for l in others[:10])
+            return {"reply": reply}
+        if reason == "ambiguous":
+            return {"reply": f"「{(data.get('target_name') or '').strip()}」匹配到多个账本，请说完整名称。\n你的账本：{available}"}
+        if reason == "not_found":
+            return {"reply": f"未找到账本「{(data.get('target_name') or data.get('target_currency') or '').strip()}」。\n你的账本：{available}"}
+        # no_target: current ledger → single ledger → list all
+        if state.get("current_ledger_name") and state.get("current_ledger_currency"):
+            others = [l for l in leds if l["id"] != state.get("current_ledger_id")]
+            reply = f"💱 当前账本 [{state['current_ledger_name']}] 的货币是 {state['current_ledger_currency']}"
+            if others:
+                reply += "\n其他账本：" + "、".join(f"{l['name']}({l['currency']})" for l in others[:10])
+            return {"reply": reply}
+        if len(leds) == 1:
+            return {"reply": f"💱 账本 [{leds[0]['name']}] 的货币是 {leds[0]['currency']}"}
+        return {"reply": "💱 你的账本：" + available}
+    return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」「删除账本 <名称>」"}

@@ -7,7 +7,9 @@ from langchain_core.tools import tool
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
+from app.models.budget import Budget, BudgetAlert
 from app.models.ledger import Ledger
+from app.models.transaction import Transaction
 from app.models.user import User
 
 
@@ -115,6 +117,54 @@ def update_ledger_tool(ledger_id: int, name: str, user_id: int, config: Runnable
         db.commit()
         db.refresh(ledger)
         return json.dumps({"ok": True, "ledger_id": ledger.id, "name": ledger.name, "old_name": old_name})
+    except Exception as e:
+        db.rollback()
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def delete_ledger_tool(ledger_id: int, user_id: int, config: RunnableConfig | None = None) -> str:
+    """Delete a ledger. Transactions still block (delete them first); the
+    ledger's budgets and budget alerts are cascade-deleted in the same tx.
+    If it was the user's active ledger, the active-ledger pointer is unset."""
+    db = _sess()
+    try:
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger or ledger.owner_id != user_id:
+            return json.dumps({"error": "Ledger not found"})
+
+        tx_count = db.query(Transaction).filter(Transaction.ledger_id == ledger_id).count()
+        if tx_count > 0:
+            return json.dumps({
+                "error": f"Ledger still has {tx_count} transaction(s); delete them first.",
+                "tx_count": tx_count,
+            })
+
+        # Budgets/alerts are ledger-scoped config — meaningless without the
+        # ledger, so they go with it (same transaction, atomic).
+        alerts_deleted = db.query(BudgetAlert).filter(
+            BudgetAlert.ledger_id == ledger_id
+        ).delete(synchronize_session=False)
+        budgets_deleted = db.query(Budget).filter(
+            Budget.ledger_id == ledger_id
+        ).delete(synchronize_session=False)
+
+        user = db.get(User, user_id)
+        was_active = bool(user and user.last_ledger_id == ledger_id)
+        if user and was_active:
+            user.last_ledger_id = None
+            db.add(user)
+
+        name, currency = ledger.name, ledger.currency
+        db.delete(ledger)
+        db.commit()
+        return json.dumps({
+            "ok": True, "ledger_id": ledger_id, "name": name,
+            "currency": currency, "was_active": was_active,
+            "budgets_deleted": budgets_deleted, "alerts_deleted": alerts_deleted,
+        })
     except Exception as e:
         db.rollback()
         return json.dumps({"error": str(e)})

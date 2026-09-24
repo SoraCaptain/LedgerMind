@@ -1,15 +1,50 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, parseApiError } from '../lib/api';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
 export function Ledgers() {
   const qc = useQueryClient();
   const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/?user_id=1') });
   const [form, setForm] = useState({ name: '', currency: 'HKD' });
 
+  // ── delete flow: click → confirm dialog (with budget count) → request ──
+  const [pendingDel, setPendingDel] = useState<{ ledger: any; budgetCount: number } | null>(null);
+  const [delError, setDelError] = useState('');
+
   const create = useMutation({ mutationFn: (b: any) => api.post(`/ledgers/?user_id=1`, b), onSuccess: () => { qc.invalidateQueries({ queryKey: ['ledgers'] }); setForm({ name: '', currency: 'HKD' }); } });
-  const del = useMutation({ mutationFn: (id: number) => api.del(`/ledgers/${id}?user_id=1`), onSuccess: () => qc.invalidateQueries({ queryKey: ['ledgers'] }) });
+
+  const del = useMutation({
+    mutationFn: (id: number) => api.del(`/ledgers/${id}?user_id=1`),
+    onSuccess: () => {
+      setPendingDel(null);
+      setDelError('');
+      qc.invalidateQueries(); // also flush budgets lists (cascade-deleted server-side)
+    },
+    onError: (e) => setDelError(parseApiError(e)),
+  });
+
   const switchLedger = useMutation({ mutationFn: (id: number) => api.post(`/ledgers/switch?user_id=1`, { ledger_id: id }), onSuccess: () => qc.invalidateQueries() });
+
+  async function askDelete(ledger: any) {
+    setDelError('');
+    let budgetCount = 0;
+    try {
+      const budgets = await api.get<any[]>(`/budgets/?user_id=1&ledger_id=${ledger.id}`);
+      budgetCount = Array.isArray(budgets) ? budgets.length : 0;
+    } catch {
+      /* count fetch failure must not block deletion — dialog just omits the count */
+    }
+    setPendingDel({ ledger, budgetCount });
+  }
+
+  const delMsg = pendingDel
+    ? [
+        `确认删除账本 [${pendingDel.ledger.name}] (${pendingDel.ledger.currency}) 吗？`,
+        pendingDel.budgetCount > 0 ? `将同时删除 ${pendingDel.budgetCount} 个预算` : '',
+        '此操作不可恢复',
+      ].filter(Boolean).join('\n')
+    : '';
 
   return (
     <div className="space-y-6">
@@ -17,9 +52,10 @@ export function Ledgers() {
       <div className="overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
           <thead className="bg-surface-muted"><tr>{['ID', 'Name', 'Currency', 'Actions'].map(c => <th key={c} className="text-left px-3 py-2 text-gray-400">{c}</th>)}</tr></thead>
-          <tbody>{(ledgers || []).map((l: any) => <tr key={l.id} className="border-t border-border"><td className="px-3 py-2">{l.id}</td><td className="px-3 py-2">{l.name}</td><td className="px-3 py-2">{l.currency}</td><td className="px-3 py-2 flex gap-2"><button className="text-blue-400 text-xs" onClick={() => switchLedger.mutate(l.id)}>Activate</button><button className="text-red-400 text-xs" onClick={() => del.mutate(l.id)}>🗑</button></td></tr>)}</tbody>
+          <tbody>{(ledgers || []).map((l: any) => <tr key={l.id} className="border-t border-border"><td className="px-3 py-2">{l.id}</td><td className="px-3 py-2">{l.name}</td><td className="px-3 py-2">{l.currency}</td><td className="px-3 py-2 flex gap-2"><button className="text-blue-400 text-xs" onClick={() => switchLedger.mutate(l.id)}>Activate</button><button className="text-red-400 text-xs" onClick={() => askDelete(l)}>🗑</button></td></tr>)}</tbody>
         </table>
       </div>
+      {delError && <p className="text-sm text-red-400">❌ {delError}</p>}
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Create Ledger</summary>
         <div className="mt-4 flex gap-3">
@@ -28,6 +64,18 @@ export function Ledgers() {
           <button className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-sm" onClick={() => create.mutate(form)}>Create</button>
         </div>
       </details>
+
+      {pendingDel && (
+        <ConfirmDialog
+          title="删除账本"
+          message={delMsg}
+          confirmText="删除"
+          danger
+          loading={del.isPending}
+          onConfirm={() => del.mutate(pendingDel.ledger.id)}
+          onCancel={() => { if (!del.isPending) setPendingDel(null); }}
+        />
+      )}
     </div>
   );
 }

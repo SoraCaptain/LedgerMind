@@ -39,6 +39,8 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 17. adjust_balance → {{"account":"账户名","amount":数字增量(可负,如-50或+100),"reason":"原因(可选,用户没提就不要编)"}}  (用户想修改/调整账户余额时触发。amount是相对增减量不是新余额)
 18. update_account → {{"name":"","updates":{{"currency":"","name":"","type":""}}}}  (用户想修改/更新已有账户的属性（默认货币/改名/账户类型）时触发。updates 只包含用户明确要改的字段)
 19. update_ledger → {{"target_name":"原账本名","new_name":"新账本名"}}  (用户想给账本改名/重命名时触发。账本货币不可修改，只改名字)
+20. delete_ledger → {{"target_name":"要删除的账本名","target_currency":""}}  (用户想删除/移除整个账本时触发，注意与删除单笔交易(update_or_delete_transaction)区分。删除账本是高危操作，系统会另行确认)
+21. query_ledger_currency → {{"target_name":"账本名","target_currency":""}}  (用户想查询某账本用的货币/币种时触发，如「日常账本用什么货币」。不指定账本时 target_name 留空表示查当前账本)
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 

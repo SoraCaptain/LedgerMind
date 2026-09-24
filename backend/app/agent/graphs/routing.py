@@ -13,7 +13,11 @@ from app.agent.graphs.nodes.accounts import (
     tool_node,
     update_account_node,
 )
-from app.agent.graphs.nodes.ledgers import create_ledger_node, update_ledger_node
+from app.agent.graphs.nodes.ledgers import (
+    create_ledger_node,
+    delete_ledger_node,
+    update_ledger_node,
+)
 from app.agent.graphs.nodes.receipts import parse_receipt_node
 from app.agent.graphs.nodes.reports import (
     budget_node,
@@ -47,6 +51,7 @@ NODE_SPECS: tuple[NodeSpec, ...] = (
     NodeSpec("parse_receipt", parse_receipt_node, ("parse_receipt",)),
     NodeSpec("create_ledger", create_ledger_node, ("create_ledger",)),
     NodeSpec("update_ledger", update_ledger_node, ("update_ledger",)),
+    NodeSpec("delete_ledger", delete_ledger_node, ("delete_ledger",)),
     NodeSpec("create_account", create_account_node, ("create_account",)),
     NodeSpec("update_account", update_account_node, ("update_account",)),
     # Grab-bag node for single-tool intents + the help fallback.
@@ -54,7 +59,7 @@ NODE_SPECS: tuple[NodeSpec, ...] = (
         "tool_node",
         tool_node,
         ("adjust_balance", "manage_categories", "add_currency",
-         "exchange_rate_query", "switch_ledger", "help"),
+         "exchange_rate_query", "switch_ledger", "query_ledger_currency", "help"),
     ),
 )
 

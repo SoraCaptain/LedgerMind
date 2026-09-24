@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 
@@ -8,9 +8,17 @@ export function Transactions() {
   const params = new URLSearchParams({ limit: '200', ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) }).toString();
   const { data: txs } = useQuery<any[]>({ queryKey: ['txs', params], queryFn: () => api.get(`/transactions/?${params}`) });
 
-  const [form, setForm] = useState({ type: 'expense', ledger_id: '1', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '' });
+  const [form, setForm] = useState({ type: 'expense', ledger_id: '', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '' });
   const { data: accounts } = useQuery<any[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data: categories } = useQuery<any[]>({ queryKey: ['categories'], queryFn: () => api.get('/categories/?user_id=1') });
+  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/?user_id=1') });
+
+  // Default the add-form ledger to the first ledger once loaded (was hardcoded '1')
+  useEffect(() => {
+    if (ledgers?.length && !form.ledger_id) {
+      setForm(f => ({ ...f, ledger_id: String(ledgers[0].id) }));
+    }
+  }, [ledgers]);
 
   const createTx = useMutation({
     mutationFn: (body: any) => api.post('/transactions/', body),
@@ -25,13 +33,15 @@ export function Transactions() {
   const accMap = Object.fromEntries((accounts || []).map((a: any) => [String(a.id), a.name]));
   const catMap = Object.fromEntries((categories || []).map((c: any) => [String(c.id), c.name]));
 
+  const ledgerOpts = (ledgers || []).map((l: any) => ({ value: String(l.id), label: `${l.name} (${l.currency})` }));
+
   return (
     <div className="space-y-6">
       <h2 className="text-2xl font-bold">💳 Transactions</h2>
 
       {/* Filters */}
       <div className="flex gap-4 flex-wrap">
-        <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, { value: '1', label: 'Ledger 1' }]} />
+        <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
         <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }]} />
       </div>
 
@@ -54,6 +64,7 @@ export function Transactions() {
         <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>
         <div className="mt-4 grid grid-cols-2 gap-3">
           <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
+          <Select label="Ledger" value={form.ledger_id} onChange={(v) => setForm(f => ({ ...f, ledger_id: v }))} options={ledgerOpts} />
           <Input label="Amount" value={form.original_amount} onChange={(v) => setForm(f => ({ ...f, original_amount: v }))} type="number" />
           <Input label="Currency" value={form.currency} onChange={(v) => setForm(f => ({ ...f, currency: v }))} />
           <Select label="Account" value={form.account_id} onChange={(v) => setForm(f => ({ ...f, account_id: v }))} options={[{ value: '', label: '--' }, ...(accounts || []).map((a: any) => ({ value: String(a.id), label: a.name }))]} />
@@ -62,7 +73,7 @@ export function Transactions() {
           <Input label="Merchant" value={form.merchant} onChange={(v) => setForm(f => ({ ...f, merchant: v }))} />
           <Input label="Notes" value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
         </div>
-        <button className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium" onClick={() => createTx.mutate(form)}>Record</button>
+        <button className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate(form)}>Record</button>
       </details>
     </div>
   );

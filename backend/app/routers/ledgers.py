@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.budget import Budget
+from app.models.budget import Budget, BudgetAlert
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.models.user import User
@@ -140,17 +140,24 @@ def delete_ledger(
     user_id: int = Query(...),
     db: Session = Depends(get_db),
 ):
+    """Delete a ledger. Transactions still block (delete them first);
+    the ledger's budgets and budget alerts are cascade-deleted in the same tx.
+    Same semantics as the agent's delete_ledger_tool."""
     ledger = db.get(Ledger, ledger_id)
     if not ledger or ledger.owner_id != user_id:
         raise HTTPException(status_code=404, detail="Ledger not found")
 
     tx_count = db.query(Transaction).filter(Transaction.ledger_id == ledger_id).count()
-    budget_count = db.query(Budget).filter(Budget.ledger_id == ledger_id).count()
-    if tx_count > 0 or budget_count > 0:
+    if tx_count > 0:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ledger still has {tx_count} transaction(s) and {budget_count} budget(s); delete them first.",
+            detail=f"Ledger still has {tx_count} transaction(s); delete them first.",
         )
+
+    # Budgets/alerts are ledger-scoped config — meaningless without the
+    # ledger, so they go with it (same transaction, atomic).
+    db.query(BudgetAlert).filter(BudgetAlert.ledger_id == ledger_id).delete(synchronize_session=False)
+    db.query(Budget).filter(Budget.ledger_id == ledger_id).delete(synchronize_session=False)
 
     # Unset user's active ledger if this was the active one
     user = db.get(User, ledger.owner_id)

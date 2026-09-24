@@ -23,7 +23,11 @@ from app.agent.graphs.nodes.accounts import (
     tool_node,
     update_account_node,
 )
-from app.agent.graphs.nodes.ledgers import create_ledger_node, update_ledger_node
+from app.agent.graphs.nodes.ledgers import (
+    create_ledger_node,
+    delete_ledger_node,
+    update_ledger_node,
+)
 from app.agent.graphs.nodes.receipts import _build_receipt_clarify, parse_receipt_node
 from app.agent.graphs.nodes.reports import (
     budget_node,
@@ -63,6 +67,7 @@ __all__ = [
     "budget_node",
     "create_ledger_node",
     "update_ledger_node",
+    "delete_ledger_node",
     "create_account_node",
     "update_account_node",
     "tool_node",
