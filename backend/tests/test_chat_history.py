@@ -61,6 +61,67 @@ def test_history_endpoint_empty(client):
     assert resp.json() == []
 
 
+def test_history_endpoint_filters_by_local_date(client, db):
+    """?date=&tz_offset= returns only that local calendar day's messages."""
+    from app.models.chat_message import ChatMessage
+
+    uid = 777002
+    # tz_offset=-480 → UTC+8 (local = UTC + 8h)
+    # Local day 2026-09-09 spans UTC [2026-09-08T16:00, 2026-09-09T16:00)
+    db.add_all([
+        ChatMessage(user_id=uid, session_id=f"user:{uid}", role="user",
+                    content="late-utc-prev-day-but-local-9th",
+                    created_at=datetime(2026, 9, 8, 17, 0, 0)),
+        ChatMessage(user_id=uid, session_id=f"user:{uid}", role="assistant",
+                    content="morning-local-9th",
+                    created_at=datetime(2026, 9, 9, 1, 0, 0)),
+        ChatMessage(user_id=uid, session_id=f"user:{uid}", role="user",
+                    content="local-10th",
+                    created_at=datetime(2026, 9, 9, 17, 0, 0)),
+    ])
+    db.commit()
+
+    resp = client.get(f"{HISTORY_URL}?user_id={uid}&date=2026-09-09&tz_offset=-480")
+    assert resp.status_code == 200
+    rows = resp.json()
+    assert [r["content"] for r in rows] == [
+        "late-utc-prev-day-but-local-9th",
+        "morning-local-9th",
+    ]
+
+
+def test_history_dates_endpoint_groups_by_local_day(client, db):
+    """Distinct local days with counts, newest first; days without chats absent."""
+    from app.models.chat_message import ChatMessage
+
+    uid = 777003
+    base = datetime(2026, 9, 9, 18, 0, 0)  # UTC 18:00 → local (UTC+8) 9/10 02:00
+    db.add_all([
+        ChatMessage(user_id=uid, session_id=f"user:{uid}", role="user",
+                    content="a", created_at=base),
+        ChatMessage(user_id=uid, session_id=f"user:{uid}", role="assistant",
+                    content="b", created_at=base + timedelta(minutes=5)),
+        ChatMessage(user_id=uid, session_id=f"user:{uid}", role="user",
+                    content="c", created_at=datetime(2026, 9, 8, 3, 0, 0)),
+    ])
+    db.commit()
+
+    resp = client.get(f"{HISTORY_URL}/dates?user_id={uid}&tz_offset=-480")
+    assert resp.status_code == 200
+    sessions = resp.json()
+    assert sessions == [
+        {"date": "2026-09-10", "count": 2},
+        {"date": "2026-09-08", "count": 1},
+    ]
+
+
+def test_history_dates_endpoint_empty(client):
+    """Unknown user_id → 200 with an empty list (no sessions)."""
+    resp = client.get(f"{HISTORY_URL}/dates?user_id=987654321")
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
 async def test_runtime_chat_persists_messages(monkeypatch):
     """agent_runtime.chat() persists the user message and the assistant reply."""
     from app.agent.runtime import agent_runtime

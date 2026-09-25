@@ -11,10 +11,11 @@ import {
   BarChart3,
   Wallet,
   Image,
+  CalendarDays,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useUserId } from '../lib/auth';
-import { cn } from '../lib/utils';
+import { cn, toLocalDate } from '../lib/utils';
 import { useVisualViewport } from '../lib/hooks';
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -53,6 +54,35 @@ interface ChatHistoryItem {
   content: string;
   intent: string | null;
   created_at: string;
+}
+
+/** Item shape of GET /api/v1/agent/history/dates — one session per local day. */
+interface ChatSession {
+  date: string; // local YYYY-MM-DD
+  count: number;
+}
+
+/** Minutes to add to local time to get UTC (JS getTimezoneOffset convention). */
+const TZ_OFFSET = new Date().getTimezoneOffset();
+
+const WEEKDAYS = '日一二三四五六';
+
+/** Local calendar date key 'YYYY-MM-DD' of a Date. */
+function localDateKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 'YYYY-MM-DD' → local Date at midnight (for weekday/label rendering). */
+function dateKeyToDate(key: string): Date {
+  return new Date(`${key}T00:00:00`);
+}
+
+/** Compact session label: '2/6', with year prefix when not current year. */
+function fmtSessionLabel(key: string): string {
+  const d = dateKeyToDate(key);
+  const now = new Date();
+  const prefix = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}/` : '';
+  return `${prefix}${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────
@@ -135,6 +165,13 @@ export function Chat() {
   const [uploading, setUploading] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
+  // ── Day sessions (one per local calendar day) ──────────────────
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [datesLoading, setDatesLoading] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [activeDate, setActiveDate] = useState<string>(() => localDateKey(new Date()));
+  const activeDateRef = useRef(activeDate);
+
   // Refs
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -173,34 +210,74 @@ export function Chat() {
 
   // ─── Load chat history (best-effort, once on mount) ────────────
 
+  // ─── Day sessions (one per local calendar day) ─────────────
+
+  const refreshDates = useCallback(async () => {
+    try {
+      const dates = await api.get<ChatSession[]>(
+        `/agent/history/dates?user_id=${userId}&tz_offset=${TZ_OFFSET}`,
+      );
+      setSessions(dates);
+    } catch (e) {
+      console.warn('Failed to load chat sessions:', e);
+    } finally {
+      setDatesLoading(false);
+    }
+  }, [userId]);
+
+  const loadDay = useCallback(
+    async (date: string): Promise<Message[]> => {
+      setHistoryLoading(true);
+      try {
+        const history = await api.get<ChatHistoryItem[]>(
+          `/agent/history?user_id=${userId}&date=${date}&tz_offset=${TZ_OFFSET}`,
+        );
+        // Backend timestamps are naive-UTC; toLocalDate appends Z so they
+        // parse as UTC instead of being mistaken for local time (-8h off).
+        return history.map((h) => ({
+          id: String(h.id),
+          role: h.role,
+          content: h.content,
+          timestamp: toLocalDate(h.created_at)?.getTime() ?? 0,
+          intent: h.intent ?? undefined,
+        }));
+      } catch (e) {
+        console.warn('Failed to load chat history:', e);
+        return [];
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [userId],
+  );
+
   useEffect(() => {
     let cancelled = false;
 
-    api
-      .get<ChatHistoryItem[]>(`/agent/history?user_id=${userId}&limit=50`)
-      .then((history) => {
-        if (cancelled) return;
-        const loaded: Message[] = history.map((h) => {
-          const ts = Date.parse(h.created_at);
-          return {
-            id: String(h.id),
-            role: h.role,
-            content: h.content,
-            timestamp: Number.isNaN(ts) ? 0 : ts,
-            intent: h.intent ?? undefined,
-          };
-        });
-        // Seed initial state only — never clobber messages already sent.
-        setMessages((existing) => (existing.length > 0 ? existing : loaded));
-      })
-      .catch((e) => {
-        console.warn('Failed to load chat history:', e);
-      });
+    refreshDates();
+
+    (async () => {
+      const today = localDateKey(new Date());
+      const loaded = await loadDay(today);
+      if (cancelled) return;
+      // Seed initial state only — never clobber messages already sent.
+      setMessages((existing) => (existing.length > 0 ? existing : loaded));
+    })();
 
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function selectDate(date: string) {
+    if (date === activeDate || historyLoading) return;
+    setActiveDate(date);
+    activeDateRef.current = date;
+    const loaded = await loadDay(date);
+    // A send (or another click) may have switched the day meanwhile.
+    if (activeDateRef.current === date) setMessages(loaded);
+  }
 
   // ─── File handling ─────────────────────────────────────────────
 
@@ -248,6 +325,16 @@ export function Chat() {
     if (!text && !hasFile) return;
     if (loading || uploading) return;
 
+    // Chat sessions are per local calendar day — a send always targets
+    // today's session; jump back if the user is browsing an older one.
+    const today = localDateKey(new Date());
+    const stillToday = () => activeDateRef.current === today;
+    if (activeDateRef.current !== today) {
+      setActiveDate(today);
+      activeDateRef.current = today;
+      setMessages(await loadDay(today));
+    }
+
     // Capture image data URL before clearing state
     const captureImageUrl = imagePreview;
 
@@ -262,7 +349,7 @@ export function Chat() {
 
     setInput('');
     clearSelectedFile();
-    setMessages((m) => [...m, userMessage]);
+    if (stillToday()) setMessages((m) => [...m, userMessage]);
     setLoading(true);
 
     let imagePath: string | undefined;
@@ -299,7 +386,7 @@ export function Chat() {
           content: `⚠️ Image upload failed: ${e.message}. Try sending without the image.`,
           timestamp: Date.now(),
         };
-        setMessages((m) => [...m, uploadErr]);
+        setMessages((m) => (stillToday() ? [...m, uploadErr] : m));
         setUploading(false);
         setLoading(false);
         return;
@@ -324,7 +411,7 @@ export function Chat() {
         confidence: res.confidence,
         ledger_id: res.ledger_id,
       };
-      setMessages((m) => [...m, assistantMessage]);
+      if (stillToday()) setMessages((m) => [...m, assistantMessage]);
     } catch (e: any) {
       const errMsg: Message = {
         id: generateId(),
@@ -332,9 +419,11 @@ export function Chat() {
         content: `Error: ${e.message}`,
         timestamp: Date.now(),
       };
-      setMessages((m) => [...m, errMsg]);
+      if (stillToday()) setMessages((m) => [...m, errMsg]);
     } finally {
       setLoading(false);
+      // New message landed in today's session — refresh the day list/count.
+      refreshDates();
     }
   }
 
@@ -375,9 +464,65 @@ export function Chat() {
 
   const canSend = input.trim().length > 0 || selectedFile !== null;
   const isBusy = loading || uploading;
+  const todayKey = localDateKey(new Date());
+  const isPastSession = activeDate !== todayKey;
+
+  // One button per session — shared by the desktop sidebar and mobile strip
+  const sessionButton = (s: ChatSession, compact: boolean) => {
+    const isToday = s.date === todayKey;
+    const active = s.date === activeDate;
+    const weekday = `周${WEEKDAYS[dateKeyToDate(s.date).getDay()]}`;
+    if (compact) {
+      return (
+        <button
+          key={s.date}
+          onClick={() => selectDate(s.date)}
+          className={cn(
+            'flex-shrink-0 px-3 py-1.5 rounded-full text-xs whitespace-nowrap border transition-colors',
+            active
+              ? 'bg-blue-600/25 border-blue-500/40 text-blue-200'
+              : 'border-border text-gray-400 active:bg-surface-muted',
+          )}
+        >
+          {isToday ? `今天 · ${s.count}` : `${fmtSessionLabel(s.date)} · ${s.count}`}
+        </button>
+      );
+    }
+    return (
+      <button
+        key={s.date}
+        onClick={() => selectDate(s.date)}
+        className={cn(
+          'flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-sm transition-colors',
+          active
+            ? 'bg-blue-600/20 text-blue-200'
+            : 'text-gray-400 hover:bg-surface-muted hover:text-gray-200',
+        )}
+      >
+        <span className="min-w-0">
+          <span className="block truncate">{isToday ? '今天' : fmtSessionLabel(s.date)}</span>
+          <span className="block text-[10px] text-gray-600">{isToday ? '当前会话' : weekday}</span>
+        </span>
+        <span className="text-[10px] text-gray-600 tabular-nums flex-shrink-0">{s.count}</span>
+      </button>
+    );
+  };
 
   return (
-    <div className="flex flex-col h-full max-w-4xl mx-auto relative">
+    <div className="flex h-full max-w-5xl mx-auto relative md:gap-4">
+      {/* ── Session sidebar (desktop) — one entry per day with messages ── */}
+      <aside className="hidden md:flex w-48 flex-shrink-0 flex-col gap-1 overflow-y-auto pr-2 border-r border-border">
+        <div className="flex items-center gap-1.5 px-2 pt-1 pb-2 text-xs font-medium text-gray-500 uppercase tracking-wide select-none">
+          <CalendarDays className="w-3.5 h-3.5" />
+          历史会话
+        </div>
+        {sessions.map((s) => sessionButton(s, false))}
+        {!datesLoading && sessions.length === 0 && (
+          <p className="px-2 text-xs text-gray-600">暂无历史会话</p>
+        )}
+      </aside>
+
+      <div className="flex flex-col h-full flex-1 min-w-0 relative">
       {/* ── Header ─────────────────────────────────────────────── */}
       <div className="flex items-center justify-between mb-4 flex-shrink-0">
         <div className="flex items-center gap-2 md:gap-3">
@@ -387,7 +532,7 @@ export function Chat() {
           <div>
             <h1 className="text-base md:text-lg font-semibold text-gray-100">AI Assistant</h1>
             <p className="text-xs text-gray-500 hidden sm:block">
-              Ask me anything about your finances
+              {isPastSession ? `历史会话 · ${fmtSessionLabel(activeDate)}` : 'Ask me anything about your finances'}
             </p>
           </div>
         </div>
@@ -425,6 +570,21 @@ export function Chat() {
       </div>
 
       {/* ── Messages ───────────────────────────────────────────── */}
+      {/* ── Session strip (mobile) ── */}
+      {(sessions.length > 0 || isPastSession) && (
+        <div className="md:hidden flex items-center gap-2 overflow-x-auto pb-2 -mx-1 px-1 flex-shrink-0">
+          {isPastSession && (
+            <button
+              onClick={() => selectDate(todayKey)}
+              className="flex-shrink-0 px-3 py-1.5 rounded-full text-xs whitespace-nowrap border border-blue-500/40 bg-blue-600/25 text-blue-200"
+            >
+              ↩ 回到今天
+            </button>
+          )}
+          {sessions.map((s) => sessionButton(s, true))}
+        </div>
+      )}
+
       <div
         ref={messagesContainerRef}
         onScroll={handleScroll}
@@ -675,7 +835,9 @@ export function Chat() {
                 ? uploading
                   ? 'Uploading image…'
                   : 'Waiting for response…'
-                : 'Type a message… (Shift+Enter for new line)'
+                : isPastSession
+                  ? '回复将发送到今天的会话…'
+                  : 'Type a message… (Shift+Enter for new line)'
             }
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -729,6 +891,7 @@ export function Chat() {
             AI responses are generated — please verify important information.
           </p>
         )}
+      </div>
       </div>
     </div>
   );

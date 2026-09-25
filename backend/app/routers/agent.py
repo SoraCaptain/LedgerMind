@@ -1,6 +1,7 @@
 """Agent REST endpoint — chat interface for the frontend."""
 
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from typing import Optional
 
 import structlog
@@ -39,6 +40,13 @@ class ChatMessageOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ChatSessionOut(BaseModel):
+    """One chat 'session' = one local calendar day with >=1 message."""
+
+    date: str  # local YYYY-MM-DD
+    count: int
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def agent_chat(payload: ChatRequest):
     """
@@ -55,20 +63,72 @@ async def agent_chat(payload: ChatRequest):
     return ChatResponse(**result)
 
 
+def _local_day_window_utc(date: str, tz_offset: int) -> tuple[datetime, datetime]:
+    """Local calendar day [date 00:00, date+1d) expressed as a naive-UTC window.
+
+    tz_offset uses the JS ``getTimezoneOffset()`` convention (minutes to add to
+    local time to get UTC; e.g. UTC+8 → -480), matching the frontend caller.
+    """
+    day = datetime.strptime(date, "%Y-%m-%d")
+    start = day + timedelta(minutes=tz_offset)  # UTC = local + offset
+    return start, start + timedelta(days=1)
+
+
 @router.get("/history", response_model=list[ChatMessageOut])
-async def agent_history(user_id: int = Query(1), limit: int = Query(50, ge=1, le=200)):
-    """Recent chat messages for a user, oldest first (ready for rendering)."""
+async def agent_history(
+    user_id: int = Query(1),
+    limit: int = Query(50, ge=1, le=200),
+    date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    tz_offset: int = Query(0, ge=-1440, le=1440),
+):
+    """Chat messages for a user, oldest first.
+
+    With ``date``: all messages of that local calendar day (tz_offset applied).
+    Without: the latest ``limit`` messages overall.
+    """
+    db = SessionLocal()
+    try:
+        q = db.query(ChatMessage).filter(ChatMessage.user_id == user_id)
+        if date:
+            start, end = _local_day_window_utc(date, tz_offset)
+            q = q.filter(ChatMessage.created_at >= start, ChatMessage.created_at < end)
+            rows = q.order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc()).all()
+        else:
+            rows = (
+                q.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                .limit(limit)
+                .all()
+            )
+            rows.reverse()
+        return rows
+    finally:
+        db.close()
+
+
+@router.get("/history/dates", response_model=list[ChatSessionOut])
+async def agent_history_dates(
+    user_id: int = Query(1),
+    tz_offset: int = Query(0, ge=-1440, le=1440),
+):
+    """Distinct local days that have chat messages, newest first, with counts.
+
+    Days without any conversation simply don't appear.
+    """
     db = SessionLocal()
     try:
         rows = (
-            db.query(ChatMessage)
+            db.query(ChatMessage.created_at)
             .filter(ChatMessage.user_id == user_id)
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(limit)
+            .order_by(ChatMessage.created_at.desc())
             .all()
         )
-        rows.reverse()
-        return rows
+        # local = UTC - tz_offset (JS convention: offset is UTC - local in minutes)
+        counts = Counter(
+            (ts - timedelta(minutes=tz_offset)).date().isoformat() for (ts,) in rows
+        )
+        return [
+            ChatSessionOut(date=d, count=n) for d, n in sorted(counts.items(), reverse=True)
+        ]
     finally:
         db.close()
 
