@@ -13,7 +13,9 @@ import {
   Image,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useUserId } from '../lib/auth';
 import { cn } from '../lib/utils';
+import { useVisualViewport } from '../lib/hooks';
 
 // ─── Types ───────────────────────────────────────────────────────────
 
@@ -123,6 +125,8 @@ const INTENT_BADGES: Record<
 
 export function Chat() {
   // State
+  const userId = useUserId();
+  const { keyboardOpen } = useVisualViewport();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -173,7 +177,7 @@ export function Chat() {
     let cancelled = false;
 
     api
-      .get<ChatHistoryItem[]>('/agent/history?user_id=1&limit=50')
+      .get<ChatHistoryItem[]>(`/agent/history?user_id=${userId}&limit=50`)
       .then((history) => {
         if (cancelled) return;
         const loaded: Message[] = history.map((h) => {
@@ -307,7 +311,7 @@ export function Chat() {
     try {
       const res = await api.post<ChatResponse>('/agent/chat', {
         text: text || '',
-        user_id: 1,
+        user_id: userId,
         image_path: imagePath,
       });
 
@@ -381,7 +385,7 @@ export function Chat() {
             <Bot className="w-4 h-4 md:w-5 md:h-5 text-blue-400" />
           </div>
           <div>
-            <h1 className="text-base md:text-lg font-semibold text-white">AI Assistant</h1>
+            <h1 className="text-base md:text-lg font-semibold text-gray-100">AI Assistant</h1>
             <p className="text-xs text-gray-500 hidden sm:block">
               Ask me anything about your finances
             </p>
@@ -432,7 +436,7 @@ export function Chat() {
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600/20 to-purple-600/20 flex items-center justify-center mb-5 ring-1 ring-white/5">
               <Bot className="w-8 h-8 text-blue-400" />
             </div>
-            <h2 className="text-xl font-semibold text-white mb-2">
+            <h2 className="text-xl font-semibold text-gray-100 mb-2">
               How can I help you today?
             </h2>
             <p className="text-sm text-gray-500 mb-8 max-w-md leading-relaxed">
@@ -446,7 +450,7 @@ export function Chat() {
                   <button
                     key={s.label}
                     onClick={() => handleSuggestion(s.label)}
-                    className="flex items-center gap-2.5 px-4 py-3 bg-surface-light border border-border rounded-xl text-sm text-gray-300 hover:bg-surface-muted hover:text-white hover:border-gray-600 transition-all text-left group"
+                    className="flex items-center gap-2.5 px-4 py-3 bg-surface-light border border-border rounded-xl text-sm text-gray-300 hover:bg-surface-muted hover:text-gray-100 hover:border-gray-600 transition-all text-left group"
                   >
                     <Icon className="w-4 h-4 text-gray-500 group-hover:text-blue-400 transition-colors flex-shrink-0" />
                     <span className="truncate">{s.label}</span>
@@ -535,7 +539,7 @@ export function Chat() {
                             <img
                               src={msg.imageUrl}
                               alt="Attached receipt"
-                              className="max-w-full max-h-48 rounded-lg object-cover border border-white/10"
+                              className="max-w-full max-h-48 rounded-lg object-cover border border-border"
                               loading="lazy"
                             />
                           </div>
@@ -596,7 +600,7 @@ export function Chat() {
             <img
               src={imagePreview}
               alt="Preview"
-              className="h-11 w-11 rounded-md object-cover border border-white/10 flex-shrink-0"
+              className="h-11 w-11 rounded-md object-cover border border-border flex-shrink-0"
             />
             <span className="text-xs text-gray-400 truncate flex-1">
               {selectedFile?.name}
@@ -665,7 +669,7 @@ export function Chat() {
           {/* Textarea */}
           <textarea
             ref={textareaRef}
-            className="flex-1 bg-transparent border-none outline-none resize-none text-sm text-white placeholder-gray-500 py-1.5 max-h-[120px] leading-relaxed"
+            className="flex-1 bg-transparent border-none outline-none resize-none text-sm text-gray-100 placeholder-gray-500 py-1.5 max-h-[120px] leading-relaxed"
             placeholder={
               isBusy
                 ? uploading
@@ -718,10 +722,13 @@ export function Chat() {
           </button>
         </div>
 
-        {/* Small helper text */}
-        <p className="text-[10px] text-gray-600 text-center select-none">
-          AI responses are generated — please verify important information.
-        </p>
+        {/* Small helper text — hidden while the keyboard is open so the
+            input pill sits flush on top of the keyboard */}
+        {!keyboardOpen && (
+          <p className="text-[10px] text-gray-600 text-center select-none">
+            AI responses are generated — please verify important information.
+          </p>
+        )}
       </div>
     </div>
   );

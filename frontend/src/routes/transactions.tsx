@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Trash2, SlidersHorizontal } from 'lucide-react';
-import { api } from '../lib/api';
+import { Trash2, SlidersHorizontal, Pencil } from 'lucide-react';
+import { api, parseApiError } from '../lib/api';
+import { useUserId } from '../lib/auth';
 import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
 import { MobileRow, TypeBadge } from './dashboard';
 
@@ -9,6 +10,7 @@ const WEEKDAYS = '日一二三四五六';
 
 export function Transactions() {
   const qc = useQueryClient();
+  const userId = useUserId();
   const now = new Date();
   const [filters, setFilters] = useState({
     ledger_id: '',
@@ -37,8 +39,8 @@ export function Transactions() {
 
   const [form, setForm] = useState({ type: 'expense', ledger_id: '', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '', txn_date: new Date().toISOString().slice(0, 10) });
   const { data: accounts } = useQuery<any[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
-  const { data: categories } = useQuery<any[]>({ queryKey: ['categories'], queryFn: () => api.get('/categories/?user_id=1') });
-  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/?user_id=1') });
+  const { data: categories } = useQuery<any[]>({ queryKey: ['categories'], queryFn: () => api.get(`/categories/?user_id=${userId}`) });
+  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get(`/ledgers/?user_id=${userId}`) });
 
   // Default the add-form ledger to the first ledger once loaded (was hardcoded '1')
   useEffect(() => {
@@ -55,6 +57,13 @@ export function Transactions() {
   const deleteTx = useMutation({
     mutationFn: (id: number) => api.del(`/transactions/${id}`),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['txs'] }) },
+  });
+
+  // Click-a-row edit dialog (title / amount / date)
+  const [editing, setEditing] = useState<any | null>(null);
+  const updateTx = useMutation({
+    mutationFn: ({ id, body }: { id: number; body: any }) => api.put(`/transactions/${id}`, body),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['txs'] }); setEditing(null); },
   });
 
   const accMap = Object.fromEntries((accounts || []).map((a: any) => [String(a.id), a.name]));
@@ -160,8 +169,8 @@ export function Transactions() {
                     <td colSpan={8} className="px-3 py-2">{dateHeader(date, open, rows)}</td>
                   </tr>
                   {open && rows.map((t: any) => (
-                    <tr key={t.id} className="border-t border-border hover:bg-surface-light/50">
-                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
+                    <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
+                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
@@ -189,6 +198,7 @@ export function Transactions() {
               {open && rows.map((t: any) => (
                 <MobileRow
                   key={t.id}
+                  onClick={() => setEditing(t)}
                   left={<>
                     <TypeBadge type={t.type} />
                     <span className="ml-2 truncate">{t.title || t.merchant || accMap[t.account_id] || '—'}</span>
@@ -201,7 +211,7 @@ export function Transactions() {
                       <button
                         className="p-1.5 -m-1 text-gray-500 active:text-red-400"
                         aria-label="删除"
-                        onClick={() => deleteTx.mutate(t.id)}
+                        onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -223,6 +233,17 @@ export function Transactions() {
           <p className="text-gray-500 text-sm py-4 text-center">No transactions.</p>
         )}
       </div>
+
+      {/* Edit dialog */}
+      {editing && (
+        <EditTxDialog
+          tx={editing}
+          saving={updateTx.isPending}
+          error={updateTx.isError ? parseApiError(updateTx.error) : null}
+          onSave={(body) => updateTx.mutate({ id: editing.id, body })}
+          onClose={() => setEditing(null)}
+        />
+      )}
 
       {/* Add form */}
       <details className="bg-surface-light border border-border rounded-lg p-4">
@@ -251,4 +272,59 @@ function Input({ label, value, onChange, type = 'text' }: { label: string; value
 
 function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
   return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
+}
+
+/** Backend ISO (naive UTC) → value for <input type="datetime-local"> in local time. */
+function toDatetimeLocal(iso?: string | null): string {
+  return iso ? `${fmtDate(iso)}T${fmtTime(iso).slice(0, 5)}` : '';
+}
+
+/** datetime-local value (local) → naive-UTC ISO string the backend expects. */
+function fromDatetimeLocal(v: string): string | undefined {
+  const d = new Date(v); // parsed as browser-local
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 19);
+}
+
+/** Modal to edit a transaction's title / amount / date (partial PUT). */
+function EditTxDialog({ tx, saving, error, onSave, onClose }: {
+  tx: any;
+  saving: boolean;
+  error: string | null;
+  onSave: (body: { title: string; original_amount: string; txn_date?: string }) => void;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(tx.title || '');
+  const [amount, setAmount] = useState(tx.original_amount != null ? String(tx.original_amount) : '');
+  const [dt, setDt] = useState(toDatetimeLocal(tx.txn_date ?? tx.created_at));
+
+  const amountOk = amount.trim() !== '' && Number.isFinite(Number(amount)) && Number(amount) >= 0;
+  const valid = amountOk && dt !== '';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => !saving && onClose()}>
+      <div className="bg-surface border border-border rounded-lg p-5 w-full max-w-sm shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-2 mb-4">
+          <Pencil size={18} className="text-blue-400" />
+          <h3 className="font-bold">编辑交易</h3>
+          <TypeBadge type={tx.type} />
+        </div>
+        <div className="space-y-3">
+          <Input label="标题" value={title} onChange={setTitle} />
+          <Input label={`金额 (${tx.currency})`} value={amount} onChange={setAmount} type="number" />
+          <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
+        </div>
+        {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
+        <div className="flex justify-end gap-2 mt-5">
+          <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>取消</button>
+          <button
+            className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
+            disabled={!valid || saving}
+            onClick={() => onSave({ title, original_amount: amount, txn_date: fromDatetimeLocal(dt) })}
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -34,8 +34,8 @@ export function Sidebar() {
               className={({ isActive }) =>
                 `flex items-center gap-3 px-3 py-2 rounded text-sm transition ${
                   isActive
-                    ? 'bg-surface-light text-white font-medium'
-                    : 'text-gray-400 hover:text-white hover:bg-surface-light/50'
+                    ? 'bg-surface-light text-gray-100 font-medium'
+                    : 'text-gray-400 hover:text-gray-100 hover:bg-surface-light/50'
                 }`
               }
             >

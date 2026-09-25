@@ -2,6 +2,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useUserId } from '../lib/auth';
 import { fmtDateTime } from '../lib/utils';
 
 type Account = {
@@ -60,6 +61,7 @@ export function AccountDetail() {
   const { id } = useParams<{ id: string }>();
   const accountId = Number(id);
   const qc = useQueryClient();
+  const userId = useUserId();
 
   const { data: account, error: accountError } = useQuery<Account>({
     queryKey: ['account', accountId],
@@ -83,7 +85,7 @@ export function AccountDetail() {
 
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories'],
-    queryFn: () => api.get('/categories/?user_id=1'),
+    queryFn: () => api.get(`/categories/?user_id=${userId}`),
   });
   const catMap = Object.fromEntries((categories ?? []).map((c: any) => [String(c.id), c.name]));
 

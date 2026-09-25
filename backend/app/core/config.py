@@ -14,6 +14,9 @@ class Settings(BaseSettings):
 
     LOG_LEVEL: str = "INFO"
 
+    # HMAC signing key for auth tokens (set in .env; random fallback = tokens die on restart)
+    SECRET_KEY: str = ""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

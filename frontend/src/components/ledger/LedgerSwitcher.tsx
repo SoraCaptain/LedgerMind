@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { useUserId, useUser } from '../../lib/auth';
 
 interface Ledger {
   id: number;
@@ -9,13 +10,14 @@ interface Ledger {
 
 export function LedgerSwitcher({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient();
-  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get<Ledger[]>('/ledgers/?user_id=1') });
+  const userId = useUserId();
+  const user = useUser();
+  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get<Ledger[]>(`/ledgers/?user_id=${userId}`) });
 
-  // For now, hardcoded user_id=1. In production, this would come from auth context.
-  const currentId = 1; // TODO: get from /ledgers/active
+  const currentId = user?.last_ledger_id ?? ledgers?.[0]?.id ?? 0;
 
   const switchLedger = useMutation({
-    mutationFn: (ledgerId: number) => api.post('/ledgers/switch?user_id=1', { ledger_id: ledgerId }),
+    mutationFn: (ledgerId: number) => api.post(`/ledgers/switch?user_id=${userId}`, { ledger_id: ledgerId }),
     onSuccess: () => qc.invalidateQueries(),
   });
 

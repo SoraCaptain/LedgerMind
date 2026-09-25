@@ -1,0 +1,187 @@
+import { useState } from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { Wallet, Loader2, Eye, EyeOff } from 'lucide-react';
+import { useAuth, useUser } from '../lib/auth';
+import { parseApiError } from '../lib/api';
+
+type Mode = 'login' | 'register';
+
+/** Account + password login/registration. Single responsive page:
+ *  mobile fills the viewport (safe-area aware), desktop centers a card. */
+export function Login() {
+  const { login, register } = useAuth();
+  const user = useUser();
+  const navigate = useNavigate();
+  const [mode, setMode] = useState<Mode>('login');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Already authenticated (e.g. refresh on /login) — straight to the app.
+  if (user) return <Navigate to="/" replace />;
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    if (!phone.trim() || !password) {
+      setError('请输入手机号和密码');
+      return;
+    }
+    if (mode === 'register' && password.length < 6) {
+      setError('密码至少需要 6 位');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (mode === 'login') await login(phone.trim(), password);
+      else await register(phone.trim(), password, name.trim() || undefined);
+      navigate('/', { replace: true });
+    } catch (err) {
+      setError(parseApiError(err) || '登录失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="h-dvh flex flex-col items-center justify-center bg-surface px-4 pt-safe pb-safe">
+      <div className="w-full max-w-sm">
+        {/* Brand */}
+        <div className="flex flex-col items-center mb-8">
+          <div className="w-14 h-14 rounded-2xl bg-blue-600 flex items-center justify-center mb-3">
+            <Wallet className="w-7 h-7 text-white" />
+          </div>
+          <h1 className="text-2xl font-bold">LedgerMind</h1>
+          <p className="text-sm text-gray-400 mt-1">多币位智能记账</p>
+        </div>
+
+        {/* Mode switch */}
+        <div className="flex p-1 rounded-lg bg-surface-light mb-6" role="tablist">
+          {(['login', 'register'] as const).map((m) => (
+            <button
+              key={m}
+              role="tab"
+              aria-selected={mode === m}
+              onClick={() => { setMode(m); setError(''); }}
+              className={`flex-1 py-2 text-sm font-medium rounded-md transition-colors ${
+                mode === m ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              {m === 'login' ? '登录' : '注册'}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={onSubmit} className="space-y-4" noValidate>
+          {mode === 'register' && (
+            <Field
+              label="昵称（可选）"
+              type="text"
+              value={name}
+              onChange={setName}
+              placeholder="怎么称呼你"
+              autoComplete="nickname"
+            />
+          )}
+          <Field
+            label="手机号"
+            type="tel"
+            value={phone}
+            onChange={setPhone}
+            placeholder="用于识别账号"
+            autoComplete="username"
+            required
+          />
+          <div>
+            <label htmlFor="auth-密码" className="block text-sm text-slate-400 mb-1.5">
+              密码
+            </label>
+            <div className="relative">
+              <input
+                id="auth-密码"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === 'register' ? '至少 6 位' : '输入密码'}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                required
+                className="w-full px-3.5 py-2.5 pr-11 rounded-lg bg-surface-light border border-border
+                           placeholder:text-slate-500 focus:outline-none focus:border-blue-500
+                           focus:ring-1 focus:ring-blue-500 transition-colors"
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md
+                           text-slate-500 hover:text-slate-300 transition-colors"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          {error && (
+            <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-sm text-red-400">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 rounded-lg bg-blue-600 text-white font-medium
+                       disabled:opacity-50 disabled:cursor-not-allowed
+                       enabled:hover:bg-blue-700 active:bg-blue-700 transition-colors
+                       flex items-center justify-center gap-2"
+          >
+            {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+            {mode === 'login' ? '登录' : '创建账号'}
+          </button>
+        </form>
+
+        <p className="mt-6 text-xs text-gray-500 text-center leading-relaxed">
+          {mode === 'login'
+            ? '没有账号？点击上方「注册」创建'
+            : '已有 Signal 账号？用相同手机号注册即可关联现有数据'}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Field(props: {
+  label: string;
+  type: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  autoComplete: string;
+  required?: boolean;
+}) {
+  const { label, type, value, onChange, placeholder, autoComplete, required } = props;
+  const id = `auth-${label}`;
+  return (
+    <div>
+      <label htmlFor={id} className="block text-sm text-gray-400 mb-1.5">
+        {label}
+      </label>
+      <input
+        id={id}
+        type={type}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        autoComplete={autoComplete}
+        required={required}
+        className="w-full px-3.5 py-2.5 rounded-lg bg-surface-light border border-border
+                   placeholder:text-gray-500 focus:outline-none focus:border-blue-500
+                   focus:ring-1 focus:ring-blue-500 transition-colors"
+      />
+    </div>
+  );
+}

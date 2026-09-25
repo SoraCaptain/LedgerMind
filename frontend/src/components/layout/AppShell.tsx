@@ -32,10 +32,10 @@ export function AppShell() {
       <div className="flex-1 flex flex-col min-w-0 md:ml-56">
         <TopBar />
         {/* When the keyboard is open the shell already ends at the keyboard —
-            drop the bottom-nav padding so the chat input sits right on it. */}
+            zero bottom padding so the chat input sits flush on it. */}
         <main
           ref={mainRef}
-          className={`flex-1 overflow-auto p-4 md:p-6 ${keyboardOpen ? 'pb-2' : 'pb-24 md:pb-6'}`}
+          className={`flex-1 overflow-auto p-4 md:p-6 ${keyboardOpen ? 'pb-0' : 'pb-24 md:pb-6'}`}
         >
           <Outlet />
         </main>

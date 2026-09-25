@@ -26,6 +26,7 @@ dependencies = [
     "langchain-openai>=0.1.14",
     "langgraph>=0.1.5",
     "mcp>=0.9.1",
+    "bcrypt>=5.0.0",
 ]
 
 [project.optional-dependencies]

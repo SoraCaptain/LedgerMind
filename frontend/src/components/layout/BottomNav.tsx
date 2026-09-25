@@ -109,7 +109,7 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
                 className={({ isActive }) =>
                   `flex items-center gap-3 px-3 py-3 rounded-lg text-sm transition-colors ${
                     isActive
-                      ? 'bg-surface-light text-white font-medium'
+                      ? 'bg-surface-light text-gray-100 font-medium'
                       : 'text-gray-400 active:bg-surface-light/60'
                   }`
                 }

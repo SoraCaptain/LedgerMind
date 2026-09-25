@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { useUserId } from '../lib/auth';
 
 export function Budgets() {
   const qc = useQueryClient();
+  const userId = useUserId();
   const [form, setForm] = useState({ total_limit: '', period: '202607' });
 
-  const { data: budgets } = useQuery<any[]>({ queryKey: ['budgets'], queryFn: () => api.get('/budgets/?user_id=1') });
+  const { data: budgets } = useQuery<any[]>({ queryKey: ['budgets'], queryFn: () => api.get(`/budgets/?user_id=${userId}`) });
   // Note: budget endpoints are not yet implemented in backend — placeholder for now
 
   return (

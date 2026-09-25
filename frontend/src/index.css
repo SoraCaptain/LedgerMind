@@ -2,6 +2,84 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ── Theme tokens ── RGB triplets consumed by tailwind.config.js with <alpha-value>.
+ *
+ * Light palette is slate-based; dark palette keeps the original app look
+ * (surface #0F172A / #1E293B / #334155, default Tailwind gray ramp).
+ * The gray ramp is role-inverted in light mode: low numbers = strong text.
+ */
+:root {
+  color-scheme: light;
+  --c-surface: 255 255 255;        /* white */
+  --c-surface-light: 241 245 249;  /* slate-100 */
+  --c-surface-muted: 226 232 240;  /* slate-200 */
+  --c-border: 226 232 240;         /* slate-200 */
+
+  --c-gray-50: 248 250 252;        /* slate-50  */
+  --c-gray-100: 15 23 42;          /* slate-900 — headings / strong text */
+  --c-gray-200: 30 41 59;          /* slate-800 */
+  --c-gray-300: 51 65 85;          /* slate-700 — body text */
+  --c-gray-400: 71 85 105;         /* slate-600 — labels */
+  --c-gray-500: 100 116 139;       /* slate-500 — muted */
+  --c-gray-600: 100 116 139;       /* subtle hints/timestamps */
+  --c-gray-700: 71 85 105;         /* disabled */
+  --c-gray-800: 51 65 85;
+  --c-gray-900: 30 41 59;
+
+  /* Accents darkened one step for AA contrast on white (400 → *-600) */
+  --c-red-300: 220 38 38; --c-red-400: 220 38 38;        /* red-600 */
+  --c-green-400: 22 163 74;                               /* green-600 */
+  --c-emerald-400: 5 150 105;                             /* emerald-600 */
+  --c-blue-300: 37 99 235; --c-blue-400: 37 99 235;      /* blue-600 */
+  --c-purple-400: 124 58 237;                             /* purple-600 */
+  --c-yellow-400: 202 138 4;                              /* yellow-600 */
+  --c-orange-400: 234 88 12;                              /* orange-600 */
+  --c-amber-400: 217 119 6;                               /* amber-600 */
+
+  /* Recharts (needs concrete color strings at render time) */
+  --chart-tick: 100 116 139;
+  --chart-grid: 226 232 240;
+  --chart-tooltip-bg: 255 255 255;
+  --chart-tooltip-border: 203 213 225;
+  --chart-tooltip-text: 15 23 42;
+}
+
+.dark {
+  color-scheme: dark;
+  --c-surface: 15 23 42;          /* #0F172A */
+  --c-surface-light: 30 41 59;    /* #1E293B */
+  --c-surface-muted: 51 65 85;    /* #334155 */
+  --c-border: 30 41 59;           /* #1E293B */
+
+  /* Default Tailwind gray ramp (unchanged original look) */
+  --c-gray-50: 249 250 251;
+  --c-gray-100: 243 244 246;
+  --c-gray-200: 229 231 235;
+  --c-gray-300: 209 213 219;
+  --c-gray-400: 156 163 175;
+  --c-gray-500: 107 114 128;
+  --c-gray-600: 75 85 99;
+  --c-gray-700: 55 65 81;
+  --c-gray-800: 31 41 55;
+  --c-gray-900: 17 24 39;
+
+  /* Default Tailwind accent shades */
+  --c-red-300: 252 165 165; --c-red-400: 248 113 113;
+  --c-green-400: 74 222 128;
+  --c-emerald-400: 52 211 153;
+  --c-blue-300: 147 197 253; --c-blue-400: 96 165 250;
+  --c-purple-400: 192 132 252;
+  --c-yellow-400: 250 204 21;
+  --c-orange-400: 251 146 60;
+  --c-amber-400: 251 191 36;
+
+  --chart-tick: 148 163 184;
+  --chart-grid: 30 41 59;
+  --chart-tooltip-bg: 30 41 59;
+  --chart-tooltip-border: 51 65 85;
+  --chart-tooltip-text: 241 245 249;
+}
+
 @layer base {
   html {
     /* Prevent rubber-band scroll bleeding / pull-to-refresh inside the app */
@@ -12,9 +90,11 @@
 
 /* 16px inputs prevent iOS Safari auto-zoom on focus.
  * !important is required: Tailwind v3 flattens layers, so the element selector
- * alone loses to .text-sm (class specificity) and the zoom would come back. */
+ * alone loses to .text-sm (class specificity) and the zoom would come back.
+ * Light text: UA default input color is black — unreadable on the dark theme. */
 input, select, textarea {
   font-size: 16px !important;
+  color: #F1F5F9;
 }
 
 @media (min-width: 768px) {
@@ -48,10 +128,10 @@ input, select, textarea {
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  background: #0F172A;
-  color: #F1F5F9;
+  background: rgb(var(--c-surface));
+  color: rgb(var(--c-gray-100));
 }
 
 ::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: #1E293B; }
-::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+::-webkit-scrollbar-track { background: rgb(var(--c-surface-light)); }
+::-webkit-scrollbar-thumb { background: rgb(var(--c-surface-muted)); border-radius: 3px; }
