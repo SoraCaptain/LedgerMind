@@ -7,7 +7,7 @@ import { useTheme } from '../lib/theme';
 
 export function Reports() {
   const isMobile = useIsMobile();
-  const { resolved: resolvedTheme } = useTheme();
+  const { mode: resolvedTheme } = useTheme();
   const { data: summary } = useQuery<any>({ queryKey: ['report-summary'], queryFn: () => api.get('/reports/summary') });
   const { data: monthly } = useQuery<any>({ queryKey: ['report-monthly'], queryFn: () => api.get('/reports/monthly?year=2026') });
   const { data: balances } = useQuery<any[]>({ queryKey: ['report-balances'], queryFn: () => api.get('/reports/balance') });

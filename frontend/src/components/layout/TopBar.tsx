@@ -1,16 +1,13 @@
 import { useNavigate } from 'react-router-dom';
-import { Clock, LogOut, Monitor, Moon, Sun } from 'lucide-react';
+import { LogOut, Moon, Sun } from 'lucide-react';
 import { LedgerSwitcher } from '../ledger/LedgerSwitcher';
 import { useAuth, useUser } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
 
-const THEME_ICONS = { light: Sun, dark: Moon, schedule: Clock, system: Monitor } as const;
-// Tooltip describes what the NEXT click switches to (cycle: light → dark → schedule → system)
+// Tooltip describes what the NEXT click switches to
 const THEME_LABELS = {
   light: '切换到深色模式',
-  dark: '切换到定时自动（08:00 浅色 / 18:00 深色）',
-  schedule: '切换到跟随系统',
-  system: '切换到浅色模式',
+  dark: '切换到浅色模式',
 } as const;
 
 export function TopBar() {
@@ -24,7 +21,7 @@ export function TopBar() {
     navigate('/login', { replace: true });
   }
 
-  const ThemeIcon = THEME_ICONS[mode];
+  const ThemeIcon = mode === 'light' ? Sun : Moon;
 
   return (
     <header className="h-12 md:h-14 border-b border-border flex items-center justify-between px-4 md:px-6 bg-surface flex-shrink-0">

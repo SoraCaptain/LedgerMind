@@ -5,19 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0F172A" />
     <!-- Apply theme class before first paint to avoid a flash of the wrong mode.
-         Must stay in sync with src/lib/theme.tsx (storage key, mode list, 08:00/18:00 schedule). -->
+         Must stay in sync with src/lib/theme.tsx (storage key, 08:00/18:00 fallback). -->
     <script>
       (function () {
         try {
-          var m = localStorage.getItem('ledgermind-theme') || 'schedule';
-          var dark;
-          if (m === 'dark') dark = true;
-          else if (m === 'light') dark = false;
-          else if (m === 'system') dark = matchMedia('(prefers-color-scheme: dark)').matches;
-          else { // 'schedule' (default): dark 18:00–08:00, light 08:00–18:00
+          var m = localStorage.getItem('ledgermind-theme');
+          if (m !== 'light' && m !== 'dark') {
+            // No preference yet (first visit / new login): dark 18:00–08:00
             var h = new Date().getHours();
-            dark = h >= 18 || h < 8;
+            m = h >= 18 || h < 8 ? 'dark' : 'light';
           }
+          var dark = m === 'dark';
           document.documentElement.classList.toggle('dark', dark);
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', dark ? '#0F172A' : '#FFFFFF');

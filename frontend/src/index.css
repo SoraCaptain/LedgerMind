@@ -94,7 +94,7 @@
  * Light text: UA default input color is black — unreadable on the dark theme. */
 input, select, textarea {
   font-size: 16px !important;
-  color: #F1F5F9;
+  color: rgb(var(--c-gray-100));
 }
 
 @media (min-width: 768px) {

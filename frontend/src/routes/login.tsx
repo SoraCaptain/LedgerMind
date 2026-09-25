@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Wallet, Loader2, Eye, EyeOff } from 'lucide-react';
+import { Wallet, Loader2, Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { useAuth, useUser } from '../lib/auth';
 import { parseApiError } from '../lib/api';
+import { pickByTime, useTheme } from '../lib/theme';
 
 type Mode = 'login' | 'register';
 
@@ -12,6 +13,7 @@ export function Login() {
   const { login, register } = useAuth();
   const user = useUser();
   const navigate = useNavigate();
+  const { mode: themeMode, toggle: toggleTheme, setMode: setThemeMode } = useTheme();
   const [mode, setMode] = useState<Mode>('login');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -39,6 +41,10 @@ export function Login() {
     try {
       if (mode === 'login') await login(phone.trim(), password);
       else await register(phone.trim(), password, name.trim() || undefined);
+      // Each new login re-picks the mode from the local clock
+      // (dark 18:00–08:00, light otherwise); a manual choice then applies
+      // for the rest of the session and persists across reloads.
+      setThemeMode(pickByTime());
       navigate('/', { replace: true });
     } catch (err) {
       setError(parseApiError(err) || '登录失败，请重试');
@@ -47,8 +53,20 @@ export function Login() {
     }
   }
 
+  const ThemeIcon = themeMode === 'light' ? Sun : Moon;
+
   return (
-    <div className="h-dvh flex flex-col items-center justify-center bg-surface px-4 pt-safe pb-safe">
+    <div className="h-dvh flex flex-col items-center justify-center bg-surface px-4 pt-safe pb-safe relative">
+      {/* Theme toggle (available pre-login) */}
+      <button
+        onClick={toggleTheme}
+        title={themeMode === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+        aria-label="切换主题"
+        className="absolute top-3 right-3 p-2 rounded-md text-gray-400 hover:text-gray-100
+                   hover:bg-surface-light transition-colors"
+      >
+        <ThemeIcon className="w-5 h-5" />
+      </button>
       <div className="w-full max-w-sm">
         {/* Brand */}
         <div className="flex flex-col items-center mb-8">
