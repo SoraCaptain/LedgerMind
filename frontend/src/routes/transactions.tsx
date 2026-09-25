@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Trash2, SlidersHorizontal } from 'lucide-react';
 import { api } from '../lib/api';
 import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
+import { MobileRow, TypeBadge } from './dashboard';
 
 const WEEKDAYS = '日一二三四五六';
 
@@ -95,27 +97,59 @@ export function Transactions() {
     return { income, expense, cur };
   };
 
+  // Shared filter controls (rendered both in desktop bar and mobile collapsible)
+  const filterControls = (
+    <>
+      <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
+      <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }]} />
+      <Select label="Year" value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
+      <Select label="Month" value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: 'All' }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))]} />
+    </>
+  );
+
+  // Date-group header — shared by desktop table and mobile card list
+  const dateHeader = (date: string, open: boolean, rows: any[]) => {
+    const { income, expense, cur } = daySummary(rows);
+    const weekday = `周${WEEKDAYS[new Date(`${date}T00:00:00`).getDay()]}`;
+    return (
+      <>
+        <span className="font-medium text-gray-200">{open ? '▾' : '▸'} {date} {weekday}</span>
+        {date === todayKey && <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300 text-xs">今天</span>}
+        <span className="ml-3 text-xs text-gray-500">
+          {rows.length} 笔
+          {expense > 0 && <> · 支出 {fmtAmount(expense)}{cur && ` ${cur}`}</>}
+          {income > 0 && <> · 收入 {fmtAmount(income)}{cur && ` ${cur}`}</>}
+        </span>
+      </>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <h2 className="text-2xl font-bold">💳 Transactions</h2>
 
-      {/* Filters */}
-      <div className="flex gap-4 flex-wrap">
-        <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
-        <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }]} />
-        <Select label="Year" value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
-        <Select label="Month" value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: 'All' }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))]} />
+      {/* Filters — desktop: inline bar; mobile: collapsible */}
+      <div className="hidden md:flex gap-4 flex-wrap">
+        {filterControls}
       </div>
+      <details className="md:hidden">
+        <summary className="flex items-center gap-2 px-3 py-2.5 bg-surface-light border border-border rounded-lg text-sm text-gray-300 cursor-pointer select-none active:bg-surface-muted">
+          <SlidersHorizontal className="w-4 h-4 text-gray-500" />
+          筛选
+          {(filters.ledger_id || filters.type) && <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />}
+        </summary>
+        <div className="grid grid-cols-2 gap-3 px-3 py-3 bg-surface-light border border-t-0 border-border rounded-b-lg">
+          {filterControls}
+        </div>
+      </details>
 
-      {/* Transaction list — grouped by date, click a date row to expand/collapse */}
-      <div className="overflow-x-auto border border-border rounded-lg">
+      {/* Desktop: transaction table grouped by date */}
+      <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
           <thead className="bg-surface-muted"><tr>{['Type', 'Amount', 'Currency', 'Base', 'Account', 'Title', 'Time', ''].map((c, i) => <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' ? 'text-right' : 'text-left'}`}>{c}</th>)}</tr></thead>
           <tbody>
             {groups.map(([date, rows]) => {
               const open = isOpen(date);
-              const { income, expense, cur } = daySummary(rows);
-              const weekday = `周${WEEKDAYS[new Date(`${date}T00:00:00`).getDay()]}`;
               return (
                 <Fragment key={date}>
                   <tr
@@ -123,19 +157,11 @@ export function Transactions() {
                     onClick={() => toggle(date)}
                     title={open ? '点击折叠' : '点击展开'}
                   >
-                    <td colSpan={8} className="px-3 py-2">
-                      <span className="font-medium text-gray-200">{open ? '▾' : '▸'} {date} {weekday}</span>
-                      {date === todayKey && <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300 text-xs">今天</span>}
-                      <span className="ml-3 text-xs text-gray-500">
-                        {rows.length} 笔
-                        {expense > 0 && <> · 支出 {fmtAmount(expense)}{cur && ` ${cur}`}</>}
-                        {income > 0 && <> · 收入 {fmtAmount(income)}{cur && ` ${cur}`}</>}
-                      </span>
-                    </td>
+                    <td colSpan={8} className="px-3 py-2">{dateHeader(date, open, rows)}</td>
                   </tr>
                   {open && rows.map((t: any) => (
                     <tr key={t.id} className="border-t border-border hover:bg-surface-light/50">
-                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
+                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
@@ -148,10 +174,60 @@ export function Transactions() {
         </table>
       </div>
 
+      {/* Mobile: date-grouped card list */}
+      <div className="md:hidden space-y-3">
+        {groups.map(([date, rows]) => {
+          const open = isOpen(date);
+          return (
+            <div key={date} className="border border-border rounded-lg overflow-hidden bg-surface-light">
+              <button
+                className="w-full text-left px-4 py-3 bg-surface-muted/60 active:bg-surface-muted select-none"
+                onClick={() => toggle(date)}
+              >
+                {dateHeader(date, open, rows)}
+              </button>
+              {open && rows.map((t: any) => (
+                <MobileRow
+                  key={t.id}
+                  left={<>
+                    <TypeBadge type={t.type} />
+                    <span className="ml-2 truncate">{t.title || t.merchant || accMap[t.account_id] || '—'}</span>
+                  </>}
+                  right={
+                    <div className="flex items-center gap-2">
+                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : 'text-blue-400'}`}>
+                        {fmtAmount(t.original_amount)} <span className="text-xs text-gray-500 font-normal">{t.currency}</span>
+                      </span>
+                      <button
+                        className="p-1.5 -m-1 text-gray-500 active:text-red-400"
+                        aria-label="删除"
+                        onClick={() => deleteTx.mutate(t.id)}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  }
+                  sub={
+                    <span className="text-gray-500">
+                      {accMap[t.account_id] || t.account_id}
+                      {t.currency !== t.base_currency && t.base_amount != null && <> · 折合 {fmtAmount(t.base_amount)} {t.base_currency}</>}
+                      {' · '}{fmtTime(t.txn_date ?? t.created_at)}
+                    </span>
+                  }
+                />
+              ))}
+            </div>
+          );
+        })}
+        {txs && groups.length === 0 && (
+          <p className="text-gray-500 text-sm py-4 text-center">No transactions.</p>
+        )}
+      </div>
+
       {/* Add form */}
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>
-        <div className="mt-4 grid grid-cols-2 gap-3">
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
           <Select label="Ledger" value={form.ledger_id} onChange={(v) => setForm(f => ({ ...f, ledger_id: v }))} options={ledgerOpts} />
           <Input label="Amount" value={form.original_amount} onChange={(v) => setForm(f => ({ ...f, original_amount: v }))} type="number" />
@@ -163,16 +239,16 @@ export function Transactions() {
           <Input label="Date" value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />
           <Input label="Notes" value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
         </div>
-        <button className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, txn_date: form.txn_date || undefined })}>Record</button>
+        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, txn_date: form.txn_date || undefined })}>Record</button>
       </details>
     </div>
   );
 }
 
 function Input({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
-  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><input className="bg-surface border border-border rounded px-3 py-1.5 text-sm focus:outline-none focus:border-blue-500" type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
 }
 
 function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
-  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><select className="bg-surface border border-border rounded px-3 py-1.5 text-sm focus:outline-none focus:border-blue-500" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
+  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
 }

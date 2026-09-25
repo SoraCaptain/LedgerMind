@@ -376,13 +376,13 @@ export function Chat() {
     <div className="flex flex-col h-full max-w-4xl mx-auto relative">
       {/* ── Header ─────────────────────────────────────────────── */}
       <div className="flex items-center justify-between mb-4 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-blue-600/20 flex items-center justify-center">
-            <Bot className="w-5 h-5 text-blue-400" />
+        <div className="flex items-center gap-2 md:gap-3">
+          <div className="w-8 h-8 md:w-9 md:h-9 rounded-lg bg-blue-600/20 flex items-center justify-center">
+            <Bot className="w-4 h-4 md:w-5 md:h-5 text-blue-400" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white">AI Assistant</h1>
-            <p className="text-xs text-gray-500">
+            <h1 className="text-base md:text-lg font-semibold text-white">AI Assistant</h1>
+            <p className="text-xs text-gray-500 hidden sm:block">
               Ask me anything about your finances
             </p>
           </div>

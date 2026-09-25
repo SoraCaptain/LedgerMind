@@ -1,5 +1,6 @@
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { fmtDateTime } from '../lib/utils';
 
@@ -119,7 +120,7 @@ export function AccountDetail() {
     <div className="space-y-6">
       <div className="flex items-center gap-3">
         <Link to="/accounts" className="text-sm text-gray-400 hover:text-gray-200" title="返回账户列表">←</Link>
-        <h2 className="text-2xl font-bold">🏦 {account?.name ?? `Account #${accountId}`}</h2>
+        <h2 className="text-xl md:text-2xl font-bold truncate">🏦 {account?.name ?? `Account #${accountId}`}</h2>
         {account && (
           <span className="px-2 py-0.5 border border-border rounded text-xs text-gray-400">{account.type}</span>
         )}
@@ -145,7 +146,8 @@ export function AccountDetail() {
       </div>
 
       {/* Transactions */}
-      <div className="overflow-x-auto border border-border rounded-lg">
+      {/* Desktop: table */}
+      <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
           <thead className="bg-surface-muted">
             <tr>
@@ -175,7 +177,7 @@ export function AccountDetail() {
                   <td className="px-3 py-2">{t.title || t.merchant || t.notes || ''}</td>
                   <td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtDateTime(t.txn_date ?? t.created_at)}</td>
                   <td className="px-3 py-2">
-                    <button className="text-red-400 hover:text-red-300 text-xs" onClick={() => deleteTx.mutate(t.id)}>🗑</button>
+                    <button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={() => deleteTx.mutate(t.id)}>🗑</button>
                   </td>
                 </tr>
               );
@@ -187,6 +189,65 @@ export function AccountDetail() {
             )}
           </tbody>
         </table>
+      </div>
+      {/* Mobile: card list */}
+      <div className="md:hidden border border-border rounded-lg bg-surface-light">
+        {list.map((t: Tx) => {
+          const signed = signedAmount(t, accountId);
+          const isOut = signed !== null && signed < 0;
+          return (
+            <MobileTxCard
+              key={t.id}
+              type={t.type === 'transfer' ? (isOut ? '转出' : '转入') : t.type}
+              amount={signed !== null ? formatAmount(Math.abs(signed), t.currency) : String(t.original_amount)}
+              rateNote={t.foreign_currency ? `@ ${String(t.foreign_currency_rate ?? '—')}` : undefined}
+              base={formatAmount(Number(t.base_amount), t.base_currency)}
+              category={t.category_id ? (catMap[String(t.category_id)] ?? String(t.category_id)) : undefined}
+              title={t.title || t.merchant || ''}
+              time={fmtDateTime(t.txn_date ?? t.created_at)}
+              isOut={isOut}
+              onDelete={() => deleteTx.mutate(t.id)}
+            />
+          );
+        })}
+        {txs && list.length === 0 && (
+          <p className="px-4 py-3 text-gray-500">No transactions for this account.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MobileTxCard({
+  type, amount, rateNote, base, category, title, time, isOut, onDelete,
+}: {
+  type: string;
+  amount: string;
+  rateNote?: string;
+  base: string;
+  category?: string;
+  title: string;
+  time: string;
+  isOut: boolean;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="px-4 py-3 border-b border-border last:border-b-0">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex items-center gap-2">
+          <span className={`px-1.5 py-0.5 rounded text-xs font-medium flex-shrink-0 ${isOut ? 'bg-red-500/15 text-red-400' : 'bg-green-500/15 text-green-400'}`}>{type}</span>
+          <span className="truncate">{title}</span>
+        </div>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <span className={`font-semibold tabular-nums ${isOut ? 'text-red-400' : 'text-green-400'}`}>{amount}</span>
+          <button className="p-1.5 -m-1 text-gray-500 active:text-red-400" aria-label="删除" onClick={onDelete}>
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+      <div className="mt-1 text-xs text-gray-500 flex items-center justify-between gap-3">
+        <span className="truncate">{[category, rateNote].filter(Boolean).join(' · ') || '—'}</span>
+        <span className="flex-shrink-0">≈ {base} · {time}</span>
       </div>
     </div>
   );

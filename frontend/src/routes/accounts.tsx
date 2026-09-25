@@ -18,7 +18,9 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { GripVertical, Trash2 } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
+import { useIsMobile } from '../lib/hooks';
 
 type Account = {
   id: number;
@@ -60,53 +62,100 @@ function computeDisplayOrder(accounts: Account[]): Account[] {
   return [...manual, ...auto];
 }
 
-function SortableAccountRow({
+/** One sortable account row — renders <tr> on desktop, card on mobile.
+ *  Single useSortable per id (dnd-kit requires one registered node per id). */
+function SortableAccountItem({
   account,
   balance,
   currency,
   onDelete,
+  mobile,
 }: {
   account: Account;
   balance: number | null;
   currency?: string;
   onDelete: (id: number) => void;
+  mobile: boolean;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: account.id,
   });
 
+  const dragHandle = (className: string) => (
+    <td
+      className={className}
+      title="拖拽调整顺序"
+      {...attributes}
+      {...listeners}
+    >
+      <GripVertical className="w-4 h-4 mx-auto pointer-events-none" />
+    </td>
+  );
+
+  if (!mobile) {
+    return (
+      <tr
+        ref={setNodeRef}
+        style={{ transform: CSS.Transform.toString(transform), transition }}
+        className={`border-t border-border ${isDragging ? 'opacity-60 relative z-10 shadow-lg bg-surface-light' : ''}`}
+      >
+        {dragHandle('w-8 px-2 py-2 text-center text-gray-600 hover:text-gray-300 cursor-grab active:cursor-grabbing select-none')}
+        <td className="px-3 py-2">
+          <Link to={`/accounts/${account.id}`} className="text-blue-400 hover:text-blue-300 hover:underline" title="查看账户交易详情">
+            {account.name}
+          </Link>
+        </td>
+        <td className="px-3 py-2">{account.type}</td>
+        <td className="px-3 py-2">{account.default_currency}</td>
+        <td className={`px-3 py-2 text-right tabular-nums ${balance !== null && balance < 0 ? 'text-red-400' : ''}`}>
+          {balance !== null ? formatAmount(balance, currency) : <span className="text-gray-500">—</span>}
+        </td>
+        <td className="px-3 py-2">{account.notes}</td>
+        <td className="px-3 py-2"><button className="text-red-400 text-xs p-1" onClick={() => onDelete(account.id)}>🗑</button></td>
+      </tr>
+    );
+  }
+
   return (
-    <tr
+    <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`border-t border-border ${isDragging ? 'opacity-60 relative z-10 shadow-lg bg-surface-light' : ''}`}
+      className={`flex items-center gap-2 px-3 py-3 border-b border-border last:border-b-0 ${
+        isDragging ? 'opacity-70 rounded-lg shadow-lg bg-surface-muted' : ''
+      }`}
     >
-      <td
-        className="w-8 px-2 py-2 text-center text-gray-600 hover:text-gray-300 cursor-grab active:cursor-grabbing select-none"
+      <button
+        className="p-1.5 -ml-1 text-gray-600 active:text-gray-300 cursor-grab active:cursor-grabbing select-none touch-none"
         title="拖拽调整顺序"
         {...attributes}
         {...listeners}
       >
-        ⠿
-      </td>
-      <td className="px-3 py-2">
-        <Link to={`/accounts/${account.id}`} className="text-blue-400 hover:text-blue-300 hover:underline" title="查看账户交易详情">
-          {account.name}
-        </Link>
-      </td>
-      <td className="px-3 py-2">{account.type}</td>
-      <td className="px-3 py-2">{account.default_currency}</td>
-      <td className={`px-3 py-2 text-right tabular-nums ${balance !== null && balance < 0 ? 'text-red-400' : ''}`}>
+        <GripVertical className="w-4 h-4" />
+      </button>
+      <Link to={`/accounts/${account.id}`} className="flex-1 min-w-0" title="查看账户交易详情">
+        <p className="text-blue-400 truncate">{account.name}</p>
+        <p className="text-xs text-gray-500 truncate">
+          {account.type} · {account.default_currency}
+          {account.notes ? ` · ${account.notes}` : ''}
+        </p>
+      </Link>
+      <span className={`flex-shrink-0 font-semibold tabular-nums ${balance !== null && balance < 0 ? 'text-red-400' : 'text-gray-100'}`}>
         {balance !== null ? formatAmount(balance, currency) : <span className="text-gray-500">—</span>}
-      </td>
-      <td className="px-3 py-2">{account.notes}</td>
-      <td className="px-3 py-2"><button className="text-red-400 text-xs" onClick={() => onDelete(account.id)}>🗑</button></td>
-    </tr>
+      </span>
+      <button
+        className="p-2 -mr-1 text-gray-500 active:text-red-400"
+        aria-label="删除"
+        onClick={() => onDelete(account.id)}
+      >
+        <Trash2 className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
 export function Accounts() {
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const { data: accounts } = useQuery<Account[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data } = useQuery<BalanceRow[]>({ queryKey: ['balances'], queryFn: () => api.get<BalanceRow[]>('/reports/balance') });
   const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '' });
@@ -184,7 +233,7 @@ export function Accounts() {
         <h2 className="text-2xl font-bold">🏦 Accounts</h2>
         {hasManualOrder && (
           <button
-            className="px-3 py-1.5 border border-border rounded text-xs text-gray-300 hover:text-gray-100 hover:border-gray-500"
+            className="px-3 py-2 border border-border rounded text-xs text-gray-300 hover:text-gray-100 hover:border-gray-500"
             title="清除手动排序，恢复按名称字母/拼音顺序"
             onClick={resetToAlphabetical}
           >
@@ -202,56 +251,84 @@ export function Accounts() {
           ))}
         </div>
       )}
-      <div className="overflow-x-auto border border-border rounded-lg">
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <table className="w-full text-sm">
-            <thead className="bg-surface-muted">
-              <tr>
-                {['', 'Name', 'Type', 'Currency', 'Balance', 'Notes', ''].map((c, i) => (
-                  <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Balance' ? 'text-right' : 'text-left'}`}>{c}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              <SortableContext items={ordered.map((a) => a.id)} strategy={verticalListSortingStrategy}>
-                {ordered.map((a) => {
-                  const entry = balanceByAccount.get(String(a.id));
-                  return (
-                    <SortableAccountRow
-                      key={a.id}
-                      account={a}
-                      balance={entry ? entry.balance : null}
-                      currency={entry?.currency}
-                      onDelete={(id) => del.mutate(id)}
-                    />
-                  );
-                })}
-              </SortableContext>
-              {accounts && accounts.length === 0 && (
-                <tr className="border-t border-border"><td colSpan={7} className="px-3 py-2 text-gray-500">No accounts.</td></tr>
-              )}
-            </tbody>
-          </table>
-        </DndContext>
-      </div>
+
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        {isMobile ? (
+          /* Mobile: sortable card list */
+          <div className="border border-border rounded-lg bg-surface-light overflow-hidden">
+            <SortableContext items={ordered.map((a) => a.id)} strategy={verticalListSortingStrategy}>
+              {ordered.map((a) => {
+                const entry = balanceByAccount.get(String(a.id));
+                return (
+                  <SortableAccountItem
+                    key={a.id}
+                    account={a}
+                    balance={entry ? entry.balance : null}
+                    currency={entry?.currency}
+                    onDelete={(id) => del.mutate(id)}
+                    mobile
+                  />
+                );
+              })}
+            </SortableContext>
+            {accounts && accounts.length === 0 && (
+              <p className="px-4 py-3 text-gray-500">No accounts.</p>
+            )}
+          </div>
+        ) : (
+          /* Desktop: sortable table */
+          <div className="overflow-x-auto border border-border rounded-lg">
+            <table className="w-full text-sm">
+              <thead className="bg-surface-muted">
+                <tr>
+                  {['', 'Name', 'Type', 'Currency', 'Balance', 'Notes', ''].map((c, i) => (
+                    <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Balance' ? 'text-right' : 'text-left'}`}>{c}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <SortableContext items={ordered.map((a) => a.id)} strategy={verticalListSortingStrategy}>
+                  {ordered.map((a) => {
+                    const entry = balanceByAccount.get(String(a.id));
+                    return (
+                      <SortableAccountItem
+                        key={a.id}
+                        account={a}
+                        balance={entry ? entry.balance : null}
+                        currency={entry?.currency}
+                        onDelete={(id) => del.mutate(id)}
+                        mobile={false}
+                      />
+                    );
+                  })}
+                </SortableContext>
+                {accounts && accounts.length === 0 && (
+                  <tr className="border-t border-border"><td colSpan={7} className="px-3 py-2 text-gray-500">No accounts.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </DndContext>
+
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Add Account</summary>
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
-          <select className="bg-surface border border-border rounded px-3 py-1.5 text-sm" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value }))}>{types.map(t => <option key={t} value={t}>{t}</option>)}</select>
-          <select className="bg-surface border border-border rounded px-3 py-1.5 text-sm" value={form.default_currency} onChange={e => setForm(f => ({ ...f, default_currency: e.target.value }))}>
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+          <select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value }))}>{types.map(t => <option key={t} value={t}>{t}</option>)}</select>
+          <select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" value={form.default_currency} onChange={e => setForm(f => ({ ...f, default_currency: e.target.value }))}>
             {currencies.map(c => <option key={c} value={c}>{c}</option>)}
           </select>
           <input
-            className={`bg-surface border rounded px-3 py-1.5 text-sm ${balanceInvalid ? 'border-red-500' : 'border-border'}`}
+            className={`bg-surface border rounded px-3 py-2 md:py-1.5 text-sm ${balanceInvalid ? 'border-red-500' : 'border-border'}`}
             type="number" step="0.01" placeholder="Initial balance (0)" value={form.balance}
             onChange={e => setForm(f => ({ ...f, balance: e.target.value }))}
           />
-          <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
         </div>
-        <div className="mt-4 flex items-center gap-3">
+        <div className="mt-4 flex flex-wrap items-center gap-3">
           <button
-            className={`px-4 py-2 rounded text-sm font-medium ${nameInvalid || balanceInvalid ? 'bg-blue-600/40 text-gray-300 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-500'}`}
+            className={`px-4 py-2.5 md:py-2 rounded text-sm font-medium ${nameInvalid || balanceInvalid ? 'bg-blue-600/40 text-gray-300 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-500 active:bg-blue-700'}`}
             disabled={nameInvalid || balanceInvalid}
             onClick={() => {
               const { balance, ...rest } = form;

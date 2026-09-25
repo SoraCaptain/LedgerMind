@@ -1,17 +1,46 @@
-import { Outlet } from 'react-router-dom';
+import { useEffect, useRef } from 'react';
+import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
+import { BottomNav } from './BottomNav';
+import { useVisualViewport } from '../../lib/hooks';
 
 export function AppShell() {
+  const mainRef = useRef<HTMLElement>(null);
+  const location = useLocation();
+  const { height: vvHeight, offsetTop, keyboardOpen } = useVisualViewport();
+
+  // Scroll main back to top on route change (mobile scroll is page-level)
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [location.pathname]);
+
   return (
-    <div className="flex h-screen">
+    <div
+      className="flex h-dvh"
+      style={
+        vvHeight
+          ? {
+              height: `${vvHeight}px`,
+              // Follow the visual viewport when iOS scrolls it within the layout viewport
+              transform: offsetTop ? `translateY(${offsetTop}px)` : undefined,
+            }
+          : undefined
+      }
+    >
       <Sidebar />
-      <div className="ml-56 flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 md:ml-56">
         <TopBar />
-        <main className="flex-1 overflow-auto p-6">
+        {/* When the keyboard is open the shell already ends at the keyboard —
+            drop the bottom-nav padding so the chat input sits right on it. */}
+        <main
+          ref={mainRef}
+          className={`flex-1 overflow-auto p-4 md:p-6 ${keyboardOpen ? 'pb-2' : 'pb-24 md:pb-6'}`}
+        >
           <Outlet />
         </main>
       </div>
+      {!keyboardOpen && <BottomNav />}
     </div>
   );
 }

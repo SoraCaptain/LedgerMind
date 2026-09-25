@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Trash2 } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
@@ -49,19 +50,37 @@ export function Ledgers() {
   return (
     <div className="space-y-6">
       <h2 className="text-2xl font-bold">📒 Ledgers</h2>
-      <div className="overflow-x-auto border border-border rounded-lg">
+      {/* Desktop: table */}
+      <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
           <thead className="bg-surface-muted"><tr>{['ID', 'Name', 'Currency', 'Actions'].map(c => <th key={c} className="text-left px-3 py-2 text-gray-400">{c}</th>)}</tr></thead>
           <tbody>{(ledgers || []).map((l: any) => <tr key={l.id} className="border-t border-border"><td className="px-3 py-2">{l.id}</td><td className="px-3 py-2">{l.name}</td><td className="px-3 py-2">{l.currency}</td><td className="px-3 py-2 flex gap-2"><button className="text-blue-400 text-xs" onClick={() => switchLedger.mutate(l.id)}>Activate</button><button className="text-red-400 text-xs" onClick={() => askDelete(l)}>🗑</button></td></tr>)}</tbody>
         </table>
       </div>
+      {/* Mobile: card list */}
+      <div className="md:hidden border border-border rounded-lg bg-surface-light">
+        {(ledgers || []).map((l: any) => (
+          <div key={l.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border last:border-b-0">
+            <div className="min-w-0">
+              <p className="font-medium text-gray-200 truncate">{l.name}</p>
+              <p className="text-xs text-gray-500">{l.currency} · #{l.id}</p>
+            </div>
+            <div className="flex items-center gap-1 flex-shrink-0">
+              <button className="px-3 py-1.5 text-xs text-blue-400 active:bg-blue-500/10 rounded" onClick={() => switchLedger.mutate(l.id)}>激活</button>
+              <button className="p-2 text-gray-500 active:text-red-400" aria-label="删除" onClick={() => askDelete(l)}>
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
       {delError && <p className="text-sm text-red-400">❌ {delError}</p>}
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Create Ledger</summary>
-        <div className="mt-4 flex gap-3">
-          <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
-          <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Currency (HKD)" value={form.currency} onChange={e => setForm(f => ({ ...f, currency: e.target.value }))} />
-          <button className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-sm" onClick={() => create.mutate(form)}>Create</button>
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-3">
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Currency (HKD)" value={form.currency} onChange={e => setForm(f => ({ ...f, currency: e.target.value }))} />
+          <button className="px-4 py-2.5 md:py-1.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium" onClick={() => create.mutate(form)}>Create</button>
         </div>
       </details>
 

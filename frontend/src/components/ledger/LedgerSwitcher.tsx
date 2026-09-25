@@ -7,7 +7,7 @@ interface Ledger {
   currency: string;
 }
 
-export function LedgerSwitcher() {
+export function LedgerSwitcher({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient();
   const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get<Ledger[]>('/ledgers/?user_id=1') });
 
@@ -20,10 +20,11 @@ export function LedgerSwitcher() {
   });
 
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-sm text-gray-400">账本:</span>
+    <div className="flex items-center gap-2 min-w-0">
+      {!compact && <span className="text-sm text-gray-400 hidden sm:inline">账本:</span>}
       <select
-        className="bg-surface-light border border-border text-sm rounded px-2 py-1 focus:outline-none focus:border-blue-500"
+        className="bg-surface-light border border-border text-sm rounded px-2 py-1.5 focus:outline-none focus:border-blue-500 max-w-[50vw] md:max-w-none truncate"
+        defaultValue={String(currentId)}
         onChange={(e) => switchLedger.mutate(Number(e.target.value))}
       >
         {(ledgers || []).map((l: Ledger) => (

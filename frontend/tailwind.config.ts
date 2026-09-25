@@ -4,6 +4,7 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      height: { dvh: '100dvh' },
       colors: {
         surface: { DEFAULT: '#0F172A', light: '#1E293B', muted: '#334155' },
         border: '#1E293B',
