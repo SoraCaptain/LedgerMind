@@ -1,0 +1,40 @@
+const BASE = '/api/v1';
+const TOKEN_KEY = 'lm_token';
+
+async function request<T = unknown>(url: string, options?: RequestInit): Promise<T> {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const res = await fetch(`${BASE}${url}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...options?.headers,
+    },
+  });
+  if (res.status === 204) return undefined as T;
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export const api = {
+  get: <T = unknown>(url: string) => request<T>(url),
+  post: <T = unknown>(url: string, body: unknown) => request<T>(url, { method: 'POST', body: JSON.stringify(body) }),
+  put: <T = unknown>(url: string, body: unknown) => request<T>(url, { method: 'PUT', body: JSON.stringify(body) }),
+  del: (url: string) => request(url, { method: 'DELETE' }),
+};
+
+/** Extract a human-readable message from a request() Error.
+ *  The thrown message is the raw response body, usually FastAPI's {"detail": "..."}. */
+export function parseApiError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  try {
+    const j = JSON.parse(raw);
+    if (j?.detail) return String(j.detail);
+  } catch {
+    /* not JSON — fall through */
+  }
+  return raw || '请求失败';
+}
