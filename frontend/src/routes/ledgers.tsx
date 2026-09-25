@@ -2,11 +2,13 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
-import { useUserId } from '../lib/auth';
+import { useUserId, useUser, useAuth, type AuthUser } from '../lib/auth';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
 export function Ledgers() {
   const qc = useQueryClient();
+  const { updateUser } = useAuth();
+  const user = useUser();
   const userId = useUserId();
   const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get(`/ledgers/?user_id=${userId}`) });
   const [form, setForm] = useState({ name: '', currency: 'HKD' });
@@ -19,15 +21,32 @@ export function Ledgers() {
 
   const del = useMutation({
     mutationFn: (id: number) => api.del(`/ledgers/${id}?user_id=${userId}`),
-    onSuccess: () => {
+    onSuccess: async () => {
       setPendingDel(null);
       setDelError('');
+      try {
+        updateUser(await api.get<AuthUser>('/auth/me')); // deleting the active ledger clears last_ledger_id
+      } catch {
+        /* auth refresh failure is non-fatal for the delete itself */
+      }
       qc.invalidateQueries(); // also flush budgets lists (cascade-deleted server-side)
     },
     onError: (e) => setDelError(parseApiError(e)),
   });
 
-  const switchLedger = useMutation({ mutationFn: (id: number) => api.post(`/ledgers/switch?user_id=${userId}`, { ledger_id: id }), onSuccess: () => qc.invalidateQueries() });
+  const switchLedger = useMutation({
+    mutationFn: (id: number) => api.post(`/ledgers/switch?user_id=${userId}`, { ledger_id: id }),
+    onSuccess: async () => {
+      try {
+        updateUser(await api.get<AuthUser>('/auth/me')); // refresh last_ledger_id in context + localStorage
+      } catch {
+        /* auth refresh failure is non-fatal for the switch itself */
+      }
+      qc.invalidateQueries();
+    },
+  });
+
+  const activeId = user?.last_ledger_id ?? null;
 
   async function askDelete(ledger: any) {
     setDelError('');
@@ -56,25 +75,63 @@ export function Ledgers() {
       <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
           <thead className="bg-surface-muted"><tr>{['ID', 'Name', 'Currency', 'Actions'].map(c => <th key={c} className="text-left px-3 py-2 text-gray-400">{c}</th>)}</tr></thead>
-          <tbody>{(ledgers || []).map((l: any) => <tr key={l.id} className="border-t border-border"><td className="px-3 py-2">{l.id}</td><td className="px-3 py-2">{l.name}</td><td className="px-3 py-2">{l.currency}</td><td className="px-3 py-2 flex gap-2"><button className="text-blue-400 text-xs" onClick={() => switchLedger.mutate(l.id)}>Activate</button><button className="text-red-400 text-xs" onClick={() => askDelete(l)}>🗑</button></td></tr>)}</tbody>
+          <tbody>
+            {(ledgers || []).map((l: any) => {
+              const isActive = l.id === activeId;
+              return (
+                <tr key={l.id} className={`border-t border-border ${isActive ? 'bg-blue-500/5' : ''}`}>
+                  <td className="px-3 py-2 text-gray-500">{l.id}</td>
+                  <td className="px-3 py-2">
+                    <span className="flex items-center gap-2">
+                      <span className="text-gray-200">{l.name}</span>
+                      {isActive && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-blue-600/20 text-blue-400 rounded">当前</span>}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2">{l.currency}</td>
+                  <td className="px-3 py-2 flex gap-2">
+                    <button
+                      className="text-blue-400 text-xs disabled:opacity-40 disabled:cursor-default"
+                      disabled={isActive || switchLedger.isPending}
+                      onClick={() => switchLedger.mutate(l.id)}
+                    >
+                      {isActive ? '✓ 已激活' : 'Activate'}
+                    </button>
+                    <button className="text-red-400 text-xs" onClick={() => askDelete(l)}>🗑</button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
         </table>
       </div>
       {/* Mobile: card list */}
       <div className="md:hidden border border-border rounded-lg bg-surface-light">
-        {(ledgers || []).map((l: any) => (
-          <div key={l.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border last:border-b-0">
-            <div className="min-w-0">
-              <p className="font-medium text-gray-200 truncate">{l.name}</p>
-              <p className="text-xs text-gray-500">{l.currency} · #{l.id}</p>
+        {(ledgers || []).map((l: any) => {
+          const isActive = l.id === activeId;
+          return (
+            <div key={l.id} className={`flex items-center justify-between gap-3 px-4 py-3 border-b border-border last:border-b-0 ${isActive ? 'bg-blue-500/5' : ''}`}>
+              <div className="min-w-0">
+                <p className="font-medium text-gray-200 truncate flex items-center gap-2">
+                  {l.name}
+                  {isActive && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-blue-600/20 text-blue-400 rounded flex-shrink-0">当前</span>}
+                </p>
+                <p className="text-xs text-gray-500">{l.currency} · #{l.id}</p>
+              </div>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  className="px-3 py-1.5 text-xs text-blue-400 active:bg-blue-500/10 rounded disabled:opacity-40 disabled:cursor-default"
+                  disabled={isActive || switchLedger.isPending}
+                  onClick={() => switchLedger.mutate(l.id)}
+                >
+                  {isActive ? '✓ 已激活' : '激活'}
+                </button>
+                <button className="p-2 text-gray-500 active:text-red-400" aria-label="删除" onClick={() => askDelete(l)}>
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1 flex-shrink-0">
-              <button className="px-3 py-1.5 text-xs text-blue-400 active:bg-blue-500/10 rounded" onClick={() => switchLedger.mutate(l.id)}>激活</button>
-              <button className="p-2 text-gray-500 active:text-red-400" aria-label="删除" onClick={() => askDelete(l)}>
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {delError && <p className="text-sm text-red-400">❌ {delError}</p>}
       <details className="bg-surface-light border border-border rounded-lg p-4">

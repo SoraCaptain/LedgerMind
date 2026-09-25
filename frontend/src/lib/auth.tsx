@@ -23,6 +23,8 @@ interface AuthContextValue {
   login: (phone: string, password: string) => Promise<void>;
   register: (phone: string, password: string, name?: string) => Promise<void>;
   logout: () => void;
+  /** Update the cached user (e.g. after last_ledger_id changes server-side). */
+  updateUser: (u: AuthUser) => void;
 }
 
 const TOKEN_KEY = 'lm_token';
@@ -51,6 +53,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     setUser(null);
+  }, []);
+
+  const updateUser = useCallback((u: AuthUser) => {
+    localStorage.setItem(USER_KEY, JSON.stringify(u));
+    setUser(u);
   }, []);
 
   // Validate any persisted token once on mount; drop it if stale/invalid.
@@ -90,8 +97,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clear]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, initializing, login, register, logout }),
-    [user, initializing, login, register, logout],
+    () => ({ user, initializing, login, register, logout, updateUser }),
+    [user, initializing, login, register, logout, updateUser],
   );
 
   // Separate contexts so useUser() can be a non-null assertion of membership.
