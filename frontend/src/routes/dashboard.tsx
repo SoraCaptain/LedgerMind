@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { fmtDateTime } from '../lib/utils';
+import { fmtDateTime, fmtAmount } from '../lib/utils';
 
 export function Dashboard() {
   const { data: balances } = useQuery<any[]>({ queryKey: ['balances'], queryFn: () => api.get('/reports/balance') });
@@ -22,8 +22,8 @@ export function Dashboard() {
       <Section title="Account Balances">
         <InfoTable columns={['Account', 'Type', 'Balance', 'Currency']} rows={(balances || []).map((b: any) => [b.account_name, b.account_type, b.balance.toLocaleString(), b.balance_currency])} />
       </Section>
-      <Section title="Recent Transactions (10)">
-        <InfoTable columns={['ID', 'Type', 'Amount', 'Currency', 'Base', 'Time']} rows={(txs || []).map((t: any) => [t.id, t.type, t.original_amount, t.currency, t.base_amount, fmtDateTime(t.txn_date ?? t.created_at)])} />
+      <Section title={`Recent Transactions (${txs?.length ?? 0})`}>
+        <InfoTable columns={['ID', 'Type', 'Amount', 'Currency', 'Base', 'Time']} rows={(txs || []).map((t: any) => [t.id, t.type, fmtAmount(t.original_amount), t.currency, fmtAmount(t.base_amount), fmtDateTime(t.txn_date ?? t.created_at)])} />
       </Section>
       {jetson?.available && (
         <Section title="🖥 Jetson Stats">

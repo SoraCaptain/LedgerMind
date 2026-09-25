@@ -43,7 +43,8 @@ function toNumber(value: unknown): number | null {
 }
 
 function formatAmount(value: number, currency?: string | null): string {
-  return currency ? `${value.toLocaleString()} ${currency}` : value.toLocaleString();
+  const amount = value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return currency ? `${amount} ${currency}` : amount;
 }
 
 /** Amount shown for this account's perspective: transfers out are negative. */
@@ -149,7 +150,7 @@ export function AccountDetail() {
           <thead className="bg-surface-muted">
             <tr>
               {['ID', 'Type', 'Amount', 'Base', 'Category', 'Title', 'Time', ''].map((c, i) => (
-                <th key={i} className="text-left px-3 py-2 text-gray-400">{c}</th>
+                <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' ? 'text-right' : 'text-left'}`}>{c}</th>
               ))}
             </tr>
           </thead>
@@ -163,13 +164,13 @@ export function AccountDetail() {
                   <td className="px-3 py-2">
                     {t.type === 'transfer' ? (isOut ? 'transfer →' : '← transfer') : t.type}
                   </td>
-                  <td className={`px-3 py-2 tabular-nums ${isOut ? 'text-red-400' : 'text-green-400'}`}>
+                  <td className={`px-3 py-2 tabular-nums text-right ${isOut ? 'text-red-400' : 'text-green-400'}`}>
                     {signed !== null ? formatAmount(Math.abs(signed), t.currency) : t.original_amount}
                     {t.foreign_currency && (
                       <span className="text-xs text-gray-500"> @ {String(t.foreign_currency_rate ?? '—')}</span>
                     )}
                   </td>
-                  <td className="px-3 py-2 tabular-nums text-gray-400">{formatAmount(Number(t.base_amount), t.base_currency)}</td>
+                  <td className="px-3 py-2 tabular-nums text-right text-gray-400">{formatAmount(Number(t.base_amount), t.base_currency)}</td>
                   <td className="px-3 py-2">{t.category_id ? (catMap[String(t.category_id)] ?? t.category_id) : '—'}</td>
                   <td className="px-3 py-2">{t.title || t.merchant || t.notes || ''}</td>
                   <td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtDateTime(t.txn_date ?? t.created_at)}</td>

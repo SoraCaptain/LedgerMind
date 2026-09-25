@@ -1,8 +1,12 @@
-# TODO — ledger_graph.py decoupling
+# TODO: txn_date column
 
-- [x] Phase 1: extract utils.py + resolvers.py (pytest = baseline: 7 pre-existing failures in test_transactions.py, 131 passed)
-- [x] Phase 2: extract classifier.py + prompts.py (fixed _patch_llm target in test_agent.py; pytest = baseline)
-- [x] Phase 3: extract nodes/ (fixed _patch_receipt_llm target in test_transfer_and_receipt.py; pytest = baseline)
-- [x] Phase 4: routing.py NODE_SPECS + ledger_graph.py facade (fixed get_text_llm patch target in 4 more test files)
-- [x] Phase 5: full pytest (131 passed = baseline, 7 pre-existing network failures) + graph compile (15 nodes) + app import + body-level diff verification (19/23 identical, 4 intentional changes)
-Done. ledger_graph.py: 1266 → 100 lines (facade). Behavior unchanged.
+- [x] model + schema
+- [x] router (create/list) + reports router
+- [x] agent tools (transactions/budget/habit)
+- [x] graph nodes (transactions/receipts/reports) + classifier prompt (date 字段 + 今天日期上下文)
+- [x] alembic migration (b8e5dc879208, backfill from created_at)
+- [x] frontend (transactions 表单+列表 / dashboard)
+- [x] tests (3 new, hermetic) + docs (DATABASE_SCHEMA.md / AGENTS.md)
+
+验证：pytest 204 passed（7 个失败为改动前已存在：本机 BASE_CURRENCY=HKD + 无汇率网络）；`npm run build` 通过。
+待用户在有 PostgreSQL 的环境执行：`cd backend && uv run alembic upgrade head`

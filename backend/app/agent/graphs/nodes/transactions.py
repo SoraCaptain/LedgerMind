@@ -19,6 +19,7 @@ from app.agent.tools.transactions_tools import (
     update_transaction,
 )
 from app.models.transaction import Transaction
+from app.schemas.transaction import normalize_txn_date
 from app.services.exchange_rate import get_rate
 
 
@@ -146,7 +147,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
 
         # Actual occurrence time — the classifier resolves relative dates
         # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now.
-        txn_dt = _parse_txn_date(data.get("date"))
+        txn_dt = normalize_txn_date(_parse_txn_date(data.get("date")))
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,

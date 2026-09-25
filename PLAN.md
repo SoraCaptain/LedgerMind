@@ -1,49 +1,37 @@
-# Refactor: decouple `backend/app/agent/graphs/ledger_graph.py` (1266 lines)
+# PLAN: transactions 增加 txn_date（交易实际发生时间）
 
-## Goal
+## 问题
+目前交易只有 `created_at`（记账时间）。补记过去的消费（如今天记周二的支出）时，日期落在今天，导致按日期查询/统计（本周、本月、月报、预算扣减）都算错。
 
-Split the monolithic graph file into per-domain modules with a facade, zero behavior
-change. All existing importers (`runtime.py` + 8 test files) keep working via re-exports.
+## 设计
+- 新列 `transactions.txn_date` (DateTime, NOT NULL, indexed)：交易实际发生时间。
+- `created_at` 保留，语义 = 记录录入时间。
+- **所有按时间过滤/排序/分组的逻辑从 `created_at` 切到 `txn_date`**（列表、报表、月度、预算、习惯分析、agent 查询）。
+- 所有创建路径接受可选 `txn_date`，缺省 = 当前时间（行为不变）。
+- 分类器 prompt 增加 `date` 字段（相对日期"昨天/上周二"→绝对 YYYY-MM-DD），记账节点解析并写入；小票节点把已提取的 `date` 接上。
+- Alembic 迁移：加列（nullable）→ 用 `created_at` 回填 → 改 NOT NULL → 建索引。
 
-## Target structure
+## 改动清单
+| 文件 | 改动 |
+|---|---|
+| `backend/app/models/transaction.py` | +`txn_date` 列 |
+| `backend/app/schemas/transaction.py` | Create/Update 可选 txn_date；Read 返回 |
+| `backend/app/routers/transactions.py` | create 写入；list 过滤/排序用 txn_date |
+| `backend/app/routers/reports.py` | summary/monthly 用 txn_date |
+| `backend/app/agent/tools/transactions_tools.py` | record/update/query 支持 txn_date；查询过滤排序切换 |
+| `backend/app/agent/tools/budget_tools.py` | 日期范围过滤切换 |
+| `backend/app/agent/tools/habit_tools.py` | lookback 切换 |
+| `backend/app/agent/graphs/nodes/reports.py` | 报表节点切换 |
+| `backend/app/agent/graphs/nodes/transactions.py` | 记账节点解析 `data.date` → txn_date |
+| `backend/app/agent/graphs/nodes/receipts.py` | 小票记账接上提取的 date |
+| `backend/app/agent/graphs/classifier.py` | record_transaction data 加 date 字段说明 |
+| `backend/alembic/versions/xxxx_add_txn_date.py` | 迁移 + 回填 |
+| `frontend/src/routes/transactions.tsx` | 表单日期输入（默认今天）；列表显示 txn_date |
+| `frontend/src/routes/dashboard.tsx` | 显示 txn_date |
+| `backend/tests/test_transactions.py` | 新增 txn_date 测试 |
+| `DATABASE_SCHEMA.md` | 文档更新 |
 
-```
-app/agent/graphs/
-├── ledger_graph.py        # facade: build_ledger_graph + re-exports (~60 lines)
-├── utils.py               # _safe_json, _CURRENCY_ALIASES, _normalize_account_currency
-├── resolvers.py           # _build_entity_context, _resolve_account, _account_clarify_text,
-│                          # _resolve_category, _resolve_ledger (DB-backed entity resolution)
-├── classifier.py          # INTENT_PROMPT + intent_classifier_node
-├── prompts.py             # receipt EXTRACTION_PROMPT (currently embedded in parse_receipt_node)
-├── routing.py             # NODE_SPECS table + route_by_intent (single source of truth)
-└── nodes/
-    ├── __init__.py
-    ├── transactions.py    # record / query / update_or_delete
-    ├── receipts.py        # parse_receipt_node + _build_receipt_clarify
-    ├── reports.py         # report_summary / report_period / budget
-    ├── ledgers.py         # create_ledger / update_ledger
-    └── accounts.py        # create_account / update_account + tool_node (misc intents)
-```
-
-## Key decisions
-
-1. **Facade**: `ledger_graph.py` re-exports every symbol tests/runtime import:
-   `build_ledger_graph, route_by_intent, intent_classifier_node, INTENT_PROMPT,
-   record_transaction_node, parse_receipt_node, budget_node, tool_node,
-   create_ledger_node, create_account_node, update_account_node, update_ledger_node,
-   query_transactions_node, report_summary_node, report_period_node, update_or_delete_node,
-   _safe_json, _build_entity_context, _build_receipt_clarify, _resolve_account,
-   _resolve_category, _resolve_ledger, _account_clarify_text, _normalize_account_currency, _CURRENCY_ALIASES`
-2. **Routing single source of truth**: `NODE_SPECS` (name, handler, intents) in routing.py;
-   route_by_intent + graph builder both derive from it (today 3 places must stay in sync).
-3. **Node signatures unchanged**: `async def x(state: LedgerGraphState) -> dict`.
-4. **Lazy imports hoisted** to module level — verified tools/memory/models do NOT import graphs.
-5. **Drop debug print** in intent_classifier_node.
-
-## Phases (pytest green after each)
-
-1. utils.py + resolvers.py
-2. classifier.py + prompts.py
-3. nodes/ domain modules (one commit-sized step, verify)
-4. routing.py + ledger_graph.py facade
-5. Full pytest + graph compile smoke test
+## 验证
+- `cd backend && uv run pytest -v`（SQLite 全量）
+- 前端 `npm run build`（tsc 通过）
+- 迁移文件仅静态审查（本机无 PostgreSQL 时无法 `alembic upgrade`，用户部署时执行）

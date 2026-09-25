@@ -16,6 +16,7 @@ from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _compute_base, _get_session
 from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
 from app.models.transaction import Transaction
+from app.schemas.transaction import normalize_txn_date
 
 
 def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
@@ -172,7 +173,7 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
 
         # Actual occurrence time from the receipt (prompt extracts YYYY-MM-DD)
-        txn_dt = _parse_txn_date(fields.get("date"))
+        txn_dt = normalize_txn_date(_parse_txn_date(fields.get("date")))
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,

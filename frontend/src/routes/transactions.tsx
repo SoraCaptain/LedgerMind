@@ -1,12 +1,36 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { fmtDateTime } from '../lib/utils';
+import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
+
+const WEEKDAYS = '日一二三四五六';
 
 export function Transactions() {
   const qc = useQueryClient();
-  const [filters, setFilters] = useState({ ledger_id: '', type: '', account_id: '' });
-  const params = new URLSearchParams({ limit: '200', ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) }).toString();
+  const now = new Date();
+  const [filters, setFilters] = useState({
+    ledger_id: '',
+    type: '',
+    account_id: '',
+    year: String(now.getFullYear()),
+    month: String(now.getMonth() + 1), // '' = whole year
+  });
+
+  // Year/month → inclusive from_date/to_date range for the API
+  const y = Number(filters.year);
+  const m = Number(filters.month);
+  const fromDate = filters.year ? `${filters.year}-${String(m || 1).padStart(2, '0')}-01` : '';
+  const toDate = filters.year
+    ? `${filters.year}-${String(m || 12).padStart(2, '0')}-${new Date(y, m || 12, 0).getDate()}`
+    : '';
+
+  const q: Record<string, string> = { limit: '500' };
+  if (filters.ledger_id) q.ledger_id = filters.ledger_id;
+  if (filters.type) q.type = filters.type;
+  if (filters.account_id) q.account_id = filters.account_id;
+  if (fromDate) q.from_date = fromDate;
+  if (toDate) q.to_date = toDate;
+  const params = new URLSearchParams(q).toString();
   const { data: txs } = useQuery<any[]>({ queryKey: ['txs', params], queryFn: () => api.get(`/transactions/?${params}`) });
 
   const [form, setForm] = useState({ type: 'expense', ledger_id: '', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '', txn_date: new Date().toISOString().slice(0, 10) });
@@ -28,13 +52,48 @@ export function Transactions() {
 
   const deleteTx = useMutation({
     mutationFn: (id: number) => api.del(`/transactions/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['txs'] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['txs'] }) },
   });
 
   const accMap = Object.fromEntries((accounts || []).map((a: any) => [String(a.id), a.name]));
   const catMap = Object.fromEntries((categories || []).map((c: any) => [String(c.id), c.name]));
 
   const ledgerOpts = (ledgers || []).map((l: any) => ({ value: String(l.id), label: `${l.name} (${l.currency})` }));
+  const yearOpts = Array.from({ length: new Date().getFullYear() - 2022 }, (_, i) => String(new Date().getFullYear() - i))
+    .map(yv => ({ value: yv, label: yv }));
+
+  // ── Group transactions by local date (desc) ──
+  const groups = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const t of txs ?? []) {
+      const key = fmtDate(t.txn_date ?? t.created_at);
+      const arr = map.get(key);
+      if (arr) arr.push(t);
+      else map.set(key, [t]);
+    }
+    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [txs]);
+
+  // Today's group is open by default; when today isn't in view (browsing another
+  // month), fall back to the most recent date so the list isn't fully collapsed.
+  const todayKey = fmtDate(new Date().toISOString());
+  const defaultOpen = groups.some(([k]) => k === todayKey) ? todayKey : groups[0]?.[0];
+  const [openOverrides, setOpenOverrides] = useState<Record<string, boolean>>({});
+  const isOpen = (key: string) => openOverrides[key] ?? key === defaultOpen;
+  const toggle = (key: string) => setOpenOverrides(o => ({ ...o, [key]: !(o[key] ?? key === defaultOpen) }));
+
+  const daySummary = (rows: any[]) => {
+    let income = 0;
+    let expense = 0;
+    let cur = '';
+    for (const t of rows) {
+      cur = cur || t.base_currency;
+      const v = Number(t.base_amount) || 0;
+      if (t.type === 'income') income += v;
+      else if (t.type === 'expense') expense += v;
+    }
+    return { income, expense, cur };
+  };
 
   return (
     <div className="space-y-6">
@@ -44,18 +103,47 @@ export function Transactions() {
       <div className="flex gap-4 flex-wrap">
         <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
         <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }]} />
+        <Select label="Year" value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
+        <Select label="Month" value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: 'All' }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))]} />
       </div>
 
-      {/* Transaction list */}
+      {/* Transaction list — grouped by date, click a date row to expand/collapse */}
       <div className="overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
-          <thead className="bg-surface-muted"><tr>{['ID', 'Type', 'Amount', 'Currency', 'Base', 'Account', 'Title', 'Time', ''].map((c, i) => <th key={i} className="text-left px-3 py-2 text-gray-400">{c}</th>)}</tr></thead>
+          <thead className="bg-surface-muted"><tr>{['Type', 'Amount', 'Currency', 'Base', 'Account', 'Title', 'Time', ''].map((c, i) => <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' ? 'text-right' : 'text-left'}`}>{c}</th>)}</tr></thead>
           <tbody>
-            {(txs || []).map((t: any) => (
-              <tr key={t.id} className="border-t border-border hover:bg-surface-light/50">
-                <td className="px-3 py-2">{t.id}</td><td className="px-3 py-2">{t.type}</td><td className="px-3 py-2">{t.original_amount}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2">{t.base_amount}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtDateTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
-              </tr>
-            ))}
+            {groups.map(([date, rows]) => {
+              const open = isOpen(date);
+              const { income, expense, cur } = daySummary(rows);
+              const weekday = `周${WEEKDAYS[new Date(`${date}T00:00:00`).getDay()]}`;
+              return (
+                <Fragment key={date}>
+                  <tr
+                    className="bg-surface-muted/60 border-t border-border cursor-pointer select-none hover:bg-surface-muted"
+                    onClick={() => toggle(date)}
+                    title={open ? '点击折叠' : '点击展开'}
+                  >
+                    <td colSpan={8} className="px-3 py-2">
+                      <span className="font-medium text-gray-200">{open ? '▾' : '▸'} {date} {weekday}</span>
+                      {date === todayKey && <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300 text-xs">今天</span>}
+                      <span className="ml-3 text-xs text-gray-500">
+                        {rows.length} 笔
+                        {expense > 0 && <> · 支出 {fmtAmount(expense)}{cur && ` ${cur}`}</>}
+                        {income > 0 && <> · 收入 {fmtAmount(income)}{cur && ` ${cur}`}</>}
+                      </span>
+                    </td>
+                  </tr>
+                  {open && rows.map((t: any) => (
+                    <tr key={t.id} className="border-t border-border hover:bg-surface-light/50">
+                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
+                    </tr>
+                  ))}
+                </Fragment>
+              );
+            })}
+            {txs && groups.length === 0 && (
+              <tr className="border-t border-border"><td colSpan={8} className="px-3 py-2 text-gray-500">No transactions.</td></tr>
+            )}
           </tbody>
         </table>
       </div>
