@@ -57,3 +57,7 @@ packages = ["app"]
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+markers = [
+    "integration: real-PostgreSQL integration tests (tests_integration/, gated by RUN_INTEGRATION=1)",
+    "llm: requires a live LLM endpoint (LLM_API_URL)",
+]
