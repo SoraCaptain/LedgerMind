@@ -70,6 +70,7 @@ async def create_ledger_node(state: LedgerGraphState) -> dict:
             ("教育", CategoryType.expense), ("旅行", CategoryType.expense),
             ("工资", CategoryType.income), ("奖金", CategoryType.income),
             ("投资收益", CategoryType.income), ("转账", CategoryType.transfer),
+            ("调整", CategoryType.adjustment),
         ]
         existing_names = {
             r[0] for r in db.query(Category.name).filter(

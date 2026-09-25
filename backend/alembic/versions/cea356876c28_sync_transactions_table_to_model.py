@@ -19,6 +19,42 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # ── users / ledgers were never created by any migration ──────────────────
+    # They only existed via Base.metadata.create_all() at app startup, so a
+    # fresh database running `alembic upgrade head` crashed at the backfill
+    # below (relation "users" does not exist). Create them idempotently —
+    # a no-op on databases that already have them. password_hash is added
+    # later by e4a2c1f07b31.
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id serial NOT NULL PRIMARY KEY,
+            phone varchar(50) NOT NULL,
+            name varchar(100),
+            base_currency varchar(3) NOT NULL DEFAULT 'HKD',
+            last_ledger_id integer,
+            created_at timestamp without time zone NOT NULL
+        )
+        """
+    )
+    op.execute("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)")
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ledgers (
+            id serial NOT NULL PRIMARY KEY,
+            owner_id integer NOT NULL REFERENCES users(id),
+            name varchar(100) NOT NULL,
+            currency varchar(3) NOT NULL,
+            created_at timestamp without time zone NOT NULL
+        )
+        """
+    )
+    op.execute("CREATE INDEX IF NOT EXISTS ix_ledgers_owner_id ON ledgers (owner_id)")
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_ledgers_owner_id_name"
+        " ON ledgers (owner_id, name)"
+    )
+
     # user_id is nullable in the model; ledger_id must be backfilled before
     # the NOT NULL constraint is applied (existing rows have neither column).
     op.add_column('transactions', sa.Column('user_id', sa.Integer(), nullable=True))

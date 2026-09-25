@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Trash2, SlidersHorizontal, Pencil } from 'lucide-react';
+import { Trash2, SlidersHorizontal } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
 import { useUserId } from '../lib/auth';
 import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
 import { MobileRow, TypeBadge } from './dashboard';
+import { Input, Select, EditTxDialog } from '../components/ui/TxDialogs';
 
 const WEEKDAYS = '日一二三四五六';
 
@@ -116,7 +117,7 @@ export function Transactions() {
   const filterControls = (
     <>
       <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
-      <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }]} />
+      <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }, { value: 'adjustment', label: '调整 Adjustment' }]} />
       <Select label="Year" value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
       <Select label="Month" value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: 'All' }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))]} />
     </>
@@ -211,7 +212,7 @@ export function Transactions() {
                   </>}
                   right={
                     <div className="flex items-center gap-2">
-                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : 'text-blue-400'}`}>
+                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : t.type === 'adjustment' ? 'text-amber-400' : 'text-blue-400'}`}>
                         {fmtAmount(t.original_amount)} <span className="text-xs text-gray-500 font-normal">{t.currency}</span>
                       </span>
                       <button
@@ -268,71 +269,8 @@ export function Transactions() {
           <Input label="Date" value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />
           <Input label="Notes" value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
         </div>
-        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, txn_date: form.txn_date || undefined })}>Record</button>
+        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, category_id: form.category_id || undefined, txn_date: form.txn_date || undefined })}>Record</button>
       </details>
-    </div>
-  );
-}
-
-function Input({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
-  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
-}
-
-function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
-  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
-}
-
-/** Backend ISO (naive UTC) → value for <input type="datetime-local"> in local time. */
-function toDatetimeLocal(iso?: string | null): string {
-  return iso ? `${fmtDate(iso)}T${fmtTime(iso).slice(0, 5)}` : '';
-}
-
-/** datetime-local value (local) → naive-UTC ISO string the backend expects. */
-function fromDatetimeLocal(v: string): string | undefined {
-  const d = new Date(v); // parsed as browser-local
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 19);
-}
-
-/** Modal to edit a transaction's title / amount / date (partial PUT). */
-function EditTxDialog({ tx, saving, error, onSave, onClose }: {
-  tx: any;
-  saving: boolean;
-  error: string | null;
-  onSave: (body: { title: string; original_amount: string; txn_date?: string }) => void;
-  onClose: () => void;
-}) {
-  const [title, setTitle] = useState(tx.title || '');
-  const [amount, setAmount] = useState(tx.original_amount != null ? String(tx.original_amount) : '');
-  const [dt, setDt] = useState(toDatetimeLocal(tx.txn_date ?? tx.created_at));
-
-  const amountOk = amount.trim() !== '' && Number.isFinite(Number(amount)) && Number(amount) >= 0;
-  const valid = amountOk && dt !== '';
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => !saving && onClose()}>
-      <div className="bg-surface border border-border rounded-lg p-5 w-full max-w-sm shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-2 mb-4">
-          <Pencil size={18} className="text-blue-400" />
-          <h3 className="font-bold">编辑交易</h3>
-          <TypeBadge type={tx.type} />
-        </div>
-        <div className="space-y-3">
-          <Input label="标题" value={title} onChange={setTitle} />
-          <Input label={`金额 (${tx.currency})`} value={amount} onChange={setAmount} type="number" />
-          <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
-        </div>
-        {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
-        <div className="flex justify-end gap-2 mt-5">
-          <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>取消</button>
-          <button
-            className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
-            disabled={!valid || saving}
-            onClick={() => onSave({ title, original_amount: amount, txn_date: fromDatetimeLocal(dt) })}
-          >
-            {saving ? '保存中…' : '保存'}
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

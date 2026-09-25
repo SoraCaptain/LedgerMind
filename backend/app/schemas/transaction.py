@@ -61,17 +61,17 @@ class TransactionCreate(BaseModel):
             raise ValueError("Currency must be a 3-letter ISO 4217 code")
         return v.upper() if v else v
 
-    @field_validator("original_amount")
-    @classmethod
-    def validate_amount(cls, v: Decimal) -> Decimal:
-        if v <= 0:
-            raise ValueError("Amount must be positive")
-        return v
-
     @model_validator(mode="after")
     def validate_transfer_fields(self) -> "TransactionCreate":
         if self.type == TransactionType.transfer and self.to_account_id is None:
             raise ValueError("Transfer transactions require a to_account_id")
+        # adjustment txns carry a SIGNED amount (positive=increase,
+        # negative=decrease); all other types must stay positive
+        if self.type == TransactionType.adjustment:
+            if self.original_amount == 0:
+                raise ValueError("Adjustment amount must be non-zero")
+        elif self.original_amount <= 0:
+            raise ValueError("Amount must be positive")
         return self
 
 

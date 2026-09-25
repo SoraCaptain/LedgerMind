@@ -59,6 +59,7 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 
 | Field | Notes |
 |-------|-------|
+| `type` | expense / income / transfer / **adjustment** — 余额调整差额交易（分类「调整」，带符号金额，可为负）；计入 transaction flows → 可见余额，不进收支统计；删除该交易即回滚调整。由 `services/account_balance.record_balance_adjustment()` 创建（REST adjust-balance + agent 工具都走它），不改 `accounts.balance` |
 | `title` (varchar 120) | One-line summary (e.g. "午餐") |
 | `description` (Text) | Long description |
 | `merchant` (varchar 120) | Merchant name |
@@ -82,6 +83,14 @@ cd backend && uv run python scripts/eval_classifier.py --models local-nothink ds
 
 # Single test file
 cd backend && uv run pytest -v tests/test_transactions.py
+
+# Integration tests — real PostgreSQL (dedicated ledgermind_test DB, Alembic-applied
+# schema, auto DROPPED after run). Gated: without RUN_INTEGRATION=1 all skip.
+# Requires: docker compose up -d postgres
+RUN_INTEGRATION=1 uv run pytest tests_integration -v           # REST + agent(mock LLM) + webhook
+cd backend && RUN_INTEGRATION=1 uv run pytest tests_integration -m llm -v    # + real vLLM endpoint
+# Never mix with unit tests in one pytest invocation (conftest env patching conflicts).
+# Knobs: INTEGRATION_DATABASE_URL / INTEGRATION_ADMIN_DB / INTEGRATION_KEEP_DB=1
 
 # Frontend dev server (requires node)
 cd frontend && npm install && npm run dev   # :5173, proxies /api → :8000

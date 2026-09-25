@@ -3,7 +3,12 @@
 
 import json
 
-from app.agent.graphs.resolvers import _resolve_account, _resolve_ledger
+from app.agent.graphs.resolvers import (
+    _account_clarify_text,
+    _resolve_account,
+    _resolve_ledger,
+    _suggest_entities,
+)
 from app.agent.graphs.utils import _normalize_account_currency
 from app.agent.state import LedgerGraphState
 from app.agent.tools.accounts_tools import (
@@ -108,7 +113,9 @@ async def update_account_node(state: LedgerGraphState) -> dict:
             all_accs = acc_q.all()
             names = [a.name for a in all_accs[:10]]
             acc_list = ("、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")) if names else "（无）"
-            return {"reply": f"未找到账户「{name}」。现有账户：{acc_list}"}
+            hints = _suggest_entities(db, name, state_user_id)
+            hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
+            return {"reply": f"未找到账户「{name}」。{hint_line}现有账户：{acc_list}"}
 
         change_lines: list[str] = []
         ignored_keys: list[str] = []
@@ -153,6 +160,8 @@ async def update_account_node(state: LedgerGraphState) -> dict:
         db.commit()
 
         reply = f"✅ 已更新 {new_name or account.name}：\n" + "\n".join(change_lines)
+        if reason == "similar":
+            reply += f"\n（你输入的是「{name}」，已按最接近的账户名匹配）"
         if ignored_keys:
             reply += f"\n（已忽略不支持的字段：{'、'.join(ignored_keys)}）"
         return {"reply": reply}
@@ -222,7 +231,9 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
                 if reason == "ambiguous":
                     return {"reply": f"「{name}」匹配到多个账户：{_acc_names_line(db, user_id)}。请用完整名称。"}
                 if reason == "not_found":
-                    return {"reply": f"未找到账户「{name}」。\n你的账户：{available}"}
+                    hints = _suggest_entities(db, name, user_id)
+                    hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
+                    return {"reply": f"未找到账户「{name}」。{hint_line}\n你的账户：{available}"}
                 # no_target — the answer was probably the account name but the
                 # classifier failed to merge it; ask explicitly
                 return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
@@ -232,7 +243,9 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
             if reason == "ambiguous":
                 return {"reply": f"「{name}」匹配到多个账户：{_acc_names_line(db, user_id)}。请用完整名称。"}
             if reason == "not_found":
-                return {"reply": f"未找到账户「{name}」。\n你的账户：{available}"}
+                hints = _suggest_entities(db, name, user_id)
+                hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
+                return {"reply": f"未找到账户「{name}」。{hint_line}\n你的账户：{available}"}
             return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
 
         # Pre-flight: transactions referencing this account block deletion
@@ -279,18 +292,36 @@ async def tool_node(state: LedgerGraphState) -> dict:
         return {"reply": state.get("reply")}
 
     if intent == "adjust_balance":
-        r = json.loads(adjust_account_balance_tool.invoke({
-            "name": data.get("account", ""),
-            "amount": data.get("amount", 0),
-            "reason": data.get("reason"),
-            "adjusted_by": f"agent:user{state.get('user_id') or '?'}",
-            "user_id": state.get("user_id") or 1,
-        }))
+        mode = str(data.get("mode") or "add").strip().lower()
+        if mode not in ("add", "set"):
+            mode = "add"
+        raw_name = str(data.get("account") or "").strip()
+        # Resolve the account conversationally first (exact → contains → typo
+        # tolerant) so a one-char misspelling still finds the account; the tool
+        # then receives the canonical name.
+        db = _get_session()
+        try:
+            acc, _rsn = _resolve_account(db, raw_name, state.get("user_id"))
+            canonical = acc.name if acc is not None else raw_name
+            r = json.loads(adjust_account_balance_tool.invoke({
+                "name": canonical,
+                "amount": data.get("amount", 0),
+                "mode": mode,
+                "reason": data.get("reason"),
+                "adjusted_by": f"agent:user{state.get('user_id') or '?'}",
+                "user_id": state.get("user_id") or 1,
+            }))
+            if acc is None and "not found" in str(r.get("error", "")):
+                return {"reply": _account_clarify_text(db, raw_name, state.get("user_id"), "not_found")}
+        finally:
+            db.close()
         if r.get("ok"):
-            return {"reply": f"✅ 账户 '{r['name']}' 余额已调整：{r['previous_balance']} → {r['new_balance']}"}
+            tx_note = f"（已记录为调整交易 #{r['transaction_id']}）" if r.get("transaction_id") else ""
+            if r.get("mode") == "set":
+                return {"reply": f"✅ 账户 '{r['name']}' 余额已设置为 {r['new_balance']}（原 {r['previous_balance']}）{tx_note}"}
+            return {"reply": f"✅ 账户 '{r['name']}' 余额已调整：{r['previous_balance']} → {r['new_balance']}{tx_note}"}
         if "not found" in str(r.get("error", "")):
-            names = ", ".join(a["name"] for a in json.loads(list_accounts_tool.invoke({"user_id": state.get("user_id") or 1})))
-            return {"reply": f"未找到账户 '{data.get('account', '')}'。可用账户：{names}"}
+            return {"reply": f"调整失败: {r.get('error')}（账户未找到）"}
         return {"reply": f"调整失败: {r.get('error')}"}
     if intent == "add_currency":
         r = json.loads(add_currency_tool.invoke({"code": data.get("code",""), "name": data.get("name","")}))
@@ -356,13 +387,21 @@ async def tool_node(state: LedgerGraphState) -> dict:
             lines = [f"  - {t['value']}：{t['label']}" for t in types]
             return {"reply": "🏦 创建账户时可以选择以下类型：\n" + "\n".join(lines)
                     + "\n例如：「新建账户 招商银行 credit_card HKD」"}
-        # action=balance — query one account's balance (exact → unique fuzzy name match)
+        # action=balance — query one account's balance (exact → contains →
+        # typo-tolerant match via the shared resolver)
         if data.get("action") == "balance":
             name = (data.get("account") or "").strip()
-            r = json.loads(get_account_balance_tool.invoke({
-                "name": name,
-                "user_id": uid or 1,
-            }))
+            db = _get_session()
+            try:
+                acc, rsn = _resolve_account(db, name, uid)
+                if acc is None:
+                    return {"reply": _account_clarify_text(db, name, uid, rsn)}
+                r = json.loads(get_account_balance_tool.invoke({
+                    "name": acc.name,
+                    "user_id": uid or 1,
+                }))
+            finally:
+                db.close()
             if r.get("ok"):
                 reply = (f"💰 账户「{r['name']}」[{r['type_label']}] 余额：{r['balance']:.2f} {r['balance_currency']}"
                          f"（期初 {r['opening_balance']:.2f} + 交易流水 {r['transaction_flow']:+.2f}）")
@@ -371,10 +410,7 @@ async def tool_node(state: LedgerGraphState) -> dict:
                 return {"reply": reply}
             if r.get("error") == "ambiguous":
                 return {"reply": f"「{name}」匹配到多个账户：{'、'.join(r.get('candidates', []))}。请用完整名称。"}
-            available = "、".join(r.get("available") or []) or "（无）"
-            if not name:
-                return {"reply": f"请告诉我要查哪个账户的余额。你的账户：{available}"}
-            return {"reply": f"未找到账户「{name}」。你的账户：{available}"}
+            return {"reply": f"查询失败: {r.get('error')}"}
         # action=list — conditional query over the user's accounts
         def _num(key: str) -> float | None:
             v = data.get(key)

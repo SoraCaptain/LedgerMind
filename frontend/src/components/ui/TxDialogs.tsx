@@ -1,0 +1,161 @@
+import { useState } from 'react';
+import { Pencil, Plus } from 'lucide-react';
+import { TypeBadge } from '../../routes/dashboard';
+import { toLocalDate } from '../../lib/utils';
+
+// ── Shared form primitives (used by the add/edit transaction dialogs) ──
+
+export function Input({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
+  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+
+export function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
+  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>;
+}
+
+// ── datetime helpers: backend ISO (naive UTC) ↔ <input type="datetime-local"> ──
+
+/** Backend ISO (naive UTC) → value for <input type="datetime-local"> in local time. */
+export function toDatetimeLocal(iso?: string | null): string {
+  const d = toLocalDate(iso);
+  if (!d) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** datetime-local value (local) → naive-UTC ISO string the backend expects. */
+export function fromDatetimeLocal(v: string): string | undefined {
+  const d = new Date(v); // parsed as browser-local
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 19);
+}
+
+// ── Modal shell ──
+
+function Modal({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="bg-surface border border-border rounded-lg p-5 w-full max-w-sm shadow-xl max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ── Edit dialog (title / amount / date) — partial PUT /transactions/{id} ──
+
+export function EditTxDialog({ tx, saving, error, onSave, onClose }: {
+  tx: any;
+  saving: boolean;
+  error: string | null;
+  onSave: (body: { title: string; original_amount: string; txn_date?: string }) => void;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(tx.title || '');
+  const [amount, setAmount] = useState(tx.original_amount != null ? String(tx.original_amount) : '');
+  const [dt, setDt] = useState(toDatetimeLocal(tx.txn_date ?? tx.created_at));
+
+  // adjustment txns carry signed amounts (negative = decrease); all others must stay ≥ 0
+  const amountOk = amount.trim() !== '' && Number.isFinite(Number(amount)) && (tx.type === 'adjustment' || Number(amount) >= 0);
+  const valid = amountOk && dt !== '';
+
+  return (
+    <Modal onClose={() => !saving && onClose()}>
+      <div className="flex items-center gap-2 mb-4">
+        <Pencil size={18} className="text-blue-400" />
+        <h3 className="font-bold">编辑交易</h3>
+        <TypeBadge type={tx.type} />
+      </div>
+      <div className="space-y-3">
+        <Input label="标题" value={title} onChange={setTitle} />
+        <Input label={`金额 (${tx.currency})`} value={amount} onChange={setAmount} type="number" />
+        <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
+      </div>
+      {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
+      <div className="flex justify-end gap-2 mt-5">
+        <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>取消</button>
+        <button
+          className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
+          disabled={!valid || saving}
+          onClick={() => onSave({ title, original_amount: amount, txn_date: fromDatetimeLocal(dt) })}
+        >
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Add dialog — POST /transactions/ ──
+
+export function AddTxDialog({
+  accounts, categories, ledgers,
+  defaultAccountId, defaultCurrency,
+  saving, error, onSave, onClose,
+}: {
+  accounts: { id: number; name: string }[];
+  categories: { id: number; name: string }[];
+  ledgers: { id: number; name: string; currency: string }[];
+  defaultAccountId?: string;
+  defaultCurrency?: string;
+  saving: boolean;
+  error: string | null;
+  onSave: (body: Record<string, unknown>) => void;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState({
+    type: 'expense',
+    ledger_id: ledgers[0] ? String(ledgers[0].id) : '',
+    account_id: defaultAccountId ?? '',
+    category_id: '',
+    original_amount: '',
+    currency: defaultCurrency ?? 'HKD',
+    title: '',
+    merchant: '',
+    notes: '',
+    txn_date: new Date().toISOString().slice(0, 10),
+  });
+  const set = (patch: Partial<typeof form>) => setForm(f => ({ ...f, ...patch }));
+
+  const amountOk = form.original_amount.trim() !== '' && Number.isFinite(Number(form.original_amount)) && Number(form.original_amount) > 0;
+  const valid = amountOk && form.ledger_id !== '' && form.account_id !== '' && form.currency.length === 3;
+
+  return (
+    <Modal onClose={() => !saving && onClose()}>
+      <div className="flex items-center gap-2 mb-4">
+        <Plus size={18} className="text-blue-400" />
+        <h3 className="font-bold">添加交易</h3>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Select label="Type" value={form.type} onChange={(v) => set({ type: v })} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
+        <Input label={`Amount (${form.currency})`} value={form.original_amount} onChange={(v) => set({ original_amount: v })} type="number" />
+        <Select label="Ledger" value={form.ledger_id} onChange={(v) => set({ ledger_id: v })} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
+        <Select label="Account" value={form.account_id} onChange={(v) => set({ account_id: v })} options={accounts.map(a => ({ value: String(a.id), label: a.name }))} />
+        <Input label="Currency" value={form.currency} onChange={(v) => set({ currency: v.toUpperCase() })} />
+        <Select label="Category" value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.map(c => ({ value: String(c.id), label: c.name }))]} />
+        <Input label="Title" value={form.title} onChange={(v) => set({ title: v })} />
+        <Input label="Merchant" value={form.merchant} onChange={(v) => set({ merchant: v })} />
+        <Input label="Date" value={form.txn_date} onChange={(v) => set({ txn_date: v })} type="date" />
+        <Input label="Notes" value={form.notes} onChange={(v) => set({ notes: v })} />
+      </div>
+      {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
+      <div className="flex justify-end gap-2 mt-5">
+        <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>取消</button>
+        <button
+          className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
+          disabled={!valid || saving}
+          onClick={() => onSave({
+            ...form,
+            // Backend: category_id is Optional[int] — '' would fail validation, omit instead
+            category_id: form.category_id || undefined,
+            title: form.title || undefined,
+            merchant: form.merchant || undefined,
+            notes: form.notes || undefined,
+            txn_date: form.txn_date || undefined,
+          })}
+        >
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>
+    </Modal>
+  );
+}

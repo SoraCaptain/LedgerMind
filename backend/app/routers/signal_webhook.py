@@ -26,6 +26,7 @@ from app.database import get_db
 from app.models.account import Account
 from app.models.category import Category, CategoryType
 from app.models.currency import Currency
+from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.services.llm_agent import classify_message
@@ -96,6 +97,20 @@ async def _handle_record_transaction(data: dict, sender: str, db: Session) -> di
             return {"status": "error", "detail": err}
 
     tx_user_id = account.user_id
+
+    # transactions.ledger_id is NOT NULL — resolve the user's active ledger
+    # (the legacy fallback path predates the per-ledger model).
+    ledger = None
+    u = db.get(User, tx_user_id)
+    if u and u.last_ledger_id:
+        ledger = db.get(Ledger, u.last_ledger_id)
+    if ledger is None:
+        ledger = db.query(Ledger).filter(Ledger.owner_id == tx_user_id).first()
+    if ledger is None:
+        err = "还没有账本，请先创建账本后再记账"
+        await _send_signal_reply(sender, f"❌ {err}")
+        return {"status": "error", "detail": err}
+
     category = db.query(Category).filter(
         Category.user_id == tx_user_id, Category.name == category_name
     ).first()
@@ -119,6 +134,7 @@ async def _handle_record_transaction(data: dict, sender: str, db: Session) -> di
     tx = Transaction(
         type=tx_type,
         user_id=tx_user_id,
+        ledger_id=ledger.id,
         category_id=category.id,
         account_id=account.id,
         to_account_id=to_account.id if to_account else None,

@@ -262,14 +262,14 @@ async def test_build_entity_context():
         base = db.query(Account).filter(Account.user_id == 1).count()
     finally:
         db.close()
-    for i in range(20):
+    for i in range(45):
         _mk_acc(f"ctx_acc_{i:02d}", currency="HKD")
     db = SessionLocal()
     try:
         total = db.query(Account).filter(Account.user_id == 1).count()
     finally:
         db.close()
-    assert total == base + 20
+    assert total == base + 45
 
     try:
         ctx = _build_entity_context(user_id=1, current_ledger_id=1, current_ledger_name="TestLedger")
@@ -277,8 +277,8 @@ async def test_build_entity_context():
         assert "ctx_acc_00" in ctx              # includes account names…
         assert "ctx_acc_00(bank/HKD)" in ctx    # …with type+currency
         assert "TestLedger(CNY,当前)" in ctx     # active ledger marked
-        assert f"…还有{total - 15}个" in ctx     # capped at 15
-        assert "ctx_acc_18" not in ctx          # beyond the cap
+        assert f"…还有{total - 40}个" in ctx     # capped at 40
+        assert "ctx_acc_42" not in ctx          # beyond the cap
     finally:
         # Don't leave user 1's list past the display cap for later tests
         db = SessionLocal()
@@ -381,6 +381,76 @@ async def test_create_ledger_reply_contains_ledger_name():
         db = SessionLocal()
         try:
             db.query(Ledger).filter(Ledger.owner_id == 1, Ledger.name == "影分身账本").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+# ── typo-tolerant resolution (自贡强基金 → 自贡强积金 case) ───────────────────
+
+async def test_resolve_account_similar_typo_autopick():
+    """A one-char typo (积→基) still resolves via the similarity tier."""
+    acc_id = _mk_acc("UATypo强积金", currency="HKD")
+
+    db = SessionLocal()
+    try:
+        acc, reason = _resolve_account(db, "UATypo强基金", 1)
+        assert reason == "similar"
+        assert acc is not None and acc.id == acc_id
+    finally:
+        db.close()
+
+    result = await update_account_node(_state({"name": "UATypo强基金", "updates": {"name": "UATypo自供强积金"}}))
+    assert "✅" in result["reply"]
+    assert "UATypo强积金" in result["reply"]          # resolved old name echoed
+    assert "最接近" in result["reply"]                # fuzzy pick is disclosed
+    assert _get_acc(acc_id).name == "UATypo自供强积金"
+
+
+async def test_resolve_account_similar_tied_no_autopick():
+    """Two equally-similar accounts must NOT auto-pick; the not-found reply
+    offers both as suggestions instead of a flat refusal."""
+    _mk_acc("UASim银行一", currency="HKD")
+    _mk_acc("UASim银行二", currency="HKD")
+
+    db = SessionLocal()
+    try:
+        acc, reason = _resolve_account(db, "UASim银行三", 1)
+        assert acc is None
+        assert reason == "not_found"
+    finally:
+        db.close()
+
+    result = await update_account_node(_state({"name": "UASim银行三", "updates": {"currency": "CNY"}}))
+    assert "未找到" in result["reply"]
+    assert "你是不是指" in result["reply"]
+    assert "UASim银行一" in result["reply"] and "UASim银行二" in result["reply"]
+
+
+async def test_update_account_not_found_searches_other_tables():
+    """When no account matches, the search extends to ledgers and categories —
+    the reference may point at a different entity type."""
+    from app.models.category import Category, CategoryType
+    from app.models.ledger import Ledger
+
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=1, name="UAX账本金", currency="CNY"))
+        db.add(Category(user_id=1, name="UAX基类", type=CategoryType.expense))
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        result = await update_account_node(_state({"name": "UAX账本基", "updates": {"currency": "CNY"}}))
+        assert "未找到账户" in result["reply"]
+        assert "账本「UAX账本金」" in result["reply"]
+        assert "分类「UAX基类」" in result["reply"]
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Ledger).filter(Ledger.owner_id == 1, Ledger.name == "UAX账本金").delete()
+            db.query(Category).filter(Category.user_id == 1, Category.name == "UAX基类").delete()
             db.commit()
         finally:
             db.close()

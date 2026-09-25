@@ -13,6 +13,9 @@ class TransactionType(str, enum.Enum):
     expense = "expense"
     income = "income"
     transfer = "transfer"
+    # Balance-adjustment diff txn: signed original/base amount, excluded from
+    # income/expense stats; counted in account balance via transaction_flows.
+    adjustment = "adjustment"
 
 
 class Transaction(Base):

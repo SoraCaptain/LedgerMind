@@ -38,7 +38,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 14. update_or_delete_transaction → {{"action":"update|delete","tx_id":1,"updates":{{"title":"...","amount":50}}}}
 15. parse_receipt → {{}}  (当用户发送了图片或提到图片时触发。data为空，实际字段从OCR/VLM提取)
 16. create_ledger → {{"name":"账本名称","currency":"3位货币码"}}  (用户想创建/新建/添加账本时触发。从自然语言提取账本名字和3位货币码；自然语言映射：日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP)
-17. adjust_balance → {{"account":"账户名","amount":数字增量(可负,如-50或+100),"reason":"原因(可选,用户没提就不要编)"}}  (用户想修改/调整账户余额时触发。amount是相对增减量不是新余额)
+17. adjust_balance → {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因(可选,用户没提就不要编)"}}  (用户想修改/调整账户余额时触发。mode=set：amount是目标余额，如「汇丰银行修改余额为1000」「余额改成5000」「设置余额8000」；mode=add：amount是相对增减量(可负,如-50或+100)，如「余额加500」「调低100」「余额减少50」。用户说“修改/改成/设为某个数值”而没有加/减/调高/调低等增减字眼时，mode必须填set)
 18. update_account → {{"name":"","updates":{{"currency":"","name":"","type":""}}}}  (用户想修改/更新已有账户的属性（默认货币/改名/账户类型）时触发。updates 只包含用户明确要改的字段)
 19. update_ledger → {{"target_name":"原账本名","new_name":"新账本名"}}  (用户想给账本改名/重命名时触发。账本货币不可修改，只改名字)
 20. delete_ledger → {{"target_name":"要删除的账本名","target_currency":""}}  (用户想删除/移除整个账本时触发，注意与删除单笔交易(update_or_delete_transaction)区分。删除账本是高危操作，系统会另行确认)

@@ -167,7 +167,7 @@ async def test_node_balance_no_account_specified():
     _mk_account("QB现金", "cash")
     try:
         r = await tool_node(_state({"action": "balance", "account": ""}))
-        assert "请告诉我要查哪个账户的余额" in r["reply"], r
-        assert "QB现金" in r["reply"]
+        assert "请告诉我要用哪个账户" in r["reply"], r
+        assert "可用账户" in r["reply"] and "QB现金" in r["reply"], r
     finally:
         _cleanup()

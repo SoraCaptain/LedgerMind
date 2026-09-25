@@ -168,6 +168,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply += f"\n📅 交易日期 {txn_dt.strftime('%Y-%m-%d')}"
         if to_account is not None:
             reply += f"\n{account.name} → {to_account.name}"
+        else:
+            # Echo the resolved account — especially important when the name
+            # was typo-matched, so the user can catch a wrong resolution.
+            reply += f"\n💳 {account.name}"
         if cur != ledger_currency:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"

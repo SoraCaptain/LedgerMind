@@ -45,6 +45,7 @@ from app.agent.graphs.resolvers import (
     _resolve_account,
     _resolve_category,
     _resolve_ledger,
+    _suggest_entities,
 )
 from app.agent.graphs.routing import NODE_SPECS, route_by_intent
 from app.agent.graphs.utils import (
@@ -82,6 +83,7 @@ __all__ = [
     "_resolve_category",
     "_resolve_ledger",
     "_account_clarify_text",
+    "_suggest_entities",
 ]
 
 ENTRY_NODE = "intent_classifier"

@@ -70,10 +70,11 @@ def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: 
         payload.original_amount, payload.currency, payload.exchange_rate, base_currency
     )
 
-    # Convert item_lines Pydantic models → list[dict] for JSON column
+    # Convert item_lines Pydantic models → list[dict] for JSON column.
+    # mode="json" renders Decimal as str — psycopg2 cannot json-encode Decimal.
     item_lines_raw = None
     if payload.item_lines:
-        item_lines_raw = [line.model_dump(exclude_none=True) for line in payload.item_lines]
+        item_lines_raw = [line.model_dump(mode="json", exclude_none=True) for line in payload.item_lines]
 
     tx = Transaction(
         type=payload.type,

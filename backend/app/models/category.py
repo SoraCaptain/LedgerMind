@@ -12,6 +12,7 @@ class CategoryType(str, enum.Enum):
     expense = "expense"
     income = "income"
     transfer = "transfer"
+    adjustment = "adjustment"
 
 
 class Category(Base):

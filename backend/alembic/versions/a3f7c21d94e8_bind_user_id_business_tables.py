@@ -39,6 +39,12 @@ def upgrade() -> None:
 
     # ── categories ────────────────────────────────────────────────────────────
     # Legacy NULL (global) categories duplicate user 1's per-user set by name.
+    # user_id was never added by a migration on fresh databases (it pre-existed
+    # only on databases from the create_all era) — add it before the re-point
+    # statements below, which JOIN on c2.user_id.
+    op.add_column('categories', sa.Column('user_id', sa.Integer(), nullable=True))
+    op.create_foreign_key('fk_categories_user_id_users', 'categories', 'users', ['user_id'], ['id'])
+    op.create_index(op.f('ix_categories_user_id'), 'categories', ['user_id'], unique=False)
     # Re-point transactions to the user's copy, drop the duplicates, then
     # backfill only names the user does not have yet.
     op.execute(

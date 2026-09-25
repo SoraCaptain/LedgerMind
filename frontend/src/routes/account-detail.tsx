@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Trash2 } from 'lucide-react';
-import { api } from '../lib/api';
+import { Trash2, Plus } from 'lucide-react';
+import { api, parseApiError } from '../lib/api';
 import { useUserId } from '../lib/auth';
 import { fmtDateTime } from '../lib/utils';
+import { EditTxDialog, AddTxDialog } from '../components/ui/TxDialogs';
 
 type Account = {
   id: number;
@@ -21,7 +23,7 @@ type BalanceRow = {
 
 type Tx = {
   id: number;
-  type: 'expense' | 'income' | 'transfer';
+  type: 'expense' | 'income' | 'transfer' | 'adjustment';
   account_id: number;
   to_account_id?: number | null;
   original_amount: number | string;
@@ -49,11 +51,13 @@ function formatAmount(value: number, currency?: string | null): string {
   return currency ? `${amount} ${currency}` : amount;
 }
 
-/** Amount shown for this account's perspective: transfers out are negative. */
+/** Amount shown for this account's perspective: transfers out are negative.
+ * adjustment amounts are already signed (positive=increase, negative=decrease). */
 function signedAmount(t: Tx, accountId: number): number | null {
   const amt = toNumber(t.original_amount);
   if (amt === null) return null;
   if (t.type === 'transfer') return t.to_account_id === accountId ? amt : -amt;
+  if (t.type === 'adjustment') return amt;
   return t.type === 'expense' ? -amt : amt;
 }
 
@@ -89,12 +93,38 @@ export function AccountDetail() {
   });
   const catMap = Object.fromEntries((categories ?? []).map((c: any) => [String(c.id), c.name]));
 
+  const { data: accounts } = useQuery<any[]>({
+    queryKey: ['accounts'],
+    queryFn: () => api.get('/accounts/'),
+  });
+  const { data: ledgers } = useQuery<any[]>({
+    queryKey: ['ledgers'],
+    queryFn: () => api.get(`/ledgers/?user_id=${userId}`),
+  });
+
+  const refreshTx = () => {
+    qc.invalidateQueries({ queryKey: ['txs'] });
+    qc.invalidateQueries({ queryKey: ['balances'] });
+    qc.invalidateQueries({ queryKey: ['account', accountId] });
+  };
+
   const deleteTx = useMutation({
     mutationFn: (txId: number) => api.del(`/transactions/${txId}`),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['txs'] });
-      qc.invalidateQueries({ queryKey: ['balances'] });
-    },
+    onSuccess: refreshTx,
+  });
+
+  // Click-a-row edit dialog (title / amount / date) — same as the Transactions page
+  const [editing, setEditing] = useState<Tx | null>(null);
+  const updateTx = useMutation({
+    mutationFn: ({ id, body }: { id: number; body: any }) => api.put(`/transactions/${id}`, body),
+    onSuccess: () => { refreshTx(); setEditing(null); },
+  });
+
+  // “添加交易” modal
+  const [adding, setAdding] = useState(false);
+  const createTx = useMutation({
+    mutationFn: (body: any) => api.post('/transactions/', body),
+    onSuccess: () => { refreshTx(); setAdding(false); },
   });
 
   const list = txs ?? [];
@@ -126,6 +156,14 @@ export function AccountDetail() {
         {account && (
           <span className="px-2 py-0.5 border border-border rounded text-xs text-gray-400">{account.type}</span>
         )}
+        <span className="flex-1" />
+        <button
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium"
+          onClick={() => setAdding(true)}
+        >
+          <Plus size={16} />
+          添加交易
+        </button>
       </div>
       {account?.notes && <p className="text-sm text-gray-400">{account.notes}</p>}
 
@@ -163,7 +201,7 @@ export function AccountDetail() {
               const signed = signedAmount(t, accountId);
               const isOut = signed !== null && signed < 0;
               return (
-                <tr key={t.id} className="border-t border-border hover:bg-surface-light/50">
+                <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
                   <td className="px-3 py-2">{t.id}</td>
                   <td className="px-3 py-2">
                     {t.type === 'transfer' ? (isOut ? 'transfer →' : '← transfer') : t.type}
@@ -179,7 +217,7 @@ export function AccountDetail() {
                   <td className="px-3 py-2">{t.title || t.merchant || t.notes || ''}</td>
                   <td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtDateTime(t.txn_date ?? t.created_at)}</td>
                   <td className="px-3 py-2">
-                    <button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={() => deleteTx.mutate(t.id)}>🗑</button>
+                    <button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button>
                   </td>
                 </tr>
               );
@@ -208,6 +246,7 @@ export function AccountDetail() {
               title={t.title || t.merchant || ''}
               time={fmtDateTime(t.txn_date ?? t.created_at)}
               isOut={isOut}
+              onClick={() => setEditing(t)}
               onDelete={() => deleteTx.mutate(t.id)}
             />
           );
@@ -216,12 +255,38 @@ export function AccountDetail() {
           <p className="px-4 py-3 text-gray-500">No transactions for this account.</p>
         )}
       </div>
+
+      {/* Edit dialog (same as Transactions page) */}
+      {editing && (
+        <EditTxDialog
+          tx={editing}
+          saving={updateTx.isPending}
+          error={updateTx.isError ? parseApiError(updateTx.error) : null}
+          onSave={(body) => updateTx.mutate({ id: editing.id, body })}
+          onClose={() => setEditing(null)}
+        />
+      )}
+
+      {/* Add-transaction modal */}
+      {adding && (
+        <AddTxDialog
+          accounts={accounts ?? []}
+          categories={categories ?? []}
+          ledgers={ledgers ?? []}
+          defaultAccountId={String(accountId)}
+          defaultCurrency={account?.default_currency}
+          saving={createTx.isPending}
+          error={createTx.isError ? parseApiError(createTx.error) : null}
+          onSave={(body) => createTx.mutate(body)}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </div>
   );
 }
 
 function MobileTxCard({
-  type, amount, rateNote, base, category, title, time, isOut, onDelete,
+  type, amount, rateNote, base, category, title, time, isOut, onDelete, onClick,
 }: {
   type: string;
   amount: string;
@@ -232,9 +297,10 @@ function MobileTxCard({
   time: string;
   isOut: boolean;
   onDelete: () => void;
+  onClick?: () => void;
 }) {
   return (
-    <div className="px-4 py-3 border-b border-border last:border-b-0">
+    <div className="px-4 py-3 border-b border-border last:border-b-0 cursor-pointer active:bg-surface-muted" onClick={onClick}>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-2">
           <span className={`px-1.5 py-0.5 rounded text-xs font-medium flex-shrink-0 ${isOut ? 'bg-red-500/15 text-red-400' : 'bg-green-500/15 text-green-400'}`}>{type}</span>
@@ -242,7 +308,7 @@ function MobileTxCard({
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
           <span className={`font-semibold tabular-nums ${isOut ? 'text-red-400' : 'text-green-400'}`}>{amount}</span>
-          <button className="p-1.5 -m-1 text-gray-500 active:text-red-400" aria-label="删除" onClick={onDelete}>
+          <button className="p-1.5 -m-1 text-gray-500 active:text-red-400" aria-label="删除" onClick={(e) => { e.stopPropagation(); onDelete(); }}>
             <Trash2 className="w-4 h-4" />
           </button>
         </div>

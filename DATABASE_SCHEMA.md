@@ -43,7 +43,7 @@
 | id | Integer | PK, index | |
 | user_id | Integer | FK → `users.id`, **NOT NULL**, index | 分类完全按用户隔离，无全局 NULL 分类 |
 | name | String(100) | NOT NULL | UNIQUE(user_id, name) |
-| type | Enum(CategoryType) | NOT NULL, VARCHAR(20) | expense / income / transfer |
+| type | Enum(CategoryType) | NOT NULL, VARCHAR(20) | expense / income / transfer / adjustment |
 | created_at | DateTime | NOT NULL, 默认 utcnow | |
 
 新用户首次创建账本时按用户播种默认分类。
@@ -62,7 +62,7 @@
 | 字段 | 类型 | 约束 / 默认值 | 说明 |
 |---|---|---|---|
 | id | Integer | PK, index | |
-| type | Enum(TransactionType) | NOT NULL, VARCHAR(20) | expense / income / transfer |
+| type | Enum(TransactionType) | NOT NULL, VARCHAR(20) | expense / income / transfer / adjustment |
 | user_id | Integer | FK → `users.id`, **NOT NULL**, index | |
 | ledger_id | Integer | FK → `ledgers.id`, NOT NULL, index | 交易属于账本 |
 | category_id | Integer | FK → `categories.id`, nullable | |
@@ -119,13 +119,17 @@
 | user_id | Integer | FK → `users.id`, NOT NULL, index | |
 | account_id | Integer | FK → `accounts.id`, NOT NULL, index | |
 | amount | Numeric(12,2) | NOT NULL | 正数=增加，负数=减少 |
-| previous_balance | Numeric(12,2) | NOT NULL | 调整前余额 |
-| new_balance | Numeric(12,2) | NOT NULL | 调整后余额 |
+| previous_balance | Numeric(12,2) | NOT NULL | 调整前**可见**余额 |
+| new_balance | Numeric(12,2) | NOT NULL | 调整后**可见**余额 |
 | reason | Text | nullable | |
 | adjusted_by | String(100) | nullable | 如用户名、手机号或 'system' |
-| created_at | DateTime | NOT NULL, 默认 utcnow | |
+| created_at | DateTime | NOT NULL， 默认 utcnow | |
 
-每次手动修改账户余额都会写入一条记录。
+每次手动修改账户余额都会写入一条记录。余额调整同时会创建一笔
+`type=adjustment`、分类「调整」的 transaction（差额为带符号金额）；调整通过
+transaction flows 计入可见余额，`accounts.balance` 不再被修改，删除该笔
+交易即自动回滚调整。审计日志的 previous/new 快照为可见余额（历史行仍是
+旧语义的存储余额）。
 
 ## 10. `chat_messages` — 对话历史
 

@@ -8,11 +8,13 @@ from app.agent.tools.accounts_tools import (
     _normalize_currency,
     adjust_account_balance_tool,
     create_account_tool,
+    get_account_balance_tool,
     list_accounts_tool,
 )
 from app.core.config import settings
 from app.database import SessionLocal
 from app.models.account import Account
+from app.models.balance_adjustment import BalanceAdjustment
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
 
@@ -110,7 +112,25 @@ class TestDirtyDataTolerance:
 class TestAdjustBalanceTool:
     """Tool-level tests. Tools use the conftest-patched SessionLocal (StaticPool),
     so they share the same in-memory DB as the fixtures; each test commits
-    directly via the tool and asserts only on returned JSON."""
+    directly via the tool and asserts only on returned JSON.
+
+    Adjustments now create durable `adjustment` transactions, so every test
+    cleans up its AdjBank* accounts (txns → audits → account) afterwards to
+    avoid leaking rows into other tests (e.g. /reports/summary)."""
+
+    @pytest.fixture(autouse=True)
+    def _cleanup_adjbank(self):
+        yield
+        db = SessionLocal()
+        try:
+            ids = [r[0] for r in db.query(Account.id).filter(Account.name.like("AdjBank%")).all()]
+            if ids:
+                db.query(Transaction).filter(Transaction.account_id.in_(ids)).delete(synchronize_session=False)
+                db.query(BalanceAdjustment).filter(BalanceAdjustment.account_id.in_(ids)).delete(synchronize_session=False)
+                db.query(Account).filter(Account.id.in_(ids)).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
 
     def _create(self, name: str, initial: float = 100.0) -> None:
         r = json.loads(create_account_tool.invoke(
@@ -142,6 +162,62 @@ class TestAdjustBalanceTool:
         ))
         assert "error" in r
         assert "not found" in r["error"]
+
+    def test_set_mode_without_flows(self):
+        self._create("AdjBankSet")
+        r = json.loads(adjust_account_balance_tool.invoke(
+            {"name": "AdjBankSet", "amount": 500, "mode": "set"}
+        ))
+        assert r.get("ok"), r
+        assert r["mode"] == "set"
+        assert r["previous_balance"] == 100.0
+        assert r["new_balance"] == 500.0
+
+    def test_set_mode_targets_visible_balance(self):
+        """mode=set must target the VISIBLE balance (stored + transaction
+        flows) — regression test for the「修改余额为1000」被当成 +1000 增量的 bug.
+        The adjustment is recorded as an adjustment txn (stored opening
+        balance never changes)."""
+        name = "AdjBankSetFlows"
+        r = json.loads(create_account_tool.invoke(
+            {"name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": 100.0}
+        ))
+        assert r.get("ok"), r
+        account_id = r["account_id"]
+
+        db = SessionLocal()
+        try:
+            ledger = db.query(Ledger).first()
+            assert ledger is not None
+            db.add(Transaction(
+                type=TransactionType.income,
+                user_id=1,
+                ledger_id=ledger.id,
+                account_id=account_id,
+                original_amount=Decimal("50"),
+                currency=settings.BASE_CURRENCY,
+                base_amount=Decimal("50"),
+                base_currency=settings.BASE_CURRENCY,
+            ))
+            db.commit()
+
+            # visible = 100 stored + 50 income = 150 → set to 1000
+            r2 = json.loads(adjust_account_balance_tool.invoke(
+                {"name": name, "amount": 1000, "mode": "set"}
+            ))
+            assert r2.get("ok"), r2
+            assert r2["previous_balance"] == 150.0    # visible before
+            assert r2["new_balance"] == 1000.0        # visible after
+            assert r2["delta"] == 850.0               # effective adjustment
+            assert r2["transaction_id"] > 0           # recorded as a txn
+
+            # balance queries must agree with the set target
+            b = json.loads(get_account_balance_tool.invoke({"name": name}))
+            assert b.get("ok"), b
+            assert b["balance"] == 1000.0
+            assert b["opening_balance"] == 100.0      # stored balance untouched
+        finally:
+            db.close()
 
 
 class TestListAccountsTool:

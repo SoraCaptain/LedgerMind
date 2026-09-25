@@ -480,7 +480,7 @@ export function Chat() {
           className={cn(
             'flex-shrink-0 px-3 py-1.5 rounded-full text-xs whitespace-nowrap border transition-colors',
             active
-              ? 'bg-blue-600/25 border-blue-500/40 text-blue-200'
+              ? 'bg-blue-600/25 border-blue-500/40 text-blue-300'
               : 'border-border text-gray-400 active:bg-surface-muted',
           )}
         >
@@ -495,7 +495,7 @@ export function Chat() {
         className={cn(
           'flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-sm transition-colors',
           active
-            ? 'bg-blue-600/20 text-blue-200'
+            ? 'bg-blue-600/20 text-blue-300'
             : 'text-gray-400 hover:bg-surface-muted hover:text-gray-200',
         )}
       >
@@ -576,7 +576,7 @@ export function Chat() {
           {isPastSession && (
             <button
               onClick={() => selectDate(todayKey)}
-              className="flex-shrink-0 px-3 py-1.5 rounded-full text-xs whitespace-nowrap border border-blue-500/40 bg-blue-600/25 text-blue-200"
+              className="flex-shrink-0 px-3 py-1.5 rounded-full text-xs whitespace-nowrap border border-blue-500/40 bg-blue-600/25 text-blue-300"
             >
               ↩ 回到今天
             </button>

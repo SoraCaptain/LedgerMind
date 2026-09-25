@@ -57,6 +57,9 @@ def create_tables():
         seed_session.flush()
         test_ledger = Ledger(owner_id=test_user.id, name="TestLedger", currency="CNY")
         seed_session.add(test_ledger)
+        seed_session.flush()
+        # active ledger — balance adjustments resolve it for their txn
+        test_user.last_ledger_id = test_ledger.id
         seed_session.commit()
     finally:
         seed_session.close()

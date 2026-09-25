@@ -10,6 +10,7 @@ from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
 from app.schemas.account import AccountCreate, AccountRead, AccountReorder, AccountUpdate
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
+from app.services.account_balance import record_balance_adjustment
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 logger = structlog.get_logger()
@@ -142,25 +143,24 @@ def adjust_balance(
     user_id: int = Query(1),
     db: Session = Depends(get_db),
 ):
-    """Adjust an account's balance with an audit trail record."""
+    """Adjust an account's balance: records an `adjustment` transaction
+    (category 「调整」, signed delta) plus an audit row. The visible balance
+    changes through transaction flows; ``accounts.balance`` is not modified."""
     account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    previous = account.balance
-    new = previous + payload.amount
-
-    adjustment = BalanceAdjustment(
-        user_id=account.user_id,
-        account_id=account_id,
-        amount=payload.amount,
-        previous_balance=previous,
-        new_balance=new,
-        reason=payload.reason,
-        adjusted_by=adjusted_by,
-    )
-    db.add(adjustment)
-    account.balance = new
+    try:
+        result = record_balance_adjustment(
+            db,
+            account=account,
+            delta=payload.amount,
+            reason=payload.reason,
+            adjusted_by=adjusted_by,
+        )
+    except ValueError as e:
+        # helper guarantees no rows were written before raising
+        raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(account)
 
@@ -168,8 +168,9 @@ def adjust_balance(
         "balance_adjusted",
         account_id=account_id,
         amount=str(payload.amount),
-        previous=str(previous),
-        new=str(new),
+        previous=str(result["previous_balance"]),
+        new=str(result["new_balance"]),
+        transaction_id=result["transaction"].id,
         adjusted_by=adjusted_by,
     )
     return account

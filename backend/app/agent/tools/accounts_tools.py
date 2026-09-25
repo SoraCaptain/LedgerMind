@@ -12,7 +12,7 @@ from app.database import SessionLocal
 from app.models.account import Account, AccountType
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
-from app.services.account_balance import current_balance, transaction_flows
+from app.services.account_balance import current_balance, record_balance_adjustment, transaction_flows
 
 
 # LLM may output informal type names; map them to valid enum values
@@ -203,26 +203,41 @@ def delete_account_tool(account_id: int, user_id: int = 1, config: RunnableConfi
 
 
 @tool
-def adjust_account_balance_tool(name: str, amount: float, reason: str | None = None, adjusted_by: str = "agent", user_id: int = 1, config: RunnableConfig | None = None) -> str:
-    """Adjust an existing account's balance by a delta (positive=increase, negative=decrease). Writes an audit record."""
+def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", reason: str | None = None, adjusted_by: str = "agent", user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Adjust an existing account's balance. mode='add': amount is a delta
+    (positive=increase, negative=decrease). mode='set': amount is the target
+    for the account's CURRENT balance as the user sees it (opening balance
+    + transaction flows), e.g. "把余额改成1000". Records an `adjustment`
+    transaction (category 「调整」) with the effective delta — it shows up in
+    the transaction list and is included in the balance via transaction flows;
+    deleting that transaction reverts the adjustment. Returns
+    previous_balance/new_balance as the visible (current) balance so replies
+    match balance queries."""
     db = _sess()
     try:
         acc = db.query(Account).filter(Account.user_id == user_id, Account.name == name).first()
         if not acc:
             return json.dumps({"error": f"Account '{name}' not found"})
-        delta = Decimal(str(amount))
-        previous = acc.balance
-        new = previous + delta
-        db.add(BalanceAdjustment(
-            user_id=acc.user_id,
-            account_id=acc.id, amount=delta, previous_balance=previous,
-            new_balance=new, reason=reason, adjusted_by=adjusted_by,
-        ))
-        acc.balance = new
+        m = (mode or "add").strip().lower()
+        if m not in ("add", "set"):
+            m = "add"
+        given = Decimal(str(amount))
+        visible_before = current_balance(db, acc)  # what the user sees as "余额"
+        # set: make the VISIBLE balance equal the target; add: shift it by delta
+        delta = given - visible_before if m == "set" else given
+        try:
+            res = record_balance_adjustment(
+                db, account=acc, delta=delta, reason=reason, adjusted_by=adjusted_by,
+            )
+        except ValueError as e:
+            # helper guarantees no rows were written before raising
+            return json.dumps({"error": str(e)}, ensure_ascii=False)
         db.commit()
-        db.refresh(acc)
-        return json.dumps({"ok": True, "account_id": acc.id, "name": acc.name,
-                           "previous_balance": float(previous), "new_balance": float(new)})
+        return json.dumps({"ok": True, "account_id": acc.id, "name": acc.name, "mode": m,
+                           "delta": float(delta),
+                           "previous_balance": float(visible_before),
+                           "new_balance": float(visible_before + delta),
+                           "transaction_id": res["transaction"].id}, ensure_ascii=False)
     except Exception as e:
         db.rollback()
         return json.dumps({"error": str(e)})

@@ -5,10 +5,35 @@ to DB rows, scoped per-user. All lookups degrade gracefully — callers decide
 whether to HITL-clarify or fail the request.
 """
 
+import difflib
+
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
 from app.models.category import Category
 from app.models.ledger import Ledger
+
+# ── Typo-tolerant name matching ─────────────────────────────────────────────
+# Users frequently mistype entity names by one character (自贡强基金 vs 自贡强积金).
+# difflib similarity over the user's own entities catches those; auto-pick only
+# a clear winner so ambiguous near-misses go back to the user as suggestions.
+_SIMILAR_THRESHOLD = 0.6   # min ratio to auto-pick a near-miss
+_SIMILAR_GAP = 0.15        # best must beat the runner-up by this margin
+_SUGGEST_THRESHOLD = 0.45  # lower bar for "did you mean" suggestions
+
+
+def _rank_similar(name: str, names: list, threshold: float, limit: int = 3) -> list:
+    """Rank candidate names by difflib similarity (case-insensitive), best first.
+    Single-character references carry no signal — skip them entirely."""
+    n = (name or "").strip()
+    if len(n) < 2:
+        return []
+    scored = [
+        (cand, difflib.SequenceMatcher(None, n.lower(), str(cand).lower()).ratio())
+        for cand in names
+    ]
+    scored = [(cand, s) for cand, s in scored if s >= threshold]
+    scored.sort(key=lambda x: (-x[1], x[0]))
+    return scored[:limit]
 
 
 def _build_entity_context(
@@ -30,9 +55,9 @@ def _build_entity_context(
                 t = a.type
                 return t.value if hasattr(t, "value") else str(t)
 
-            acc_parts = [f"{a.name}({_acc_type(a)}/{a.default_currency})" for a in accs[:15]]
-            if len(accs) > 15:
-                acc_parts.append(f"…还有{len(accs) - 15}个")
+            acc_parts = [f"{a.name}({_acc_type(a)}/{a.default_currency})" for a in accs[:40]]
+            if len(accs) > 40:
+                acc_parts.append(f"…还有{len(accs) - 40}个")
             acc_line = "账户：" + ("、".join(acc_parts) if acc_parts else "无")
 
             led_q = db.query(Ledger)
@@ -40,11 +65,11 @@ def _build_entity_context(
                 led_q = led_q.filter(Ledger.owner_id == user_id)
             leds = led_q.all()
             led_parts = []
-            for l in leds[:10]:
+            for l in leds[:20]:
                 mark = ",当前" if l.id == current_ledger_id else ""
                 led_parts.append(f"{l.name}({l.currency}{mark})")
-            if len(leds) > 10:
-                led_parts.append(f"…还有{len(leds) - 10}个")
+            if len(leds) > 20:
+                led_parts.append(f"…还有{len(leds) - 20}个")
             led_line = "账本：" + ("、".join(led_parts) if led_parts else "无")
 
             return "已知实体（实时查询）：\n" + acc_line + "\n" + led_line
@@ -55,8 +80,9 @@ def _build_entity_context(
 
 
 def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
-    """Resolve an account by exact name, then unique contains-match, scoped to a user.
-    Returns (account|None, reason) with reason in exact|fuzzy|not_found|ambiguous."""
+    """Resolve an account by exact name, then unique contains-match, then a
+    typo-tolerant similarity match, scoped to a user.
+    Returns (account|None, reason) with reason in exact|fuzzy|similar|not_found|ambiguous."""
     name = (name or "").strip()
     if not name:
         return None, "not_found"
@@ -66,11 +92,34 @@ def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
     acc = q.filter(Account.name == name).first()
     if acc:
         return acc, "exact"
+    # LLMs sometimes normalize Chinese account names to English on the HITL
+    # resume path (现金→cash, 支付宝→alipay, 微信→wechat). Try bilingual
+    # aliases so those resumes still resolve to the seeded default accounts.
+    alias = {
+        "cash": "现金", "现金cash": "现金",
+        "alipay": "支付宝", "支付宝alipay": "支付宝",
+        "wechat": "微信", "微信wechat": "微信",
+    }.get(name.lower())
+    if alias:
+        acc = q.filter(Account.name == alias).first()
+        if acc:
+            return acc, "exact"
     matches = q.filter(Account.name.contains(name)).all()
     if len(matches) == 1:
         return matches[0], "fuzzy"
     if len(matches) >= 2:
         return None, "ambiguous"
+    # Typo tier: the user typed a near-miss (e.g. 自贡强基金 vs 自贡强积金).
+    # Auto-pick only a clear winner; ties fall through to not_found, where the
+    # clarify text offers near-misses as "did you mean" suggestions.
+    all_accs = q.all()
+    similar = _rank_similar(name, [a.name for a in all_accs], _SIMILAR_THRESHOLD, limit=2)
+    if similar:
+        best_name, best_score = similar[0]
+        if len(similar) == 1 or best_score - similar[1][1] >= _SIMILAR_GAP:
+            for a in all_accs:
+                if a.name == best_name:
+                    return a, "similar"
     return None, "not_found"
 
 
@@ -94,7 +143,58 @@ def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str
     acc_list = "、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")
     if not name:
         return f"请告诉我要用哪个{label}。可用账户：{acc_list}"
-    return f"未找到{label}「{name}」。可用账户：{acc_list}（可发送「新建账户 {name}」创建）"
+    hints = _suggest_entities(db, name, user_id)
+    hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
+    return f"未找到{label}「{name}」。{hint_line}可用账户：{acc_list}（可发送「新建账户 {name}」创建）"
+
+
+def _best_hint_name(needle: str, names: list) -> str | None:
+    """Best reference hit among `names`: contains-match first, then similarity."""
+    n = (needle or "").strip()
+    if len(n) >= 2:
+        for cand in names:
+            if n in str(cand):
+                return cand
+    for cand, _ in _rank_similar(n, names, _SIMILAR_THRESHOLD, limit=1):
+        return cand
+    return None
+
+
+def _suggest_entities(db, name, user_id: int | None, limit: int = 3) -> list:
+    """Cross-table near-miss search for an unresolvable account reference.
+
+    Instead of a flat "not found", look in several tables for what the user
+    might have meant: the user's accounts (typo-level similarity), then ledgers
+    and categories (the reference may actually point at another entity type).
+    Returns display hints like 账户「自贡强积金」 / 账本「基金」 / 分类「基金投资」.
+    """
+    n = str(name or "").strip()
+    if not n:
+        return []
+    hints: list[str] = []
+    try:
+        acc_q = db.query(Account)
+        if user_id is not None:
+            acc_q = acc_q.filter(Account.user_id == user_id)
+        for cand, _ in _rank_similar(n, [a.name for a in acc_q.all()], _SUGGEST_THRESHOLD, limit):
+            hints.append(f"账户「{cand}」")
+
+        led_q = db.query(Ledger)
+        if user_id is not None:
+            led_q = led_q.filter(Ledger.owner_id == user_id)
+        led_hit = _best_hint_name(n, [l.name for l in led_q.all()])
+        if led_hit:
+            hints.append(f"账本「{led_hit}」")
+
+        if user_id is not None:
+            cat_hit = _best_hint_name(n, [
+                c.name for c in db.query(Category).filter(Category.user_id == user_id).all()
+            ])
+            if cat_hit:
+                hints.append(f"分类「{cat_hit}」")
+    except Exception:
+        return hints
+    return hints
 
 
 def _resolve_category(db, name: str | None, user_id: int | None):
