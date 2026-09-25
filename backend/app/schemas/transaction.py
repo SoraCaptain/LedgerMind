@@ -34,7 +34,9 @@ class ItemLine(BaseModel):
 
 class TransactionCreate(BaseModel):
     type: TransactionType
-    ledger_id: int
+    # required for every type except adjustment (account-scoped, no ledger);
+    # must be omitted for adjustment — see validate_ledger_scope
+    ledger_id: Optional[int] = None
     category_id: Optional[int] = None
     account_id: int
     to_account_id: Optional[int] = None
@@ -70,8 +72,12 @@ class TransactionCreate(BaseModel):
         if self.type == TransactionType.adjustment:
             if self.original_amount == 0:
                 raise ValueError("Adjustment amount must be non-zero")
+            if self.ledger_id is not None:
+                raise ValueError("Adjustment transactions belong to no ledger; omit ledger_id")
         elif self.original_amount <= 0:
             raise ValueError("Amount must be positive")
+        elif self.ledger_id is None:
+            raise ValueError("ledger_id is required for non-adjustment transactions")
         return self
 
 
@@ -107,7 +113,7 @@ class TransactionUpdate(BaseModel):
 class TransactionRead(BaseModel):
     id: int
     type: TransactionType
-    ledger_id: int
+    ledger_id: Optional[int] = None  # NULL for adjustments (account-scoped)
     user_id: Optional[int] = None
     category_id: Optional[int]
     account_id: int

@@ -132,9 +132,12 @@ class TestAdjustBalanceTool:
         finally:
             db.close()
 
-    def _create(self, name: str, initial: float = 100.0) -> None:
+    def _create(self, name: str, initial: float = 100.0, currency: str = "CNY") -> None:
+        # CNY = the seeded ledger's currency, so basic tests stay
+        # single-currency (no exchange-rate fetch); cross-currency behavior
+        # is covered by test_cross_currency_add_mode below.
         r = json.loads(create_account_tool.invoke(
-            {"name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": initial}
+            {"name": name, "acc_type": "bank", "currency": currency, "initial_balance": initial}
         ))
         assert r.get("ok"), r
 
@@ -180,7 +183,7 @@ class TestAdjustBalanceTool:
         balance never changes)."""
         name = "AdjBankSetFlows"
         r = json.loads(create_account_tool.invoke(
-            {"name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": 100.0}
+            {"name": name, "acc_type": "bank", "currency": "CNY", "initial_balance": 100.0}
         ))
         assert r.get("ok"), r
         account_id = r["account_id"]
@@ -195,9 +198,9 @@ class TestAdjustBalanceTool:
                 ledger_id=ledger.id,
                 account_id=account_id,
                 original_amount=Decimal("50"),
-                currency=settings.BASE_CURRENCY,
+                currency=ledger.currency,
                 base_amount=Decimal("50"),
-                base_currency=settings.BASE_CURRENCY,
+                base_currency=ledger.currency,
             ))
             db.commit()
 
@@ -218,6 +221,53 @@ class TestAdjustBalanceTool:
             assert b["opening_balance"] == 100.0      # stored balance untouched
         finally:
             db.close()
+
+    def test_cross_currency_add_mode(self):
+        """Account currency ≠ ledger currency: the adjustment amount is in the
+        account's own currency with NO conversion (e.g. a 日元 account under a
+        CNY ledger records currency=JPY, base_currency=JPY, no exchange rate)."""
+        self._create("AdjBankJPY", initial=100.0, currency="JPY")
+
+        r = json.loads(adjust_account_balance_tool.invoke(
+            {"name": "AdjBankJPY", "amount": 1000, "reason": "日元账户对账"}
+        ))
+        assert r.get("ok"), r
+        assert r["currency"] == "JPY"
+        assert r["balance_currency"] == "JPY"
+        assert r["delta"] == 1000.0
+        assert r["previous_balance"] == 100.0
+        assert r["new_balance"] == 1100.0
+
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(Transaction.account_id.in_(
+                [a[0] for a in db.query(Account.id).filter(Account.name == "AdjBankJPY").all()]
+            )).one()
+            assert tx.ledger_id is None
+            assert tx.currency == "JPY"
+            assert tx.original_amount == Decimal("1000")
+            assert tx.exchange_rate is None
+            assert tx.base_amount == Decimal("1000")
+            assert tx.base_currency == "JPY"
+            assert tx.foreign_currency is None
+        finally:
+            db.close()
+
+    def test_cross_currency_set_mode(self):
+        """mode=set on a foreign-currency account: the target is in the account's
+        currency, compared directly against the visible balance."""
+        self._create("AdjBankJPYSet", initial=100.0, currency="JPY")
+
+        r = json.loads(adjust_account_balance_tool.invoke(
+            {"name": "AdjBankJPYSet", "amount": 4000, "mode": "set"}
+        ))
+        assert r.get("ok"), r
+        assert r["currency"] == "JPY"
+        assert r["delta"] == 3900.0
+        assert r["previous_balance"] == 100.0
+        assert r["new_balance"] == 4000.0
+        b = json.loads(get_account_balance_tool.invoke({"name": "AdjBankJPYSet"}))
+        assert b["balance"] == 4000.0
 
 
 class TestListAccountsTool:

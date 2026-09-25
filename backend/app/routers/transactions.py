@@ -10,7 +10,7 @@ from app.core.config import settings
 from app.database import get_db
 from app.models.account import Account
 from app.models.ledger import Ledger
-from app.models.transaction import Transaction
+from app.models.transaction import Transaction, TransactionType
 from app.schemas.transaction import (
     TransactionCreate,
     TransactionRead,
@@ -64,11 +64,24 @@ def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: 
     # Base currency = the ledger's currency (same semantics as the agent path;
     # AGENTS.md: exchange_rate is NULL when currency == ledger.currency).
     # Global BASE_CURRENCY is only a fallback for a missing ledger.
-    ledger = db.get(Ledger, payload.ledger_id)
-    base_currency = (ledger.currency if ledger and ledger.currency else None) or settings.BASE_CURRENCY
-    exchange_rate, base_amount = _compute_base_amount(
-        payload.original_amount, payload.currency, payload.exchange_rate, base_currency
-    )
+    # Adjustments are the exception: they are account-scoped, denominated in
+    # the account's own currency with no conversion, and carry no ledger
+    # (ledger_id NULL — enforced by ck_transactions_ledger_scope).
+    if payload.type == TransactionType.adjustment:
+        account = db.get(Account, payload.account_id)
+        if payload.currency.upper() != account.default_currency.upper():
+            raise HTTPException(
+                status_code=422,
+                detail=f"adjustment 必须用账户货币 {account.default_currency}（收到 {payload.currency.upper()}）",
+            )
+        base_currency = payload.currency.upper()
+        exchange_rate, base_amount = None, payload.original_amount
+    else:
+        ledger = db.get(Ledger, payload.ledger_id)
+        base_currency = (ledger.currency if ledger and ledger.currency else None) or settings.BASE_CURRENCY
+        exchange_rate, base_amount = _compute_base_amount(
+            payload.original_amount, payload.currency, payload.exchange_rate, base_currency
+        )
 
     # Convert item_lines Pydantic models → list[dict] for JSON column.
     # mode="json" renders Decimal as str — psycopg2 cannot json-encode Decimal.
@@ -78,7 +91,7 @@ def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: 
 
     tx = Transaction(
         type=payload.type,
-        ledger_id=payload.ledger_id,
+        ledger_id=None if payload.type == TransactionType.adjustment else payload.ledger_id,
         user_id=user_id,
         category_id=payload.category_id,
         account_id=payload.account_id,

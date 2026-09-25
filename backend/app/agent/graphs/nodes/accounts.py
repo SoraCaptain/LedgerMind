@@ -316,10 +316,13 @@ async def tool_node(state: LedgerGraphState) -> dict:
         finally:
             db.close()
         if r.get("ok"):
+            bc = r.get("balance_currency") or ""
+            cur = r.get("currency") or bc
             tx_note = f"（已记录为调整交易 #{r['transaction_id']}）" if r.get("transaction_id") else ""
             if r.get("mode") == "set":
-                return {"reply": f"✅ 账户 '{r['name']}' 余额已设置为 {r['new_balance']}（原 {r['previous_balance']}）{tx_note}"}
-            return {"reply": f"✅ 账户 '{r['name']}' 余额已调整：{r['previous_balance']} → {r['new_balance']}{tx_note}"}
+                return {"reply": f"✅ 账户 '{r['name']}' 余额已设置为 {r['new_balance']} {bc}（原 {r['previous_balance']} {bc}）{tx_note}"}
+            delta_note = f"（{r['delta']:+g} {cur}）" if r.get("delta") is not None else ""
+            return {"reply": f"✅ 账户 '{r['name']}' 余额已调整：{r['previous_balance']} → {r['new_balance']} {bc}{delta_note}{tx_note}"}
         if "not found" in str(r.get("error", "")):
             return {"reply": f"调整失败: {r.get('error')}（账户未找到）"}
         return {"reply": f"调整失败: {r.get('error')}"}

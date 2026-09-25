@@ -144,7 +144,8 @@ def adjust_balance(
     db: Session = Depends(get_db),
 ):
     """Adjust an account's balance: records an `adjustment` transaction
-    (category 「调整」, signed delta) plus an audit row. The visible balance
+    (category 「调整」, signed delta, currency = the account's default_currency,
+    no conversion, ledger_id = NULL) plus an audit row. The visible balance
     changes through transaction flows; ``accounts.balance`` is not modified."""
     account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
     if not account:

@@ -59,7 +59,7 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 
 | Field | Notes |
 |-------|-------|
-| `type` | expense / income / transfer / **adjustment** — 余额调整差额交易（分类「调整」，带符号金额，可为负）；计入 transaction flows → 可见余额，不进收支统计；删除该交易即回滚调整。由 `services/account_balance.record_balance_adjustment()` 创建（REST adjust-balance + agent 工具都走它），不改 `accounts.balance` |
+| `type` | expense / income / transfer / **adjustment** — 余额调整差额交易（分类「调整」，带符号金额，可为负）；计入 transaction flows → 可见余额，不进收支统计；删除该交易即回滚调整。由 `services/account_balance.record_balance_adjustment()` 创建（REST adjust-balance + agent 工具都走它），不改 `accounts.balance`。**账户级、不折算、不关联账本**：`ledger_id` 为 NULL，`currency = base_currency = 账户货币`，`original_amount = base_amount`，无汇率。账本过滤的交易/月报表不含 adjustment，但账本过滤的余额计算仍计入（见 `transaction_flows`） |
 | `title` (varchar 120) | One-line summary (e.g. "午餐") |
 | `description` (Text) | Long description |
 | `merchant` (varchar 120) | Merchant name |

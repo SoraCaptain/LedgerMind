@@ -64,7 +64,7 @@
 | id | Integer | PK, index | |
 | type | Enum(TransactionType) | NOT NULL, VARCHAR(20) | expense / income / transfer / adjustment |
 | user_id | Integer | FK → `users.id`, **NOT NULL**, index | |
-| ledger_id | Integer | FK → `ledgers.id`, NOT NULL, index | 交易属于账本 |
+| ledger_id | Integer | FK → `ledgers.id`, nullable, index | 交易属于账本；**adjustment 为 NULL**（账户级，不关联账本，由 `ck_transactions_ledger_scope` 约束强制：adjustment 必须 NULL，其他类型必须非 NULL） |
 | category_id | Integer | FK → `categories.id`, nullable | |
 | account_id | Integer | FK → `accounts.id`, NOT NULL | 支出/收入账户 |
 | to_account_id | Integer | FK → `accounts.id`, nullable | 仅 transfer 用的目标账户 |

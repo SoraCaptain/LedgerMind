@@ -9,6 +9,9 @@ be identical in API responses and agent tools.
 Balance adjustments are recorded as ``type=adjustment`` transactions (category
 「调整」, signed amounts) via :func:`record_balance_adjustment`; they flow into
 ``current_balance`` like any other txn and are reverted if the txn is deleted.
+Adjustments are **account-scoped**: denominated in the account's own currency
+with no conversion (``currency == base_currency`` == account currency) and
+not attached to any ledger (``ledger_id`` is NULL).
 """
 
 from decimal import Decimal
@@ -20,9 +23,7 @@ from app.core.config import settings
 from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.category import Category, CategoryType
-from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
-from app.models.user import User
 
 #: Per-user category name used for balance-adjustment txns.
 ADJUSTMENT_CATEGORY_NAME = "调整"
@@ -48,33 +49,29 @@ def record_balance_adjustment(
     delta: Decimal,
     reason: str | None = None,
     adjusted_by: str = "manual",
-    ledger_id: int | None = None,
 ) -> dict:
     """Record a balance adjustment as an ``adjustment`` transaction + audit row.
 
-    The delta is denominated in the ledger/base currency (same math as the
-    legacy "blind-add to accounts.balance" behavior): the txn stores
-    ``currency = base_currency`` with no exchange rate. ``accounts.balance`` is
+    The delta is denominated in the **account's own currency** — no exchange
+    rate is involved: the txn stores ``currency = base_currency =
+    account.default_currency`` with ``original_amount = base_amount = delta``.
+    The adjustment is account-scoped and belongs to no ledger: ``ledger_id``
+    is NULL, regardless of which ledger is active. ``accounts.balance`` is
     NOT modified — the delta reaches the visible balance through
     ``transaction_flows`` and is reverted automatically if the txn is deleted.
 
     Adds (and flushes, no commit) a ``Transaction`` and a ``BalanceAdjustment``
     audit row whose previous/new snapshots are *visible* balances.
-    Raises ``ValueError`` on a zero delta or when the user has no active
-    ledger — always **before** any rows are added, so callers don't need to
-    roll back on that error.
+    Raises ``ValueError`` on a zero delta — always **before** any rows are
+    added, so callers don't need to roll back on that error.
     """
     if delta == 0:
         raise ValueError("Adjustment delta must be non-zero")
 
-    if ledger_id is None:
-        user = db.get(User, account.user_id)
-        ledger_id = user.last_ledger_id if user else None
-    ledger = db.get(Ledger, ledger_id) if ledger_id else None
-    if ledger is None:
-        raise ValueError("No active ledger for this user; create/switch a ledger first")
-
-    base_currency = ledger.currency or settings.BASE_CURRENCY
+    # The adjustment fixes what the user sees for THIS account: it is
+    # denominated in the account's own currency (a 日元 account adjusts in
+    # JPY) and is not attached to any ledger.
+    txn_currency = (account.default_currency or settings.BASE_CURRENCY).upper()
 
     category = get_or_create_adjustment_category(db, account.user_id)
 
@@ -84,14 +81,16 @@ def record_balance_adjustment(
     txn = Transaction(
         type=TransactionType.adjustment,
         user_id=account.user_id,
-        ledger_id=ledger_id,
+        ledger_id=None,
         category_id=category.id,
         account_id=account.id,
         original_amount=delta,
-        currency=base_currency,
+        currency=txn_currency,
         exchange_rate=None,
         base_amount=delta,
-        base_currency=base_currency,
+        base_currency=txn_currency,
+        foreign_currency=None,
+        foreign_currency_rate=None,
         title="余额调整",
         description=reason,
     )
@@ -114,7 +113,7 @@ def record_balance_adjustment(
         "audit": audit,
         "previous_balance": visible_before,
         "new_balance": visible_after,
-        "base_currency": base_currency,
+        "currency": txn_currency,
     }
 
 
@@ -122,8 +121,10 @@ def transaction_flows(db: Session, account_id: int, ledger_id: int | None = None
     """Net transaction flow for an account: income − expense + transfer_in − transfer_out + adjustment.
 
     All sums are in the base currency (``Transaction.base_amount``). Adjustment
-    amounts are signed (positive=increase, negative=decrease). When
-    ``ledger_id`` is given, only transactions in that ledger are counted.
+    amounts are signed (positive=increase, negative=decrease) and — being
+    account-scoped with ``ledger_id IS NULL`` — are counted regardless of any
+    ``ledger_id`` filter. When ``ledger_id`` is given, only transactions in
+    that ledger are counted.
     """
     income = (
         db.query(func.sum(Transaction.base_amount))
@@ -166,12 +167,14 @@ def transaction_flows(db: Session, account_id: int, ledger_id: int | None = None
         or Decimal("0")
     )
 
+    # Adjustments are account-level corrections (ledger_id IS NULL) — count
+    # them even under a ledger-scoped view, otherwise the account's true
+    # balance would silently lose its adjustments.
     adjustment = (
         db.query(func.sum(Transaction.base_amount))
         .filter(
             Transaction.account_id == account_id,
             Transaction.type == TransactionType.adjustment,
-            *([Transaction.ledger_id == ledger_id] if ledger_id else []),
         )
         .scalar()
         or Decimal("0")

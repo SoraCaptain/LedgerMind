@@ -204,12 +204,15 @@ def delete_account_tool(account_id: int, user_id: int = 1, config: RunnableConfi
 
 @tool
 def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", reason: str | None = None, adjusted_by: str = "agent", user_id: int = 1, config: RunnableConfig | None = None) -> str:
-    """Adjust an existing account's balance. mode='add': amount is a delta
-    (positive=increase, negative=decrease). mode='set': amount is the target
-    for the account's CURRENT balance as the user sees it (opening balance
-    + transaction flows), e.g. "把余额改成1000". Records an `adjustment`
-    transaction (category 「调整」) with the effective delta — it shows up in
-    the transaction list and is included in the balance via transaction flows;
+    """Adjust an existing account's balance. The amount is denominated in the
+    account's own currency (a 日元 account adjusts in JPY) — no exchange rate
+    is involved, and the adjustment belongs to no ledger. mode='add': amount
+    is a delta (positive=increase, negative=decrease). mode='set': amount is
+    the target for the account's CURRENT balance as the user sees it (opening
+    balance + transaction flows), e.g. "把余额改成1000". Records an
+    `adjustment` transaction (category 「调整」, currency = the account's
+    currency, ledger_id = NULL) with the effective delta — it shows up in the
+    transaction list and is included in the balance via transaction flows;
     deleting that transaction reverts the adjustment. Returns
     previous_balance/new_balance as the visible (current) balance so replies
     match balance queries."""
@@ -221,8 +224,9 @@ def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", rea
         m = (mode or "add").strip().lower()
         if m not in ("add", "set"):
             m = "add"
+        acc_cur = (acc.default_currency or settings.BASE_CURRENCY).upper()
         given = Decimal(str(amount))
-        visible_before = current_balance(db, acc)  # what the user sees as "余额"
+        visible_before = current_balance(db, acc)
         # set: make the VISIBLE balance equal the target; add: shift it by delta
         delta = given - visible_before if m == "set" else given
         try:
@@ -234,9 +238,10 @@ def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", rea
             return json.dumps({"error": str(e)}, ensure_ascii=False)
         db.commit()
         return json.dumps({"ok": True, "account_id": acc.id, "name": acc.name, "mode": m,
-                           "delta": float(delta),
-                           "previous_balance": float(visible_before),
-                           "new_balance": float(visible_before + delta),
+                           "delta": float(delta), "currency": res["currency"],
+                           "previous_balance": float(res["previous_balance"]),
+                           "new_balance": float(res["new_balance"]),
+                           "balance_currency": acc_cur,
                            "transaction_id": res["transaction"].id}, ensure_ascii=False)
     except Exception as e:
         db.rollback()

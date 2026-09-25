@@ -8,8 +8,6 @@ reverts the adjustment.
 
 from decimal import Decimal
 
-import pytest
-
 from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.category import Category
@@ -116,7 +114,8 @@ class TestRestAdjustBalance:
 
 
 class TestManualAdjustmentTxnViaApi:
-    """POST /transactions accepts type=adjustment with a signed amount."""
+    """POST /transactions accepts type=adjustment with a signed amount.
+    Adjustments carry no ledger (ledger_id must be omitted)."""
 
     def test_negative_amount_allowed_for_adjustment(self, db, client):
         acc = _make_account(client, "AdjTxnManual")
@@ -124,7 +123,6 @@ class TestManualAdjustmentTxnViaApi:
             "/api/v1/transactions",
             json={
                 "type": "adjustment",
-                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": -50,
                 "currency": "CNY",
@@ -132,6 +130,7 @@ class TestManualAdjustmentTxnViaApi:
         )
         assert resp.status_code == 201, resp.text
         assert _visible_balance(client, acc["id"]) == 50.0
+        assert resp.json()["ledger_id"] is None
 
     def test_positive_amount_allowed_for_adjustment(self, client):
         acc = _make_account(client, "AdjTxnManualPos")
@@ -139,7 +138,6 @@ class TestManualAdjustmentTxnViaApi:
             "/api/v1/transactions",
             json={
                 "type": "adjustment",
-                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": 50,
                 "currency": "CNY",
@@ -154,9 +152,23 @@ class TestManualAdjustmentTxnViaApi:
             "/api/v1/transactions",
             json={
                 "type": "adjustment",
-                "ledger_id": 1,
                 "account_id": acc["id"],
                 "original_amount": 0,
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_ledger_id_rejected_for_adjustment(self, client):
+        """Adjustments belong to no ledger — passing ledger_id is a 422."""
+        acc = _make_account(client, "AdjTxnManualLedger")
+        resp = client.post(
+            "/api/v1/transactions",
+            json={
+                "type": "adjustment",
+                "ledger_id": 1,
+                "account_id": acc["id"],
+                "original_amount": 50,
                 "currency": "CNY",
             },
         )
@@ -188,13 +200,93 @@ class TestAdjustmentCategoryHelpers:
         assert c1.name == "调整"
         assert c1.type == "adjustment"
 
-    def test_account_without_active_ledger_errors(self, db, client):
+    def test_adjustment_works_without_any_ledger(self, db, client):
         from app.services.account_balance import record_balance_adjustment
 
-        # user 42 has no ledger at all
+        # user 42 has no ledger at all — adjustments are account-scoped and
+        # must not require one (ledger_id stays NULL)
         orphan = Account(user_id=42, name="OrphanBank", type="bank", default_currency="CNY", balance=Decimal("10"))
         db.add(orphan)
         db.flush()
 
-        with pytest.raises(ValueError):
-            record_balance_adjustment(db, account=orphan, delta=Decimal("5"))
+        res = record_balance_adjustment(db, account=orphan, delta=Decimal("5"))
+        assert res["transaction"].ledger_id is None
+        assert res["new_balance"] == Decimal("15")
+
+
+
+
+class TestCrossCurrencyAdjustment:
+    """Account currency ≠ active-ledger currency (seeded ledger is CNY): the
+    adjustment is recorded in the account's own currency (JPY for a 日元
+    account) with NO conversion — currency == base_currency == account
+    currency — and belongs to no ledger (ledger_id NULL)."""
+
+    def test_adjustment_txn_uses_account_currency_no_conversion(self, db, client):
+        acc = _make_account(client, "AdjTxnJPY", currency="JPY")
+
+        resp = client.post(
+            f"/api/v1/accounts/{acc['id']}/adjust-balance",
+            json={"amount": 1000, "reason": "日元账户对账"},
+        )
+        assert resp.status_code == 200, resp.text
+
+        # visible balance moves by the raw delta: 100 + 1000
+        assert _visible_balance(client, acc["id"]) == 1100.0
+
+        tx = db.query(Transaction).filter(Transaction.account_id == acc["id"]).one()
+        assert tx.ledger_id is None
+        assert tx.currency == "JPY"
+        assert tx.original_amount == Decimal("1000")
+        assert tx.exchange_rate is None
+        assert tx.base_amount == Decimal("1000")
+        assert tx.base_currency == "JPY"
+        assert tx.foreign_currency is None
+        assert tx.foreign_currency_rate is None
+
+        # audit snapshots the visible balance in the same (account) currency
+        audit = db.query(BalanceAdjustment).filter(BalanceAdjustment.account_id == acc["id"]).one()
+        assert audit.amount == Decimal("1000")
+        assert audit.previous_balance == Decimal("100")
+        assert audit.new_balance == Decimal("1100")
+
+    def test_delete_reverts_delta(self, db, client):
+        acc = _make_account(client, "AdjTxnJPYRevert", currency="JPY")
+        client.post(f"/api/v1/accounts/{acc['id']}/adjust-balance", json={"amount": 1000})
+        assert _visible_balance(client, acc["id"]) == 1100.0
+
+        tx = db.query(Transaction).filter(Transaction.account_id == acc["id"]).one()
+        assert client.delete(f"/api/v1/transactions/{tx.id}").status_code == 204
+        assert _visible_balance(client, acc["id"]) == 100.0
+
+    def test_manual_create_rejects_wrong_currency(self, db, client):
+        acc = _make_account(client, "AdjTxnJPYCur", currency="JPY")
+        resp = client.post(
+            "/api/v1/transactions",
+            json={
+                "type": "adjustment",
+                "account_id": acc["id"],
+                "original_amount": 1000,
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 422
+        assert "JPY" in resp.json()["detail"]
+
+    def test_ledger_scoped_views(self, db, client):
+        """Ledger-scoped LISTS exclude adjustments (they are not ledger
+        activity) but ledger-scoped BALANCE keeps counting them
+        (account-level corrections)."""
+        acc = _make_account(client, "AdjTxnJPYScope", currency="JPY")
+        client.post(f"/api/v1/accounts/{acc['id']}/adjust-balance", json={"amount": 1000})
+
+        # unfiltered list shows the adjustment
+        rows = client.get(f"/api/v1/transactions?account_id={acc['id']}").json()
+        assert len(rows) == 1 and rows[0]["type"] == "adjustment"
+        # ledger-filtered list (ledger 1 exists, adjustment has ledger_id NULL) hides it
+        rows = client.get(f"/api/v1/transactions?account_id={acc['id']}&ledger_id=1").json()
+        assert rows == []
+        # ledger-scoped balance still counts the account-level adjustment
+        scoped = client.get(f"/api/v1/reports/balance?ledger_id=1").json()
+        row = next(r for r in scoped if r["account_id"] == acc["id"])
+        assert row["balance"] == 1100.0

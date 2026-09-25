@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import String, Enum, DateTime, Numeric, Text, ForeignKey, Integer, JSON
+from sqlalchemy import String, Enum, DateTime, Numeric, Text, ForeignKey, Integer, JSON, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -29,8 +29,11 @@ class Transaction(Base):
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id"), nullable=False, index=True
     )
-    ledger_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("ledgers.id"), nullable=False, index=True
+    # NULL for adjustments: a balance adjustment is account-scoped (account
+    # currency, no conversion) and belongs to no ledger — see the check
+    # constraint below. Every other type must carry its ledger.
+    ledger_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("ledgers.id"), nullable=True, index=True
     )
     # ── relationships (existing) ──
     category_id: Mapped[int | None] = mapped_column(
@@ -68,3 +71,11 @@ class Transaction(Base):
     account = relationship("Account", foreign_keys=[account_id])
     to_account = relationship("Account", foreign_keys=[to_account_id])
     ledger = relationship("Ledger", foreign_keys=[ledger_id])
+
+    __table_args__ = (
+        CheckConstraint(
+            "(type = 'adjustment' AND ledger_id IS NULL) "
+            "OR (type <> 'adjustment' AND ledger_id IS NOT NULL)",
+            name="ck_transactions_ledger_scope",
+        ),
+    )
