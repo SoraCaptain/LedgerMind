@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
 
@@ -28,9 +28,10 @@ def get_summary(
     """Total income / expense / net in the base currency for a date range."""
     q = db.query(Transaction)
     if from_date:
-        q = q.filter(Transaction.created_at >= from_date)
+        q = q.filter(Transaction.txn_date >= from_date)
     if to_date:
-        q = q.filter(Transaction.created_at <= to_date)
+        # exclusive upper bound = next midnight, so same-day txns are included
+        q = q.filter(Transaction.txn_date < to_date + timedelta(days=1))
     if ledger_id:
         q = q.filter(Transaction.ledger_id == ledger_id)
 
@@ -61,13 +62,16 @@ def get_balance(
     db: Session = Depends(get_db),
 ):
     """
-    Per-account current balance (opening balance + transaction flows) in the
-    base currency, scoped to the given user's accounts.
-    Optionally filtered by ledger_id.
+    Per-account current balance (opening balance + transaction flows), labeled
+    with each account's own default_currency, scoped to the given user's
+    accounts. Optionally filtered by ledger_id.
+
+    Note: opening balance is stored in the account's own currency;
+    transaction flows are converted to the base currency. Cross-currency
+    totals should aggregate via base_amount, not by summing these values.
     """
     accounts = db.query(Account).filter(Account.user_id == user_id).all()
     result = []
-    base_currency = settings.BASE_CURRENCY
 
     for account in accounts:
         balance = current_balance(db, account, ledger_id)
@@ -79,7 +83,7 @@ def get_balance(
                 "account_type": account.type,
                 "default_currency": account.default_currency,
                 "balance": float(balance),
-                "balance_currency": base_currency,
+                "balance_currency": account.default_currency,
             }
         )
 
@@ -94,8 +98,8 @@ def get_monthly(
 ):
     """Monthly income and expenses grouped by month for a given year, optionally per ledger."""
     q = db.query(Transaction).filter(
-        Transaction.created_at >= date(year, 1, 1),
-        Transaction.created_at < date(year + 1, 1, 1),
+        Transaction.txn_date >= date(year, 1, 1),
+        Transaction.txn_date < date(year + 1, 1, 1),
     )
     if ledger_id:
         q = q.filter(Transaction.ledger_id == ledger_id)
@@ -107,7 +111,7 @@ def get_monthly(
     }
 
     for tx in transactions:
-        m = tx.created_at.month
+        m = tx.txn_date.month
         if tx.type == TransactionType.income:
             monthly[m]["income"] += tx.base_amount
         elif tx.type == TransactionType.expense:

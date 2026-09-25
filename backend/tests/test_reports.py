@@ -55,8 +55,8 @@ class TestReportsBalance:
         # Opening/manual balance of 100 on the stored column
         account = _make_account(client, "UnifiedBalanceAcc", seeded_user.id, balance="100")
 
-        # Use the base currency so _compute_base_amount does not hit the network
-        base_currency = settings.BASE_CURRENCY
+        # Use the ledger's currency so _compute_base_amount does not hit the network
+        base_currency = seeded_ledger.currency
         for tx_type, amount in (("income", "50"), ("expense", "20")):
             resp = client.post(
                 "/api/v1/transactions/",
@@ -75,4 +75,5 @@ class TestReportsBalance:
         assert resp.status_code == 200
         row = next(r for r in resp.json() if r["account_id"] == account["id"])
         assert row["balance"] == 130.0  # 100 opening + 50 income - 20 expense
-        assert row["balance_currency"] == base_currency
+        # Labeled with the account's own currency, not the global base
+        assert row["balance_currency"] == account["default_currency"] == "CNY"

@@ -32,7 +32,7 @@ def get_habit_profile_tool(user_id: int, ledger_id: int, category_id: int | None
             Transaction.user_id == user_id,
             Transaction.ledger_id == ledger_id,
             Transaction.type == TransactionType.expense,
-            Transaction.created_at >= lookback,
+            Transaction.txn_date >= lookback,
         )
         if category_id:
             q = q.filter(Transaction.category_id == category_id)

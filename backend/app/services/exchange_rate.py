@@ -30,7 +30,7 @@ def get_rate(from_currency: str, to_currency: str) -> Optional[float]:
         return _cache[cache_key]
 
     try:
-        with httpx.Client(timeout=8.0) as client:
+        with httpx.Client(timeout=8.0, follow_redirects=True) as client:
             resp = client.get(
                 FRANKFURTER_URL,
                 params={"from": from_currency, "to": to_currency},

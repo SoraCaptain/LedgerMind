@@ -118,8 +118,8 @@ def get_budget_status_tool(
             db.query(Transaction)
             .filter(
                 Transaction.ledger_id == ledger_id,
-                Transaction.created_at >= start_dt,
-                Transaction.created_at <= end_dt,
+                Transaction.txn_date >= start_dt,
+                Transaction.txn_date <= end_dt,
                 Transaction.type == TransactionType.expense,
             )
             .all()
@@ -207,7 +207,7 @@ def recommend_category_split_tool(
             db.query(Transaction)
             .filter(
                 Transaction.ledger_id == ledger_id,
-                Transaction.created_at >= cutoff,
+                Transaction.txn_date >= cutoff,
                 Transaction.type == TransactionType.expense,
             )
             .all()

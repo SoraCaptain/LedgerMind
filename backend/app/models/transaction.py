@@ -56,6 +56,9 @@ class Transaction(Base):
     # ── existing misc ──
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # ── actual occurrence time of the transaction (may be a past date when
+    #    backfilled, e.g. recording Tuesday's lunch today); defaults to now ──
+    txn_date: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
     # relationships
     category = relationship("Category", foreign_keys=[category_id])

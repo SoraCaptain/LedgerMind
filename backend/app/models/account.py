@@ -36,6 +36,10 @@ class Account(Base):
         Numeric(12, 2), nullable=False, default=Decimal("0.00")
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Manual display order (per user); NULL = never manually ordered →
+    # frontend falls back to alphabetical (pinyin) sort. Set via
+    # POST /accounts/reorder, which renumbers ALL of a user's accounts.
+    sort_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (UniqueConstraint("user_id", "name"),)

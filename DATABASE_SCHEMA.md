@@ -80,7 +80,8 @@
 | merchant | String(120) | nullable | 商户名 |
 | item_lines | JSON | nullable | 行项目 `[{name, qty?, unit_price?, total?, category?}]` |
 | notes | Text | nullable | |
-| created_at | DateTime | NOT NULL, 默认 utcnow | |
+| created_at | DateTime | NOT NULL, 默认 utcnow | 记录录入时间 |
+| txn_date | DateTime | NOT NULL, 默认 utcnow, index（迁移 `b8e5dc879208`，回填自 created_at） | 交易【实际发生】时间；补记过去的消费时写过去的时间。所有按日期过滤/排序/月度分组均用此列 |
 
 ## 7. `budgets` — 月度预算（per-ledger）
 

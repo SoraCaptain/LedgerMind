@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import List, Optional
 
@@ -9,8 +9,14 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database import get_db
 from app.models.account import Account
+from app.models.ledger import Ledger
 from app.models.transaction import Transaction
-from app.schemas.transaction import TransactionCreate, TransactionRead, TransactionUpdate
+from app.schemas.transaction import (
+    TransactionCreate,
+    TransactionRead,
+    TransactionUpdate,
+    normalize_txn_date,
+)
 from app.services.exchange_rate import get_rate
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -55,7 +61,11 @@ def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: 
     if payload.to_account_id and not db.get(Account, payload.to_account_id):
         raise HTTPException(status_code=404, detail="Destination account not found")
 
-    base_currency = settings.BASE_CURRENCY
+    # Base currency = the ledger's currency (same semantics as the agent path;
+    # AGENTS.md: exchange_rate is NULL when currency == ledger.currency).
+    # Global BASE_CURRENCY is only a fallback for a missing ledger.
+    ledger = db.get(Ledger, payload.ledger_id)
+    base_currency = (ledger.currency if ledger and ledger.currency else None) or settings.BASE_CURRENCY
     exchange_rate, base_amount = _compute_base_amount(
         payload.original_amount, payload.currency, payload.exchange_rate, base_currency
     )
@@ -84,6 +94,7 @@ def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: 
         foreign_currency=payload.foreign_currency,
         foreign_currency_rate=payload.foreign_currency_rate,
         notes=payload.notes,
+        txn_date=normalize_txn_date(payload.txn_date) or datetime.utcnow(),
     )
     db.add(tx)
     db.commit()
@@ -127,10 +138,18 @@ def list_transactions(
     if tx_type:
         q = q.filter(Transaction.type == tx_type)
     if from_date:
-        q = q.filter(Transaction.created_at >= from_date)
+        q = q.filter(Transaction.txn_date >= from_date)
     if to_date:
-        q = q.filter(Transaction.created_at <= to_date)
-    return q.order_by(Transaction.created_at.desc()).offset(skip).limit(limit).all()
+        # exclusive upper bound = next midnight, so same-day txns are included
+        q = q.filter(Transaction.txn_date < to_date + timedelta(days=1))
+    # Sort by actual occurrence time; id as tiebreaker so same-day entries
+    # (date-only txn_date = midnight) stay in stable, most-recently-recorded-first order.
+    return (
+        q.order_by(Transaction.txn_date.desc(), Transaction.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
 
 
 @router.get("/{tx_id}", response_model=TransactionRead)
@@ -157,6 +176,10 @@ def update_transaction(
             line.model_dump(exclude_none=True) if hasattr(line, "model_dump") else line
             for line in updates["item_lines"]
         ]
+
+    # Date-only txn_date → fill with the update moment's time-of-day
+    if updates.get("txn_date") is not None:
+        updates["txn_date"] = normalize_txn_date(updates["txn_date"])
 
     # Recalculate base_amount if amount or currency changed
     recalc_fields = {"original_amount", "currency", "exchange_rate"}

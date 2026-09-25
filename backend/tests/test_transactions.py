@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -212,6 +213,73 @@ class TestTransactionCRUD:
         assert Decimal(data["total_income"]) >= Decimal("1000")
         assert Decimal(data["total_expense"]) >= Decimal("300")
         assert "net" in data
+
+
+class TestTxnDate:
+    """txn_date = actual occurrence time (may differ from created_at when
+    backfilling a past expense)."""
+
+    def _create(self, client, account_id, **extra):
+        payload = {
+            "type": "expense",
+            "ledger_id": 1,
+            "account_id": account_id,
+            "original_amount": "42",
+            # ledger currency → no FX fetch (hermetic, no network)
+            "currency": "CNY",
+        }
+        payload.update(extra)
+        r = client.post("/api/v1/transactions/", json=payload)
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    def test_txn_date_defaults_to_now(self, client):
+        acc = _make_account(client, "TxnDateDefault_acc")
+        data = self._create(client, acc["id"])
+        assert data["txn_date"] is not None
+        # recorded now → occurrence date equals the record-entry date
+        assert data["txn_date"][:10] == data["created_at"][:10]
+
+    def test_date_only_txn_date_filled_with_recording_time(self, client):
+        """A date-only txn_date keeps the given date but gets the recording
+        moment's time-of-day (not midnight) — seconds precision."""
+        acc = _make_account(client, "TxnDateTime_acc")
+        data = self._create(client, acc["id"], txn_date="2025-12-15", original_amount="7")
+        assert data["txn_date"].startswith("2025-12-15T")
+        txn_t = datetime.fromisoformat(data["txn_date"])
+        created_t = datetime.fromisoformat(data["created_at"])
+        # time-of-day comes from the recording moment (dates differ by design)
+        txn_tod = datetime.combine(txn_t.date(), txn_t.time())
+        created_tod = datetime.combine(txn_t.date(), created_t.time())
+        assert abs((txn_tod - created_tod).total_seconds()) <= 2
+
+    def test_backdated_txn_filters_and_sorts_by_txn_date(self, client):
+        acc = _make_account(client, "TxnDateFilter_acc")
+        old = self._create(client, acc["id"], txn_date="2025-12-31")
+        new = self._create(client, acc["id"])  # today
+
+        # recorded today, occurred 2025-12-31 → Dec range must match it, not today's
+        r = client.get(
+            f"/api/v1/transactions/?account_id={acc['id']}"
+            "&from_date=2025-12-01&to_date=2025-12-31"
+        )
+        assert r.status_code == 200
+        ids = [t["id"] for t in r.json()]
+        assert old["id"] in ids
+        assert new["id"] not in ids
+
+        # ordering follows txn_date (most recent occurrence first)
+        r = client.get(f"/api/v1/transactions/?account_id={acc['id']}")
+        ids = [t["id"] for t in r.json()]
+        assert ids.index(new["id"]) < ids.index(old["id"])
+
+    def test_monthly_report_groups_by_txn_date(self, client):
+        acc = _make_account(client, "TxnDateMonthly_acc")
+        self._create(client, acc["id"], txn_date="2025-12-15", original_amount="100")
+        r = client.get("/api/v1/reports/monthly?year=2025&ledger_id=1")
+        assert r.status_code == 200
+        months = {m["month"]: m for m in r.json()["months"]}
+        assert months[12]["expense"] == 100.0  # booked into Dec, not this month
 
 
 class TestUpdateTransactionTool:

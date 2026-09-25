@@ -1,6 +1,33 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import {
+  DndContext,
+  PointerSensor,
+  KeyboardSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { api, parseApiError } from '../lib/api';
+
+type Account = {
+  id: number;
+  name: string;
+  type: string;
+  default_currency: string;
+  notes?: string | null;
+  sort_order?: number | null;
+};
 
 type BalanceRow = {
   account_id: number | string;
@@ -21,16 +48,119 @@ function formatAmount(value: number, currency?: string | null): string {
   return currency ? `${value.toLocaleString()} ${currency}` : value.toLocaleString();
 }
 
+/** Display order: manually ordered rows (sort_order 1..N) first, then
+ *  never-ordered rows (NULL) appended in pinyin-alphabetical order. */
+function computeDisplayOrder(accounts: Account[]): Account[] {
+  const manual = accounts
+    .filter((a) => a.sort_order != null)
+    .sort((x, y) => (x.sort_order as number) - (y.sort_order as number));
+  const auto = accounts
+    .filter((a) => a.sort_order == null)
+    .sort((x, y) => x.name.localeCompare(y.name, 'zh'));
+  return [...manual, ...auto];
+}
+
+function SortableAccountRow({
+  account,
+  balance,
+  currency,
+  onDelete,
+}: {
+  account: Account;
+  balance: number | null;
+  currency?: string;
+  onDelete: (id: number) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: account.id,
+  });
+
+  return (
+    <tr
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={`border-t border-border ${isDragging ? 'opacity-60 relative z-10 shadow-lg bg-surface-light' : ''}`}
+    >
+      <td
+        className="w-8 px-2 py-2 text-center text-gray-600 hover:text-gray-300 cursor-grab active:cursor-grabbing select-none"
+        title="拖拽调整顺序"
+        {...attributes}
+        {...listeners}
+      >
+        ⠿
+      </td>
+      <td className="px-3 py-2">
+        <Link to={`/accounts/${account.id}`} className="text-blue-400 hover:text-blue-300 hover:underline" title="查看账户交易详情">
+          {account.name}
+        </Link>
+      </td>
+      <td className="px-3 py-2">{account.type}</td>
+      <td className="px-3 py-2">{account.default_currency}</td>
+      <td className={`px-3 py-2 text-right tabular-nums ${balance !== null && balance < 0 ? 'text-red-400' : ''}`}>
+        {balance !== null ? formatAmount(balance, currency) : <span className="text-gray-500">—</span>}
+      </td>
+      <td className="px-3 py-2">{account.notes}</td>
+      <td className="px-3 py-2"><button className="text-red-400 text-xs" onClick={() => onDelete(account.id)}>🗑</button></td>
+    </tr>
+  );
+}
+
 export function Accounts() {
   const qc = useQueryClient();
-  const { data: accounts } = useQuery<any[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
+  const { data: accounts } = useQuery<Account[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data } = useQuery<BalanceRow[]>({ queryKey: ['balances'], queryFn: () => api.get<BalanceRow[]>('/reports/balance') });
-  const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', notes: '' });
+  const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '' });
+  const [error, setError] = useState<string | null>(null);
+  const nameInvalid = form.name.trim() === '';
+  const balanceInvalid = form.balance.trim() !== '' && !Number.isFinite(Number(form.balance));
 
-  const create = useMutation({ mutationFn: (b: any) => api.post('/accounts/', b), onSuccess: () => { qc.invalidateQueries({ queryKey: ['accounts'] }); qc.invalidateQueries({ queryKey: ['balances'] }); setForm({ name: '', type: 'bank', default_currency: 'HKD', notes: '' }); } });
+  const create = useMutation({
+    mutationFn: (b: any) => api.post('/accounts/', b),
+    onSuccess: () => {
+      setError(null);
+      qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['balances'] });
+      setForm({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '' });
+    },
+    onError: (e) => setError(parseApiError(e)),
+  });
   const del = useMutation({ mutationFn: (id: number) => api.del(`/accounts/${id}`), onSuccess: () => { qc.invalidateQueries({ queryKey: ['accounts'] }); qc.invalidateQueries({ queryKey: ['balances'] }); } });
 
+  const reorder = useMutation({
+    mutationFn: (accountIds: number[]) => api.post<Account[]>('/accounts/reorder', { account_ids: accountIds }),
+    onSuccess: (data) => qc.setQueryData(['accounts'], data),
+    onError: () => qc.invalidateQueries({ queryKey: ['accounts'] }),
+  });
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const ordered = useMemo(() => computeDisplayOrder(accounts ?? []), [accounts]);
+  const hasManualOrder = (accounts ?? []).some((a: Account) => a.sort_order != null);
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIndex = ordered.findIndex((a) => a.id === active.id);
+    const newIndex = ordered.findIndex((a) => a.id === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+    const next = arrayMove(ordered, oldIndex, newIndex);
+    // Optimistic: renumber the full list 1..N before the server round-trip.
+    qc.setQueryData(['accounts'], next.map((a, i) => ({ ...a, sort_order: i + 1 })));
+    reorder.mutate(next.map((a) => a.id));
+  };
+
+  const resetToAlphabetical = () => {
+    qc.setQueryData(['accounts'], (old: Account[] | undefined) =>
+      old?.map((a) => ({ ...a, sort_order: null })),
+    );
+    reorder.mutate([]);
+  };
+
   const types = ['bank', 'alipay', 'wechat', 'cash', 'credit_card', 'debit_card', 'savings_card', 'investment', 'other'];
+  const currencies = ['HKD', 'CNY', 'JPY', 'TWD', 'USD'];
 
   const balanceRows: BalanceRow[] = Array.isArray(data) ? data : [];
   const balanceByAccount = new Map<string, { balance: number; currency?: string }>();
@@ -40,59 +170,100 @@ export function Accounts() {
     balanceByAccount.set(String(row.account_id), { balance, currency: row.balance_currency || undefined });
   }
 
-  const totalCurrency = balanceRows.map(r => r.balance_currency).find(c => !!c);
-  const total = [...balanceByAccount.values()].reduce((sum, r) => sum + r.balance, 0);
+  // Totals per currency — balances are labeled with each account's own
+  // default_currency, so summing across currencies would be meaningless.
+  const totalsByCurrency = new Map<string, number>();
+  for (const { balance, currency } of balanceByAccount.values()) {
+    const key = currency || '—';
+    totalsByCurrency.set(key, (totalsByCurrency.get(key) ?? 0) + balance);
+  }
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">🏦 Accounts</h2>
-      {balanceRows.length > 0 && (
-        <div className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-          <p className="text-sm text-gray-400">Total</p>
-          <p className={`text-2xl font-bold ${total < 0 ? 'text-red-400' : 'text-gray-100'}`}>{formatAmount(total, totalCurrency)}</p>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold">🏦 Accounts</h2>
+        {hasManualOrder && (
+          <button
+            className="px-3 py-1.5 border border-border rounded text-xs text-gray-300 hover:text-gray-100 hover:border-gray-500"
+            title="清除手动排序，恢复按名称字母/拼音顺序"
+            onClick={resetToAlphabetical}
+          >
+            ↕ 重置为字母序
+          </button>
+        )}
+      </div>
+      {totalsByCurrency.size > 0 && (
+        <div className="flex flex-wrap gap-3">
+          {[...totalsByCurrency.entries()].map(([currency, total]) => (
+            <div key={currency} className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
+              <p className="text-sm text-gray-400">Total ({currency})</p>
+              <p className={`text-2xl font-bold ${total < 0 ? 'text-red-400' : 'text-gray-100'}`}>{formatAmount(total, currency)}</p>
+            </div>
+          ))}
         </div>
       )}
       <div className="overflow-x-auto border border-border rounded-lg">
-        <table className="w-full text-sm">
-          <thead className="bg-surface-muted">
-            <tr>
-              {['ID', 'Name', 'Type', 'Currency', 'Balance', 'Notes', ''].map((c, i) => (
-                <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Balance' ? 'text-right' : 'text-left'}`}>{c}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {(accounts || []).map((a: any) => {
-              const entry = balanceByAccount.get(String(a.id));
-              return (
-                <tr key={a.id} className="border-t border-border">
-                  <td className="px-3 py-2">{a.id}</td>
-                  <td className="px-3 py-2">{a.name}</td>
-                  <td className="px-3 py-2">{a.type}</td>
-                  <td className="px-3 py-2">{a.default_currency}</td>
-                  <td className={`px-3 py-2 text-right tabular-nums ${entry && entry.balance < 0 ? 'text-red-400' : ''}`}>
-                    {entry ? formatAmount(entry.balance, entry.currency) : <span className="text-gray-500">—</span>}
-                  </td>
-                  <td className="px-3 py-2">{a.notes}</td>
-                  <td className="px-3 py-2"><button className="text-red-400 text-xs" onClick={() => del.mutate(a.id)}>🗑</button></td>
-                </tr>
-              );
-            })}
-            {accounts && accounts.length === 0 && (
-              <tr className="border-t border-border"><td colSpan={7} className="px-3 py-2 text-gray-500">No accounts.</td></tr>
-            )}
-          </tbody>
-        </table>
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+          <table className="w-full text-sm">
+            <thead className="bg-surface-muted">
+              <tr>
+                {['', 'Name', 'Type', 'Currency', 'Balance', 'Notes', ''].map((c, i) => (
+                  <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Balance' ? 'text-right' : 'text-left'}`}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <SortableContext items={ordered.map((a) => a.id)} strategy={verticalListSortingStrategy}>
+                {ordered.map((a) => {
+                  const entry = balanceByAccount.get(String(a.id));
+                  return (
+                    <SortableAccountRow
+                      key={a.id}
+                      account={a}
+                      balance={entry ? entry.balance : null}
+                      currency={entry?.currency}
+                      onDelete={(id) => del.mutate(id)}
+                    />
+                  );
+                })}
+              </SortableContext>
+              {accounts && accounts.length === 0 && (
+                <tr className="border-t border-border"><td colSpan={7} className="px-3 py-2 text-gray-500">No accounts.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </DndContext>
       </div>
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Add Account</summary>
         <div className="mt-4 grid grid-cols-2 gap-3">
           <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
           <select className="bg-surface border border-border rounded px-3 py-1.5 text-sm" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value }))}>{types.map(t => <option key={t} value={t}>{t}</option>)}</select>
-          <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Currency (HKD)" value={form.default_currency} onChange={e => setForm(f => ({ ...f, default_currency: e.target.value }))} />
+          <select className="bg-surface border border-border rounded px-3 py-1.5 text-sm" value={form.default_currency} onChange={e => setForm(f => ({ ...f, default_currency: e.target.value }))}>
+            {currencies.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <input
+            className={`bg-surface border rounded px-3 py-1.5 text-sm ${balanceInvalid ? 'border-red-500' : 'border-border'}`}
+            type="number" step="0.01" placeholder="Initial balance (0)" value={form.balance}
+            onChange={e => setForm(f => ({ ...f, balance: e.target.value }))}
+          />
           <input className="bg-surface border border-border rounded px-3 py-1.5 text-sm" placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
         </div>
-        <button className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium" onClick={() => create.mutate(form)}>Create</button>
+        <div className="mt-4 flex items-center gap-3">
+          <button
+            className={`px-4 py-2 rounded text-sm font-medium ${nameInvalid || balanceInvalid ? 'bg-blue-600/40 text-gray-300 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-500'}`}
+            disabled={nameInvalid || balanceInvalid}
+            onClick={() => {
+              const { balance, ...rest } = form;
+              create.mutate({ ...rest, balance: balance.trim() === '' ? 0 : Number(balance) });
+            }}
+          >
+            Create
+          </button>
+          {nameInvalid && <span className="text-xs text-gray-500">Name is required</span>}
+          {balanceInvalid && <span className="text-xs text-gray-500">Balance must be a number</span>}
+          {error && <span className="text-xs text-red-400">{error}</span>}
+        </div>
       </details>
     </div>
   );

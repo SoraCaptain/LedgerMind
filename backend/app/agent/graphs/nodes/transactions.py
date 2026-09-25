@@ -1,6 +1,7 @@
 """Transaction handler nodes — record (with HITL + currency-mismatch flow), query, update/delete."""
 
 import json
+from datetime import datetime
 from decimal import Decimal
 
 from app.agent.graphs.resolvers import (
@@ -8,6 +9,7 @@ from app.agent.graphs.resolvers import (
     _resolve_account,
     _resolve_category,
 )
+from app.agent.graphs.utils import _parse_txn_date
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import (
     _compute_base,
@@ -142,6 +144,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         foreign_cur = cur if cur != ledger_currency else None
         foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
 
+        # Actual occurrence time — the classifier resolves relative dates
+        # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now.
+        txn_dt = _parse_txn_date(data.get("date"))
+
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
             user_id=state.get("user_id"),
@@ -150,12 +156,15 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
             title=data.get("title"), merchant=data.get("merchant"), notes=data.get("notes"),
             foreign_currency=foreign_cur, foreign_currency_rate=foreign_rate,
+            txn_date=txn_dt,
         )
         db.add(tx)
         db.commit()
         db.refresh(tx)
 
         reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '其它'} · {amt} {cur}"
+        if txn_dt is not None and txn_dt.date() < datetime.utcnow().date():
+            reply += f"\n📅 交易日期 {txn_dt.strftime('%Y-%m-%d')}"
         if to_account is not None:
             reply += f"\n{account.name} → {to_account.name}"
         if cur != ledger_currency:

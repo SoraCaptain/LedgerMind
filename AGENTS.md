@@ -66,6 +66,7 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 | `foreign_currency` (char 3 nullable) | Set when txn currency ≠ ledger currency; NULL otherwise |
 | `foreign_currency_rate` (Numeric nullable) | Rate between foreign currency and ledger currency; NULL otherwise |
 | `exchange_rate` (Numeric nullable) | NULL when currency == ledger.currency (was 1.000000 before) |
+| `txn_date` (DateTime NOT NULL, default now, indexed) | Actual occurrence time of the txn (backdated entries keep the past date); `created_at` is only the record-entry time. All date filtering/sorting/monthly grouping uses `txn_date` (migration `b8e5dc879208`) |
 
 ## Development commands
 

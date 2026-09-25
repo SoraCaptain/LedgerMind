@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime, timezone
 
 
 def _safe_json(text: str) -> dict:
@@ -22,6 +23,27 @@ def _safe_json(text: str) -> dict:
         except json.JSONDecodeError:
             pass
     return {}
+
+
+def _parse_txn_date(raw) -> datetime | None:
+    """Parse the LLM-extracted actual occurrence date of a transaction.
+
+    Accepts ISO "YYYY-MM-DD" or full datetime (naive or tz-aware; aware values
+    are converted to naive UTC to match the rest of the app). Returns None for
+    missing/invalid input so callers fall back to "now" (the column default).
+    """
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in ("null", "none"):
+        return None
+    try:
+        parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 # Natural-language currency aliases users may type instead of a 3-letter code

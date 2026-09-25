@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, field_validator
 
@@ -40,8 +40,17 @@ class AccountUpdate(BaseModel):
         return v.upper() if v else v
 
 
+class AccountReorder(BaseModel):
+    """Full-list reorder: listed ids get sort_order = 1..N (in list order);
+    any of the user's accounts NOT listed are reset to NULL (back to the
+    alphabetical default). An empty list resets everything to NULL."""
+
+    account_ids: List[int] = []
+
+
 class AccountRead(AccountBase):
     id: int
+    sort_order: Optional[int] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

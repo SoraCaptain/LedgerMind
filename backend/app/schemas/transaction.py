@@ -7,6 +7,22 @@ from pydantic import BaseModel, field_validator, model_validator
 from app.models.transaction import TransactionType
 
 
+def normalize_txn_date(dt: Optional[datetime]) -> Optional[datetime]:
+    """Fill date-only txn_date (exactly midnight) with the recording time-of-day.
+
+    A date-only value ("2026-09-24") parses to midnight, meaning the time of
+    day is unknown; use the recording moment's clock time (naive UTC, matching
+    created_at) so intra-day ordering and display are precise to the second.
+    Values that already carry a time component are returned unchanged.
+    """
+    if dt is None:
+        return None
+    if (dt.hour, dt.minute, dt.second, dt.microsecond) == (0, 0, 0, 0):
+        now = datetime.utcnow().replace(microsecond=0)
+        return dt.replace(hour=now.hour, minute=now.minute, second=now.second)
+    return dt
+
+
 class ItemLine(BaseModel):
     """A single line item from a receipt / invoice."""
     name: str
@@ -33,6 +49,8 @@ class TransactionCreate(BaseModel):
     # ── cross-currency markers (NEW) ──
     foreign_currency: Optional[str] = None
     foreign_currency_rate: Optional[Decimal] = None
+    # ── actual occurrence time; defaults to now when omitted ──
+    txn_date: Optional[datetime] = None
     # ── existing ──
     notes: Optional[str] = None
 
@@ -73,6 +91,8 @@ class TransactionUpdate(BaseModel):
     # ── cross-currency ──
     foreign_currency: Optional[str] = None
     foreign_currency_rate: Optional[Decimal] = None
+    # ── actual occurrence time ──
+    txn_date: Optional[datetime] = None
     # ── existing ──
     notes: Optional[str] = None
 
@@ -105,6 +125,8 @@ class TransactionRead(BaseModel):
     # ── cross-currency ──
     foreign_currency: Optional[str] = None
     foreign_currency_rate: Optional[Decimal] = None
+    # ── actual occurrence time of the transaction ──
+    txn_date: Optional[datetime] = None
     # ── existing ──
     notes: Optional[str] = None
     created_at: datetime

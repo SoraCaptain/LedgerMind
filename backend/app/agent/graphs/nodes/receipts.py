@@ -10,7 +10,7 @@ from app.agent.graphs.resolvers import (
     _resolve_account,
     _resolve_category,
 )
-from app.agent.graphs.utils import _safe_json
+from app.agent.graphs.utils import _parse_txn_date, _safe_json
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _compute_base, _get_session
@@ -171,6 +171,9 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
 
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
 
+        # Actual occurrence time from the receipt (prompt extracts YYYY-MM-DD)
+        txn_dt = _parse_txn_date(fields.get("date"))
+
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
             user_id=state.get("user_id"),
@@ -178,6 +181,7 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
             title=fields.get("title"), merchant=fields.get("merchant"), notes=fields.get("notes"),
             item_lines=fields.get("item_lines"),
+            txn_date=txn_dt,
         )
         db.add(tx)
         db.commit()

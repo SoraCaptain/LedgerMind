@@ -1,6 +1,7 @@
 """Intent classification node — LLM prompt + node implementation."""
 
 import json
+from datetime import datetime
 
 from app.agent.graphs.resolvers import _build_entity_context
 from app.agent.graphs.utils import _safe_json
@@ -10,15 +11,16 @@ from app.agent.state import LedgerGraphState
 INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 根据用户输入和上下文，输出 JSON 识别意图。
 
-当前上下文：账本 {ledger_name} ({ledger_currency})，对话历史 {history}
+当前上下文：今天是 {today}（今天为星期{weekday_cn}），账本 {ledger_name} ({ledger_currency})，对话历史 {history}
 
 已知实体（实时查询，供模糊匹配参考）：
 {known_entities}
 
 {resume_context}
 支持的意图及 data 字段：
-1. record_transaction → {{"type":"expense|income|transfer","amount":数字,"currency":"货币码","category":"分类","account":"账户","to_account":"转入账户","title":"摘要","merchant":"商家","notes":"备注"}}
+1. record_transaction → {{"type":"expense|income|transfer","amount":数字,"currency":"货币码","category":"分类","account":"账户","to_account":"转入账户","title":"摘要","merchant":"商家","notes":"备注","date":null}}
    若用户货币(detected_currency)≠账本货币→设currency_mismatch=true，保持用户货币不变。
+   date 是交易【实际发生日期】YYYY-MM-DD：用户提到过去的日期（如"昨天""前天""上周二""8月3号"）时，根据上面的今天日期换算成绝对日期填入；今天或未提及则填null。
 
 2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
 3. report_summary → {{"period":"today|week|month|year"}}
@@ -73,6 +75,8 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     else:
         resume_context = ""
     prompt = INTENT_PROMPT.format(
+        today=datetime.utcnow().strftime("%Y-%m-%d"),
+        weekday_cn="一二三四五六日"[datetime.utcnow().weekday()],
         ledger_name=state.get("current_ledger_name", ""),
         ledger_currency=state.get("current_ledger_currency", "HKD"),
         history=history,

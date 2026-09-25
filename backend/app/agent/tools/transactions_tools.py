@@ -14,6 +14,7 @@ from app.models.account import Account
 from app.models.ledger import Ledger
 from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
+from app.schemas.transaction import normalize_txn_date
 from app.services.exchange_rate import get_rate
 
 
@@ -51,6 +52,7 @@ def record_transaction(
     notes: str | None = None,
     foreign_currency: str | None = None,
     foreign_currency_rate: float | None = None,
+    txn_date: str | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     """
@@ -60,6 +62,9 @@ def record_transaction(
     tx_type must be one of: expense, income, transfer.
     When currency differs from the ledger currency, set foreign_currency and foreign_currency_rate.
     For transfers, a to_account_id is required.
+    txn_date is the ACTUAL occurrence time (ISO string "YYYY-MM-DD" or full datetime).
+    Set it when the user mentions when it happened (e.g. "昨天", "上周二", "8月3号");
+    omit it (None) when recording something that just happened.
     """
     db = _get_session()
     try:
@@ -78,6 +83,12 @@ def record_transaction(
         amount = Decimal(str(original_amount))
         er = Decimal(str(exchange_rate)) if exchange_rate else None
         fxr = Decimal(str(foreign_currency_rate)) if foreign_currency_rate else None
+        parsed_txn_date = None
+        if txn_date:
+            try:
+                parsed_txn_date = datetime.fromisoformat(txn_date)
+            except ValueError:
+                return json.dumps({"error": f"Invalid txn_date format: {txn_date!r} (expect ISO YYYY-MM-DD or datetime)"})
 
         computed_rate, base_amount = _compute_base(amount, currency.upper(), ledger.currency, er)
 
@@ -99,6 +110,7 @@ def record_transaction(
             notes=notes,
             foreign_currency=foreign_currency.upper() if foreign_currency else None,
             foreign_currency_rate=fxr,
+            txn_date=normalize_txn_date(parsed_txn_date),
         )
         db.add(tx)
         db.commit()
@@ -127,7 +139,8 @@ def query_transactions(
     Query transactions with optional filters. Returns recent transactions sorted by date desc.
 
     Use this tool when the user wants to see their transaction history, search for specific transactions,
-    or filter by date range, account, category, or type.
+    or filter by date range, account, category, or type. Date filters match the actual
+    transaction occurrence time (txn_date), not the time it was recorded.
     """
     db = _get_session()
     try:
@@ -143,11 +156,15 @@ def query_transactions(
         if tx_type:
             q = q.filter(Transaction.type == tx_type)
         if from_date:
-            q = q.filter(Transaction.created_at >= datetime.fromisoformat(from_date))
+            q = q.filter(Transaction.txn_date >= datetime.fromisoformat(from_date))
         if to_date:
-            q = q.filter(Transaction.created_at <= datetime.fromisoformat(to_date))
+            q = q.filter(Transaction.txn_date <= datetime.fromisoformat(to_date))
 
-        txs = q.order_by(Transaction.created_at.desc()).limit(min(limit, 50)).all()
+        txs = (
+            q.order_by(Transaction.txn_date.desc(), Transaction.id.desc())
+            .limit(min(limit, 50))
+            .all()
+        )
         result = [
             {
                 "id": t.id,
@@ -158,6 +175,7 @@ def query_transactions(
                 "base_currency": t.base_currency,
                 "title": t.title,
                 "merchant": t.merchant,
+                "txn_date": t.txn_date.isoformat() if t.txn_date else None,
                 "created_at": t.created_at.isoformat() if t.created_at else None,
             }
             for t in txs
@@ -178,9 +196,12 @@ def update_transaction(
     description: str | None = None,
     merchant: str | None = None,
     notes: str | None = None,
+    txn_date: str | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
-    """Update fields on an existing transaction. Pass only the fields you want to change."""
+    """Update fields on an existing transaction. Pass only the fields you want to change.
+    txn_date is the actual occurrence time (ISO "YYYY-MM-DD" or full datetime), e.g. to fix
+    a transaction recorded with the wrong date."""
     db = _get_session()
     try:
         tx = db.get(Transaction, tx_id)
@@ -210,6 +231,11 @@ def update_transaction(
             tx.merchant = merchant
         if notes is not None:
             tx.notes = notes
+        if txn_date is not None:
+            try:
+                tx.txn_date = normalize_txn_date(datetime.fromisoformat(txn_date))
+            except ValueError:
+                return json.dumps({"error": f"Invalid txn_date format: {txn_date!r} (expect ISO YYYY-MM-DD or datetime)"})
 
         db.commit()
         db.refresh(tx)

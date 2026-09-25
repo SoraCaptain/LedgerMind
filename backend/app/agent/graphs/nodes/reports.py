@@ -30,7 +30,7 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
     try:
         q = db.query(Transaction).filter(Transaction.ledger_id == state.get("current_ledger_id"))
         if start:
-            q = q.filter(Transaction.created_at >= start)
+            q = q.filter(Transaction.txn_date >= start)
         txs = q.all()
         inc = sum(float(t.base_amount) for t in txs if t.type == TransactionType.income)
         exp = sum(float(t.base_amount) for t in txs if t.type == TransactionType.expense)
@@ -58,8 +58,8 @@ async def report_period_node(state: LedgerGraphState) -> dict:
 
         q = db.query(Transaction).filter(
             Transaction.ledger_id == state.get("current_ledger_id"),
-            Transaction.created_at >= start_dt,
-            Transaction.created_at <= end_dt,
+            Transaction.txn_date >= start_dt,
+            Transaction.txn_date <= end_dt,
         )
         txs = q.all()
 

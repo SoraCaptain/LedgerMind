@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { fmtDateTime } from '../lib/utils';
 
 export function Transactions() {
   const qc = useQueryClient();
@@ -8,7 +9,7 @@ export function Transactions() {
   const params = new URLSearchParams({ limit: '200', ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) }).toString();
   const { data: txs } = useQuery<any[]>({ queryKey: ['txs', params], queryFn: () => api.get(`/transactions/?${params}`) });
 
-  const [form, setForm] = useState({ type: 'expense', ledger_id: '', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '' });
+  const [form, setForm] = useState({ type: 'expense', ledger_id: '', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '', txn_date: new Date().toISOString().slice(0, 10) });
   const { data: accounts } = useQuery<any[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data: categories } = useQuery<any[]>({ queryKey: ['categories'], queryFn: () => api.get('/categories/?user_id=1') });
   const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/?user_id=1') });
@@ -22,7 +23,7 @@ export function Transactions() {
 
   const createTx = useMutation({
     mutationFn: (body: any) => api.post('/transactions/', body),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['txs'] }); setForm(f => ({ ...f, original_amount: '', title: '', merchant: '', notes: '' })); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['txs'] }); setForm(f => ({ ...f, original_amount: '', title: '', merchant: '', notes: '', txn_date: new Date().toISOString().slice(0, 10) })); },
   });
 
   const deleteTx = useMutation({
@@ -48,11 +49,11 @@ export function Transactions() {
       {/* Transaction list */}
       <div className="overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
-          <thead className="bg-surface-muted"><tr>{['ID', 'Type', 'Amount', 'Currency', 'Base', 'Account', 'Title', 'Date', ''].map((c, i) => <th key={i} className="text-left px-3 py-2 text-gray-400">{c}</th>)}</tr></thead>
+          <thead className="bg-surface-muted"><tr>{['ID', 'Type', 'Amount', 'Currency', 'Base', 'Account', 'Title', 'Time', ''].map((c, i) => <th key={i} className="text-left px-3 py-2 text-gray-400">{c}</th>)}</tr></thead>
           <tbody>
             {(txs || []).map((t: any) => (
               <tr key={t.id} className="border-t border-border hover:bg-surface-light/50">
-                <td className="px-3 py-2">{t.id}</td><td className="px-3 py-2">{t.type}</td><td className="px-3 py-2">{t.original_amount}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2">{t.base_amount}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400">{t.created_at?.slice(0, 10)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
+                <td className="px-3 py-2">{t.id}</td><td className="px-3 py-2">{t.type}</td><td className="px-3 py-2">{t.original_amount}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2">{t.base_amount}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtDateTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs" onClick={() => deleteTx.mutate(t.id)}>🗑</button></td>
               </tr>
             ))}
           </tbody>
@@ -71,9 +72,10 @@ export function Transactions() {
           <Select label="Category" value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
           <Input label="Title" value={form.title} onChange={(v) => setForm(f => ({ ...f, title: v }))} />
           <Input label="Merchant" value={form.merchant} onChange={(v) => setForm(f => ({ ...f, merchant: v }))} />
+          <Input label="Date" value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />
           <Input label="Notes" value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
         </div>
-        <button className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate(form)}>Record</button>
+        <button className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, txn_date: form.txn_date || undefined })}>Record</button>
       </details>
     </div>
   );

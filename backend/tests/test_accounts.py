@@ -194,3 +194,108 @@ class TestListAccountsTool:
 def test_adjust_balance_routes_to_tool_node():
     from app.agent.graphs.ledger_graph import route_by_intent
     assert route_by_intent({"intent": "adjust_balance"}) == "tool_node"
+
+
+class TestReorderAccounts:
+    def test_reorder_sets_sequential_orders(self, client):
+        a = _make_account(client, name="ReorderA")
+        b = _make_account(client, name="ReorderB")
+        c = _make_account(client, name="ReorderC")
+
+        resp = client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [c["id"], a["id"], b["id"]]},
+        )
+        assert resp.status_code == 200, resp.text
+        by_name = {r["name"]: r["sort_order"] for r in resp.json()
+                   if r["name"] in {"ReorderA", "ReorderB", "ReorderC"}}
+        assert by_name == {"ReorderC": 1, "ReorderA": 2, "ReorderB": 3}
+
+    def test_list_returns_manual_order_first(self, client):
+        a = _make_account(client, name="OrderListA")
+        b = _make_account(client, name="OrderListB")
+        client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [b["id"], a["id"]]},
+        )
+        resp = client.get("/api/v1/accounts/")
+        names = [r["name"] for r in resp.json() if r["name"].startswith("OrderList")]
+        assert names == ["OrderListB", "OrderListA"]
+
+    def test_new_account_has_null_sort_order(self, client):
+        acc = _make_account(client, name="NoOrderAcc")
+        resp = client.get(f"/api/v1/accounts/{acc['id']}")
+        assert resp.json()["sort_order"] is None
+
+    def test_create_ignores_sort_order_injection(self, client):
+        resp = client.post(
+            "/api/v1/accounts/",
+            json={
+                "name": "InjectedOrder",
+                "type": "bank",
+                "default_currency": "CNY",
+                "sort_order": 999,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["sort_order"] is None
+
+    def test_unlisted_accounts_reset_to_null(self, client):
+        a = _make_account(client, name="KeepA")
+        b = _make_account(client, name="KeepB")
+        c = _make_account(client, name="DropC")
+        client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [a["id"], b["id"], c["id"]]},
+        )
+        # Now only b stays ordered; a and c fall back to NULL
+        resp = client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [b["id"]]},
+        )
+        assert resp.status_code == 200
+        by_name = {r["name"]: r["sort_order"] for r in resp.json()
+                   if r["name"] in {"KeepA", "KeepB", "DropC"}}
+        assert by_name == {"KeepA": None, "KeepB": 1, "DropC": None}
+
+    def test_empty_list_resets_all_to_null(self, client):
+        a = _make_account(client, name="ResetA")
+        b = _make_account(client, name="ResetB")
+        client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [a["id"], b["id"]]},
+        )
+        resp = client.post("/api/v1/accounts/reorder", json={"account_ids": []})
+        assert resp.status_code == 200
+        by_name = {r["name"]: r["sort_order"] for r in resp.json()
+                   if r["name"] in {"ResetA", "ResetB"}}
+        assert by_name == {"ResetA": None, "ResetB": None}
+
+    def test_nonexistent_account_returns_404(self, client):
+        acc = _make_account(client, name="NotFoundOrder")
+        resp = client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [acc["id"], 999999]},
+        )
+        assert resp.status_code == 404
+
+    def test_other_users_account_returns_404(self, client):
+        own = _make_account(client, name="OwnAcc")
+        other = client.post(
+            "/api/v1/accounts/?user_id=2",
+            json={"name": "OtherUserAcc", "type": "bank", "default_currency": "CNY"},
+        )
+        assert other.status_code == 201, other.text
+        resp = client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [own["id"], other.json()["id"]]},
+        )
+        assert resp.status_code == 404
+
+    def test_duplicate_ids_rejected(self, client):
+        acc = _make_account(client, name="DupAcc")
+        resp = client.post(
+            "/api/v1/accounts/reorder",
+            json={"account_ids": [acc["id"], acc["id"]]},
+        )
+        assert resp.status_code == 422

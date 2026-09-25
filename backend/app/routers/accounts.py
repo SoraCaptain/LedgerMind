@@ -8,7 +8,7 @@ from app.database import get_db
 from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
-from app.schemas.account import AccountCreate, AccountRead, AccountUpdate
+from app.schemas.account import AccountCreate, AccountRead, AccountReorder, AccountUpdate
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -17,7 +17,17 @@ logger = structlog.get_logger()
 
 @router.get("/", response_model=List[AccountRead])
 def list_accounts(user_id: int = Query(1), skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return db.query(Account).filter(Account.user_id == user_id).offset(skip).limit(limit).all()
+    # sort_order first (manual order), NULLs last — the NULL tail keeps its
+    # DB order; the frontend applies the pinyin name sort on top (PG's default
+    # collation can't do pinyin).
+    return (
+        db.query(Account)
+        .filter(Account.user_id == user_id)
+        .order_by(Account.sort_order.is_(None), Account.sort_order, Account.id)
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
 
 
 @router.post("/", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
@@ -36,6 +46,44 @@ def create_account(payload: AccountCreate, user_id: int = Query(1), db: Session 
     db.refresh(account)
     logger.info("account_created", account_id=account.id, user_id=user_id, name=account.name)
     return account
+
+
+@router.post("/reorder", response_model=List[AccountRead])
+def reorder_accounts(
+    payload: AccountReorder, user_id: int = Query(1), db: Session = Depends(get_db)
+):
+    """Persist a manual display order for the user's accounts.
+
+    Full-list semantics: listed ids become sort_order 1..N; the user's
+    accounts missing from the list are reset to NULL (alphabetical tail).
+    An empty list resets everything to the alphabetical default.
+    """
+    account_ids = payload.account_ids
+    if len(set(account_ids)) != len(account_ids):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="account_ids contains duplicates",
+        )
+    accounts = db.query(Account).filter(Account.user_id == user_id).all()
+    by_id = {a.id: a for a in accounts}
+    for acc_id in account_ids:
+        if acc_id not in by_id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Account {acc_id} not found for user {user_id}",
+            )
+    for idx, acc_id in enumerate(account_ids, start=1):
+        by_id[acc_id].sort_order = idx
+    listed = set(account_ids)
+    for account in accounts:
+        if account.id not in listed:
+            account.sort_order = None
+    db.commit()
+    logger.info("accounts_reordered", user_id=user_id, count=len(account_ids))
+    return sorted(
+        accounts,
+        key=lambda a: (a.sort_order is None, a.sort_order or 0, a.id),
+    )
 
 
 @router.get("/{account_id}", response_model=AccountRead)
