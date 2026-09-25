@@ -55,7 +55,7 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:-ledger}@postgres:5432/${POSTGRES_DB:-ledgerdb}
       SIGNAL_API_URL: http://signal-cli:8080
-      LLM_API_URL: http://10.6.88.13:8002/v1
+      LLM_API_URL: http://10.6.88.13:8003/v1
     ports:
       - "8000:8000"
     networks:

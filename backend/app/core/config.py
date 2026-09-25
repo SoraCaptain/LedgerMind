@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     SIGNAL_API_URL: str = "http://signal-cli:8080"
     SIGNAL_PHONE_NUMBER: str = ""
 
-    LLM_API_URL: str = "http://10.6.88.13:8002/v1"
+    LLM_API_URL: str = "http://10.6.88.13:8003/v1"
     LLM_API_KEY: str = ""   # online token APIs; empty = no auth (local vLLM)
     LLM_MODEL: str = ""     # model name for the Signal webhook fallback path
 
