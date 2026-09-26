@@ -3,10 +3,13 @@ const TOKEN_KEY = 'lm_token';
 
 async function request<T = unknown>(url: string, options?: RequestInit): Promise<T> {
   const token = localStorage.getItem(TOKEN_KEY);
+  // FormData must NOT get an explicit Content-Type — the browser sets the
+  // multipart boundary itself
+  const isForm = options?.body instanceof FormData;
   const res = await fetch(`${BASE}${url}`, {
     ...options,
     headers: {
-      'Content-Type': 'application/json',
+      ...(isForm ? {} : { 'Content-Type': 'application/json' }),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options?.headers,
     },
@@ -24,6 +27,7 @@ export const api = {
   post: <T = unknown>(url: string, body: unknown) => request<T>(url, { method: 'POST', body: JSON.stringify(body) }),
   put: <T = unknown>(url: string, body: unknown) => request<T>(url, { method: 'PUT', body: JSON.stringify(body) }),
   del: (url: string) => request(url, { method: 'DELETE' }),
+  upload: <T = unknown>(url: string, form: FormData) => request<T>(url, { method: 'POST', body: form }),
 };
 
 /** Extract a human-readable message from a request() Error.

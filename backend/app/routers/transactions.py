@@ -11,6 +11,8 @@ from app.database import get_db
 from app.models.account import Account
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
+from app.models.txn_attachment import TxnAttachment
+from app.services import attachment_storage
 from app.schemas.transaction import (
     TransactionCreate,
     TransactionRead,
@@ -252,6 +254,14 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_db)):
     tx = db.get(Transaction, tx_id)
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    # attachments: rows go with the txn (plain FK, no DB cascade), files after
+    keys = [
+        row[0] for row in db.query(TxnAttachment.storage_key)
+        .filter(TxnAttachment.txn_id == tx_id).all()
+    ]
+    db.query(TxnAttachment).filter(TxnAttachment.txn_id == tx_id).delete(synchronize_session=False)
     db.delete(tx)
     db.commit()
-    logger.info("transaction_deleted", tx_id=tx_id)
+    for key in keys:
+        attachment_storage.delete_files(key)
+    logger.info("transaction_deleted", tx_id=tx_id, attachments_removed=len(keys))

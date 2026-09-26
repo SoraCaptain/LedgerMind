@@ -122,6 +122,7 @@ app.add_middleware(
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 from app.routers import accounts, categories, transactions, reports, signal_webhook, users, ledgers, budgets  # noqa: E402
+from app.routers import attachments as attachments_router  # noqa: E402
 from app.routers.auth import router as auth_router  # noqa: E402
 from app.routers.currencies import router as currencies_router  # noqa: E402
 from app.routers.agent import router as agent_router  # noqa: E402
@@ -139,6 +140,7 @@ app.include_router(ledgers.router, prefix="/api/v1")
 app.include_router(budgets.router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
 app.include_router(upload_router, prefix="/api/v1")
+app.include_router(attachments_router.router, prefix="/api/v1")
 
 
 # ── Health check ─────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pencil, Plus } from 'lucide-react';
 import { TypeBadge } from '../../routes/dashboard';
+import { api, parseApiError } from '../../lib/api';
 import { toLocalDate } from '../../lib/utils';
 
 // ── Shared form primitives (used by the add/edit transaction dialogs) ──
@@ -62,6 +63,46 @@ export function EditTxDialog({ tx, ledgers, saving, error, onSave, onClose }: {
   const [notes, setNotes] = useState(tx.notes || '');
   const [ledgerId, setLedgerId] = useState(tx.ledger_id != null ? String(tx.ledger_id) : '');
 
+  // ── image attachments (0-3, saved immediately — not tied to 保存) ──
+  const [atts, setAtts] = useState<{ id: number }[]>([]);
+  const [attErr, setAttErr] = useState<string | null>(null);
+  const [attBusy, setAttBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    api.get<{ id: number }[]>(`/transactions/${tx.id}/attachments`).then(setAtts).catch(() => setAtts([]));
+  }, [tx.id]);
+
+  const onPickFiles = async (fl: FileList | null) => {
+    if (!fl?.length) return;
+    const room = 3 - atts.length;
+    if (room <= 0) return;
+    const files = Array.from(fl).slice(0, room);
+    if (fl.length > room) setAttErr(`每笔交易最多 3 张，仅上传前 ${room} 张`);
+    const fd = new FormData();
+    files.forEach(f => fd.append('files', f));
+    setAttBusy(true); setAttErr(null);
+    try {
+      const created = await api.upload<{ id: number }[]>(`/transactions/${tx.id}/attachments`, fd);
+      setAtts(prev => [...prev, ...created]);
+    } catch (e) {
+      setAttErr(parseApiError(e));
+    } finally {
+      setAttBusy(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+  const removeAtt = async (id: number) => {
+    setAttBusy(true); setAttErr(null);
+    try {
+      await api.del(`/attachments/${id}`);
+      setAtts(prev => prev.filter(a => a.id !== id));
+    } catch (e) {
+      setAttErr(parseApiError(e));
+    } finally {
+      setAttBusy(false);
+    }
+  };
+
   // adjustment txns carry signed amounts (negative = decrease); all others must stay ≥ 0
   const amountOk = amount.trim() !== '' && Number.isFinite(Number(amount)) && (tx.type === 'adjustment' || Number(amount) >= 0);
   // adjustments are account-scoped (no ledger); non-adjustments need one
@@ -100,6 +141,37 @@ export function EditTxDialog({ tx, ledgers, saving, error, onSave, onClose }: {
           />
         )}
         <TextArea label="备注" value={notes} onChange={setNotes} />
+        <div className="flex flex-col gap-1 text-sm">
+          <span className="text-gray-400">图片（{atts.length}/3，选完立即上传）</span>
+          <div className="flex gap-2 flex-wrap">
+            {atts.map(a => (
+              <div key={a.id} className="relative">
+                <img
+                  src={`/api/v1/attachments/${a.id}?size=thumb`}
+                  className="w-16 h-16 object-cover rounded border border-border cursor-zoom-in"
+                  title="点击查看原图"
+                  onClick={() => window.open(`/api/v1/attachments/${a.id}`, '_blank')}
+                />
+                <button
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white text-xs leading-none shadow"
+                  onClick={() => !attBusy && removeAtt(a.id)}
+                  disabled={attBusy}
+                  title="删除图片"
+                >×</button>
+              </div>
+            ))}
+            {atts.length < 3 && (
+              <button
+                className="w-16 h-16 rounded border border-dashed border-border text-gray-400 hover:border-blue-500 text-2xl leading-none disabled:opacity-50"
+                onClick={() => fileRef.current?.click()}
+                disabled={attBusy}
+                title="添加图片"
+              >＋</button>
+            )}
+            <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => onPickFiles(e.target.files)} />
+          </div>
+          {attErr && <p className="text-xs text-red-400">{attErr}</p>}
+        </div>
       </div>
       {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
       <div className="flex justify-end gap-2 mt-5">

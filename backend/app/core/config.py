@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     # HMAC signing key for auth tokens (set in .env; random fallback = tokens die on restart)
     SECRET_KEY: str = ""
 
+    # Root dir for txn image attachments — keep OUTSIDE the repo (git/docker
+    # build would otherwise swallow the blobs). One dumb directory tree; the
+    # DB holds all metadata. Backup = pg_dump + rsync this dir.
+    ATTACHMENT_DIR: str = "~/gitlocal/ledgermind-data/attachments"
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
