@@ -195,17 +195,48 @@ def update_transaction(
     if updates.get("txn_date") is not None:
         updates["txn_date"] = normalize_txn_date(updates["txn_date"])
 
-    # Recalculate base_amount if amount or currency changed
+    # Ledger move: validate scope, then re-denominate the base conversion
+    # against the NEW ledger's currency (same conventions as create). A
+    # same-currency move just relinks; cross-currency moves recompute
+    # exchange_rate/base_amount and the foreign-currency markers.
+    ledger_changed = "ledger_id" in updates and updates["ledger_id"] != tx.ledger_id
+    new_ledger = None
+    if ledger_changed:
+        if tx.type == TransactionType.adjustment:
+            raise HTTPException(
+                status_code=422,
+                detail="adjustment 交易不属于任何账本，不能修改账本",
+            )
+        if updates["ledger_id"] is None:
+            raise HTTPException(
+                status_code=422,
+                detail="非 adjustment 交易必须关联一个账本（ledger_id 不能为空）",
+            )
+        new_ledger = db.get(Ledger, updates["ledger_id"])
+        if not new_ledger:
+            raise HTTPException(
+                status_code=404, detail=f"Ledger {updates['ledger_id']} not found"
+            )
+
+    base_currency = tx.base_currency
+    if ledger_changed:
+        base_currency = (new_ledger.currency if new_ledger.currency else settings.BASE_CURRENCY).upper()
+        updates["base_currency"] = base_currency
+
+    # Recalculate base_amount if amount/currency changed or the base currency moved
     recalc_fields = {"original_amount", "currency", "exchange_rate"}
-    if recalc_fields & updates.keys():
+    if recalc_fields & updates.keys() or base_currency != tx.base_currency:
         new_amount = updates.get("original_amount", tx.original_amount)
-        new_currency = updates.get("currency", tx.currency)
+        new_currency = (updates.get("currency", tx.currency) or "").upper()
         new_rate = updates.get("exchange_rate", tx.exchange_rate)
         exchange_rate, base_amount = _compute_base_amount(
-            new_amount, new_currency, new_rate, tx.base_currency
+            new_amount, new_currency, new_rate, base_currency
         )
         updates["exchange_rate"] = exchange_rate
         updates["base_amount"] = base_amount
+        # keep cross-currency markers in sync with the (possibly new) base
+        updates["foreign_currency"] = new_currency if new_currency != base_currency else None
+        updates["foreign_currency_rate"] = exchange_rate if new_currency != base_currency else None
 
     for field, value in updates.items():
         setattr(tx, field, value)

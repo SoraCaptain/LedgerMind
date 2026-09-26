@@ -247,13 +247,13 @@ export function Transactions() {
       {editing && (
         <EditTxDialog
           tx={editing}
+          ledgers={ledgers ?? []}
           saving={updateTx.isPending}
           error={updateTx.isError ? parseApiError(updateTx.error) : null}
           onSave={(body) => updateTx.mutate({ id: editing.id, body })}
           onClose={() => setEditing(null)}
         />
       )}
-
       {/* Add form */}
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>

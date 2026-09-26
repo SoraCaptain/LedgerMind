@@ -260,6 +260,7 @@ export function AccountDetail() {
       {editing && (
         <EditTxDialog
           tx={editing}
+          ledgers={ledgers ?? []}
           saving={updateTx.isPending}
           error={updateTx.isError ? parseApiError(updateTx.error) : null}
           onSave={(body) => updateTx.mutate({ id: editing.id, body })}

@@ -83,6 +83,10 @@ class TransactionCreate(BaseModel):
 
 class TransactionUpdate(BaseModel):
     type: Optional[TransactionType] = None
+    # moving to another ledger re-denominates the base conversion against
+    # the new ledger's currency (see update_transaction); adjustments carry
+    # no ledger and reject this field
+    ledger_id: Optional[int] = None
     category_id: Optional[int] = None
     account_id: Optional[int] = None
     to_account_id: Optional[int] = None

@@ -5,8 +5,12 @@ import { toLocalDate } from '../../lib/utils';
 
 // ── Shared form primitives (used by the add/edit transaction dialogs) ──
 
-export function Input({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
-  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+export function Input({ label, value, onChange, type = 'text', placeholder }: { label: string; value: string; onChange: (v: string) => void; type?: string; placeholder?: string }) {
+  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500" type={type} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+
+export function TextArea({ label, value, onChange, rows = 3 }: { label: string; value: string; onChange: (v: string) => void; rows?: number }) {
+  return <label className="flex flex-col gap-1 text-sm"><span className="text-gray-400">{label}</span><textarea className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm focus:outline-none focus:border-blue-500 resize-y" rows={rows} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
 }
 
 export function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
@@ -41,22 +45,39 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
   );
 }
 
-// ── Edit dialog (title / amount / date) — partial PUT /transactions/{id} ──
+// ── Edit dialog (title / amount / date / merchant / notes / ledger) — partial PUT /transactions/{id} ──
 
-export function EditTxDialog({ tx, saving, error, onSave, onClose }: {
+export function EditTxDialog({ tx, ledgers, saving, error, onSave, onClose }: {
   tx: any;
+  ledgers: { id: number; name: string; currency: string }[];
   saving: boolean;
   error: string | null;
-  onSave: (body: { title: string; original_amount: string; txn_date?: string }) => void;
+  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number }) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(tx.title || '');
   const [amount, setAmount] = useState(tx.original_amount != null ? String(tx.original_amount) : '');
   const [dt, setDt] = useState(toDatetimeLocal(tx.txn_date ?? tx.created_at));
+  const [merchant, setMerchant] = useState(tx.merchant || '');
+  const [notes, setNotes] = useState(tx.notes || '');
+  const [ledgerId, setLedgerId] = useState(tx.ledger_id != null ? String(tx.ledger_id) : '');
 
   // adjustment txns carry signed amounts (negative = decrease); all others must stay ≥ 0
   const amountOk = amount.trim() !== '' && Number.isFinite(Number(amount)) && (tx.type === 'adjustment' || Number(amount) >= 0);
-  const valid = amountOk && dt !== '';
+  // adjustments are account-scoped (no ledger); non-adjustments need one
+  const ledgerOk = tx.type === 'adjustment' || ledgerId !== '';
+  const valid = amountOk && dt !== '' && ledgerOk;
+
+  const save = () => onSave({
+    title,
+    original_amount: amount,
+    txn_date: fromDatetimeLocal(dt),
+    // merchant/notes sent as-is: '' clears them (exclude_unset keeps them set)
+    merchant,
+    notes,
+    // omit when unchanged so the backend skips the cross-currency recompute
+    ledger_id: tx.type !== 'adjustment' && ledgerId !== String(tx.ledger_id ?? '') ? Number(ledgerId) : undefined,
+  });
 
   return (
     <Modal onClose={() => !saving && onClose()}>
@@ -69,6 +90,16 @@ export function EditTxDialog({ tx, saving, error, onSave, onClose }: {
         <Input label="标题" value={title} onChange={setTitle} />
         <Input label={`金额 (${tx.currency})`} value={amount} onChange={setAmount} type="number" />
         <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
+        <Input label="商户" value={merchant} onChange={setMerchant} placeholder="可选" />
+        {tx.type !== 'adjustment' && (
+          <Select
+            label="账本（跨币种会按汇率重算本位币金额）"
+            value={ledgerId}
+            onChange={setLedgerId}
+            options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))}
+          />
+        )}
+        <TextArea label="备注" value={notes} onChange={setNotes} />
       </div>
       {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
       <div className="flex justify-end gap-2 mt-5">
@@ -76,7 +107,7 @@ export function EditTxDialog({ tx, saving, error, onSave, onClose }: {
         <button
           className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
           disabled={!valid || saving}
-          onClick={() => onSave({ title, original_amount: amount, txn_date: fromDatetimeLocal(dt) })}
+          onClick={save}
         >
           {saving ? '保存中…' : '保存'}
         </button>
