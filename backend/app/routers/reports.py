@@ -62,13 +62,13 @@ def get_balance(
     db: Session = Depends(get_db),
 ):
     """
-    Per-account current balance (opening balance + transaction flows), labeled
-    with each account's own default_currency, scoped to the given user's
-    accounts. Optionally filtered by ledger_id.
+    Per-account current balance (opening balance + transaction flows) in each
+    account's own default_currency, scoped to the given user's accounts.
+    Optionally filtered by ledger_id.
 
-    Note: opening balance is stored in the account's own currency;
-    transaction flows are converted to the base currency. Cross-currency
-    totals should aggregate via base_amount, not by summing these values.
+    Note: opening balance and transaction flows are both denominated in the
+    account's currency (flows convert per txn). Cross-currency totals should
+    aggregate via base_amount, not by summing these values.
     """
     accounts = db.query(Account).filter(Account.user_id == user_id).all()
     result = []

@@ -4,7 +4,10 @@
 adjustments written before adjustment txns existed — transactions never write
 to it). ``current_balance`` combines that stored column with recorded
 transaction flows — this is the single number users mean by "余额" and it must
-be identical in API responses and agent tools.
+be identical in API responses and agent tools. Everything is denominated in
+the **account's own currency** (``accounts.default_currency``): flows convert
+per txn (see :func:`transaction_flows`) so a JPY account in a CNY ledger
+still balances in JPY.
 
 Balance adjustments are recorded as ``type=adjustment`` transactions (category
 「调整」, signed amounts) via :func:`record_balance_adjustment`; they flow into
@@ -16,7 +19,6 @@ not attached to any ledger (``ledger_id`` is NULL).
 
 from decimal import Decimal
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -24,6 +26,7 @@ from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.category import Category, CategoryType
 from app.models.transaction import Transaction, TransactionType
+from app.services.exchange_rate import get_rate
 
 #: Per-user category name used for balance-adjustment txns.
 ADJUSTMENT_CATEGORY_NAME = "调整"
@@ -117,78 +120,73 @@ def record_balance_adjustment(
     }
 
 
-def transaction_flows(db: Session, account_id: int, ledger_id: int | None = None) -> Decimal:
-    """Net transaction flow for an account: income − expense + transfer_in − transfer_out + adjustment.
+def transaction_flows(db: Session, account: Account, ledger_id: int | None = None) -> Decimal:
+    """Net transaction flow for an account, in the **account's own currency**.
 
-    All sums are in the base currency (``Transaction.base_amount``). Adjustment
-    amounts are signed (positive=increase, negative=decrease) and — being
-    account-scoped with ``ledger_id IS NULL`` — are counted regardless of any
-    ``ledger_id`` filter. When ``ledger_id`` is given, only transactions in
-    that ledger are counted.
+    income − expense + transfer_in − transfer_out + adjustment. Each txn
+    contributes an amount converted to ``account.default_currency``:
+    ``original_amount`` when the txn currency matches the account currency,
+    ``base_amount`` when its ledger (base) currency matches, otherwise
+    ``base_amount`` converted with a live (1h-cached) rate — raises
+    ``ValueError`` when that rate cannot be fetched. Mixing in the ledger
+    currency instead would silently corrupt cross-currency account balances
+    (a JPY account in a CNY ledger must not subtract CNY ``base_amount``
+    numerals from a JPY balance).
+
+    Adjustment amounts are signed (positive=increase, negative=decrease) and —
+    being account-scoped with ``ledger_id IS NULL`` — are counted regardless
+    of any ``ledger_id`` filter. When ``ledger_id`` is given, only
+    transactions in that ledger are counted (plus adjustments).
     """
-    income = (
-        db.query(func.sum(Transaction.base_amount))
-        .filter(
-            Transaction.account_id == account_id,
-            Transaction.type == TransactionType.income,
-            *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-        )
-        .scalar()
-        or Decimal("0")
-    )
-    expense = (
-        db.query(func.sum(Transaction.base_amount))
-        .filter(
-            Transaction.account_id == account_id,
-            Transaction.type == TransactionType.expense,
-            *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-        )
-        .scalar()
-        or Decimal("0")
-    )
-    transfer_in = (
-        db.query(func.sum(Transaction.base_amount))
-        .filter(
-            Transaction.to_account_id == account_id,
-            Transaction.type == TransactionType.transfer,
-            *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-        )
-        .scalar()
-        or Decimal("0")
-    )
-    transfer_out = (
-        db.query(func.sum(Transaction.base_amount))
-        .filter(
-            Transaction.account_id == account_id,
-            Transaction.type == TransactionType.transfer,
-            *([Transaction.ledger_id == ledger_id] if ledger_id else []),
-        )
-        .scalar()
-        or Decimal("0")
-    )
+    account_currency = (account.default_currency or settings.BASE_CURRENCY).upper()
+    rate_cache: dict[str, Decimal | None] = {}
 
-    # Adjustments are account-level corrections (ledger_id IS NULL) — count
-    # them even under a ledger-scoped view, otherwise the account's true
-    # balance would silently lose its adjustments.
-    adjustment = (
-        db.query(func.sum(Transaction.base_amount))
-        .filter(
-            Transaction.account_id == account_id,
-            Transaction.type == TransactionType.adjustment,
-        )
-        .scalar()
-        or Decimal("0")
-    )
+    def _in_account_currency(txn: Transaction) -> Decimal:
+        if txn.currency and txn.currency.upper() == account_currency:
+            return txn.original_amount
+        if txn.base_currency and txn.base_currency.upper() == account_currency:
+            return txn.base_amount
+        base = txn.base_currency.upper()
+        if base not in rate_cache:
+            fetched = get_rate(base, account_currency)
+            rate_cache[base] = Decimal(str(fetched)) if fetched is not None else None
+        rate = rate_cache[base]
+        if rate is None:
+            raise ValueError(
+                f"Cannot fetch exchange rate {base}→{account_currency} "
+                "needed to compute this account's balance"
+            )
+        return (txn.base_amount * rate).quantize(Decimal("0.0001"))
 
-    return income - expense + transfer_in - transfer_out + adjustment
+    q = db.query(Transaction).filter(
+        (Transaction.account_id == account.id) | (Transaction.to_account_id == account.id)
+    )
+    if ledger_id:
+        # Adjustments are ledger-less account corrections — keep them under a
+        # ledger-scoped view, else the account's true balance would silently
+        # lose its adjustments.
+        q = q.filter(
+            (Transaction.ledger_id == ledger_id)
+            | (Transaction.type == TransactionType.adjustment)
+        )
+
+    flows = Decimal("0")
+    for txn in q.all():
+        amount = _in_account_currency(txn)
+        if txn.account_id == account.id:
+            flows += amount if txn.type in (TransactionType.income, TransactionType.adjustment) else -amount
+        if txn.to_account_id == account.id and txn.type == TransactionType.transfer:
+            flows += amount
+    return flows
 
 
 def current_balance(db: Session, account: Account, ledger_id: int | None = None) -> Decimal:
-    """Current balance of an account: stored opening balance + transaction flows.
+    """Current balance of an account **in its own currency**: stored opening
+    balance + transaction flows.
 
     ``accounts.balance`` holds the opening balance (and legacy pre-txn manual
-    adjustments); ``transaction_flows`` adds recorded
-    income/expense/transfer/adjustment activity. This is the unified balance
-    users see as "余额".
+    adjustments) in ``account.default_currency``; ``transaction_flows`` adds
+    recorded income/expense/transfer/adjustment activity converted to the
+    same currency. This is the unified balance users see as "余额".
     """
-    return (account.balance or Decimal("0")) + transaction_flows(db, account.id, ledger_id)
+    return (account.balance or Decimal("0")) + transaction_flows(db, account, ledger_id)

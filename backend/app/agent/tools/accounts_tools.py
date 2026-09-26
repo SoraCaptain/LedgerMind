@@ -94,7 +94,7 @@ def create_account_tool(name: str, acc_type: str, currency: str | None = None, i
 @tool
 def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_contains: str | None = None, min_balance: float | None = None, max_balance: float | None = None, config: RunnableConfig | None = None) -> str:
     """List a user's available payment accounts with their current balance
-    (opening balance + recorded transactions) in the base currency.
+    (opening balance + recorded transactions) in each account's own currency.
     Optional filters: acc_type (e.g. credit_card, alipay — informal names like
     '信用卡' are accepted), name_contains (fuzzy name match),
     min_balance / max_balance (range on current balance)."""
@@ -110,7 +110,7 @@ def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_conta
             {"id": a.id, "name": a.name, "type": a.type.value if hasattr(a.type, "value") else str(a.type),
              "type_label": ACCOUNT_TYPE_LABELS.get(a.type.value if hasattr(a.type, "value") else str(a.type), str(a.type)),
              "default_currency": a.default_currency,
-             "balance": float(current_balance(db, a)), "balance_currency": settings.BASE_CURRENCY}
+             "balance": float(current_balance(db, a)), "balance_currency": a.default_currency}
             for a in accs
         ]
         if min_balance is not None:
@@ -125,7 +125,7 @@ def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_conta
 @tool
 def get_account_balance_tool(name: str = "", user_id: int = 1, config: RunnableConfig | None = None) -> str:
     """Query a single account's current balance (opening balance + recorded
-    transaction flows) in the base currency. `name` accepts an exact account
+    transaction flows) in the account's own currency. `name` accepts an exact account
     name or a unique partial match; returns error=ambiguous/not_found otherwise."""
     db = _sess()
     try:
@@ -141,13 +141,13 @@ def get_account_balance_tool(name: str = "", user_id: int = 1, config: RunnableC
         if acc is None:
             available = [a.name for a in q.order_by(Account.id).limit(10).all()]
             return json.dumps({"error": "not_found", "available": available}, ensure_ascii=False)
-        flows = transaction_flows(db, acc.id)
+        flows = transaction_flows(db, acc)
         t = acc.type.value if hasattr(acc.type, "value") else str(acc.type)
         return json.dumps({
             "ok": True, "account_id": acc.id, "name": acc.name,
             "type": t, "type_label": ACCOUNT_TYPE_LABELS.get(t, t),
             "default_currency": acc.default_currency,
-            "balance": float(current_balance(db, acc)), "balance_currency": settings.BASE_CURRENCY,
+            "balance": float(current_balance(db, acc)), "balance_currency": acc.default_currency,
             "opening_balance": float(acc.balance or Decimal("0")), "transaction_flow": float(flows),
         }, ensure_ascii=False)
     finally:
