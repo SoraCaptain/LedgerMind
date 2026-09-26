@@ -3,6 +3,8 @@
 
 import json
 
+from sqlalchemy import func
+
 from app.agent.graphs.resolvers import (
     _account_clarify_text,
     _resolve_account,
@@ -140,16 +142,35 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                 candidate = str(value).strip()
                 if not candidate:
                     return {"reply": "新账户名不能为空。"}
-                dup_q = db.query(Account).filter(Account.name == candidate)
+                dup_q = db.query(Account).filter(func.lower(Account.name) == candidate.lower())
                 if state_user_id is not None:
                     dup_q = dup_q.filter(Account.user_id == state_user_id)
-                if candidate != account.name and dup_q.first():
+                if candidate.lower() != account.name.lower() and dup_q.first():
                     return {"reply": f"账户「{candidate}」已存在，改名会冲突，请换一个名字。"}
                 old = account.name
                 if candidate != old:
                     change_lines.append(f"名称 {old}→{candidate}")
                     new_name = candidate
                     account.name = candidate
+            elif key == "aliases":
+                # replaces the whole alias list; [] clears them
+                raw_list = value if isinstance(value, (list, tuple)) else [value]
+                cleaned: list[str] = []
+                seen: set[str] = set()
+                for item in raw_list:
+                    a = str(item).strip()
+                    if a and a.lower() not in seen:
+                        seen.add(a.lower())
+                        cleaned.append(a)
+                if len(cleaned) > 8:
+                    return {"reply": "别名最多 8 个。"}
+                old_aliases = list(account.aliases or [])
+                if cleaned != old_aliases:
+                    account.aliases = cleaned or None
+                    change_lines.append(
+                        f"别名 {'、'.join(cleaned) if cleaned else '（已清空）'}"
+                        f"（原 {'、'.join(old_aliases) if old_aliases else '无'}）"
+                    )
             elif key == "type":
                 t = str(value).strip().lower()
                 if t not in AccountType.__members__:

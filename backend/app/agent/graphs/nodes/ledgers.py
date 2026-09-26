@@ -82,12 +82,15 @@ async def create_ledger_node(state: LedgerGraphState) -> dict:
             if cat_name not in existing_names:
                 db.add(Category(user_id=user_id, name=cat_name, type=cat_type))
 
-        # Seed default accounts on the user's first ledger — only if they have none
+        # Seed default accounts on the user's first ledger — only if they have none.
+        # Bilingual aliases keep LLM-normalized references (现金→cash) resolvable
+        # without the old hardcoded map; a literal 'alipay' account still wins
+        # over the alias (see _resolve_account's tier order).
         if not db.query(Account).filter(Account.user_id == user_id).first():
             db.add_all([
-                Account(user_id=user_id, name="支付宝", type=AccountType.alipay, default_currency=currency),
-                Account(user_id=user_id, name="微信", type=AccountType.wechat, default_currency=currency),
-                Account(user_id=user_id, name="现金", type=AccountType.cash, default_currency=currency),
+                Account(user_id=user_id, name="支付宝", type=AccountType.alipay, default_currency=currency, aliases=["alipay"]),
+                Account(user_id=user_id, name="微信", type=AccountType.wechat, default_currency=currency, aliases=["wechat"]),
+                Account(user_id=user_id, name="现金", type=AccountType.cash, default_currency=currency, aliases=["cash"]),
             ])
 
         # Auto-activate if first ledger

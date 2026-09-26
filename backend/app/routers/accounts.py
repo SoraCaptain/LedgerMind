@@ -2,6 +2,7 @@ from typing import List
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -35,7 +36,7 @@ def list_accounts(user_id: int = Query(1), skip: int = 0, limit: int = 100, db: 
 @router.post("/", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
 def create_account(payload: AccountCreate, user_id: int = Query(1), db: Session = Depends(get_db)):
     existing = db.query(Account).filter(
-        Account.user_id == user_id, Account.name == payload.name
+        Account.user_id == user_id, func.lower(Account.name) == payload.name.lower()
     ).first()
     if existing:
         raise HTTPException(

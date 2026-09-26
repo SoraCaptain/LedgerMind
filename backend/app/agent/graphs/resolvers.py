@@ -7,6 +7,8 @@ whether to HITL-clarify or fail the request.
 
 import difflib
 
+from sqlalchemy import func
+
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
 from app.models.category import Category
@@ -55,7 +57,11 @@ def _build_entity_context(
                 t = a.type
                 return t.value if hasattr(t, "value") else str(t)
 
-            acc_parts = [f"{a.name}({_acc_type(a)}/{a.default_currency})" for a in accs[:40]]
+            acc_parts = [
+                f"{a.name}({_acc_type(a)}/{a.default_currency}"
+                + (f";别名:{'/'.join(map(str, a.aliases))}" if a.aliases else "") + ")"
+                for a in accs[:40]
+            ]
             if len(accs) > 40:
                 acc_parts.append(f"…还有{len(accs) - 40}个")
             acc_line = "账户：" + ("、".join(acc_parts) if acc_parts else "无")
@@ -80,31 +86,33 @@ def _build_entity_context(
 
 
 def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
-    """Resolve an account by exact name, then unique contains-match, then a
-    typo-tolerant similarity match, scoped to a user.
-    Returns (account|None, reason) with reason in exact|fuzzy|similar|not_found|ambiguous."""
+    """Resolve an account scoped to a user. Tier order matters:
+
+    1. case-insensitive exact name — a literal account ALWAYS wins, so typing
+       "Alipay" hits the account named 'alipay' even when 支付宝 exists too;
+    2. unique case-insensitive contains-match (multiple → ambiguous);
+    3. typo-tolerant similarity (auto-pick only a clear winner);
+    4. user-managed aliases (``accounts.aliases``, case-insensitive) — the
+       LAST tier, so an alias never hijacks a real account name. Several
+       accounts claiming the same alias → ambiguous.
+
+    The old hardcoded bilingual map (alipay→支付宝 …) ran before contains and
+    redirected "alipay" to 支付宝 even when a literal 'alipay' account existed.
+    Seeded default accounts now carry bilingual aliases instead.
+
+    Returns (account|None, reason) with reason in
+    exact|fuzzy|similar|alias|not_found|ambiguous."""
     name = (name or "").strip()
     if not name:
         return None, "not_found"
     q = db.query(Account)
     if user_id is not None:
         q = q.filter(Account.user_id == user_id)
-    acc = q.filter(Account.name == name).first()
+    lowered = name.lower()
+    acc = q.filter(func.lower(Account.name) == lowered).first()
     if acc:
         return acc, "exact"
-    # LLMs sometimes normalize Chinese account names to English on the HITL
-    # resume path (现金→cash, 支付宝→alipay, 微信→wechat). Try bilingual
-    # aliases so those resumes still resolve to the seeded default accounts.
-    alias = {
-        "cash": "现金", "现金cash": "现金",
-        "alipay": "支付宝", "支付宝alipay": "支付宝",
-        "wechat": "微信", "微信wechat": "微信",
-    }.get(name.lower())
-    if alias:
-        acc = q.filter(Account.name == alias).first()
-        if acc:
-            return acc, "exact"
-    matches = q.filter(Account.name.contains(name)).all()
+    matches = q.filter(func.lower(Account.name).contains(lowered)).all()
     if len(matches) == 1:
         return matches[0], "fuzzy"
     if len(matches) >= 2:
@@ -120,6 +128,14 @@ def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
             for a in all_accs:
                 if a.name == best_name:
                     return a, "similar"
+    # Alias tier (last): bridges LLM-normalized references (现金→cash) via the
+    # account's own aliases. Anything reaching here matched no name tier.
+    alias_hits = [a for a in all_accs if a.aliases and lowered in
+                  [str(x).strip().lower() for x in a.aliases]]
+    if len(alias_hits) == 1:
+        return alias_hits[0], "alias"
+    if len(alias_hits) >= 2:
+        return None, "ambiguous"
     return None, "not_found"
 
 
@@ -133,7 +149,15 @@ def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str
         acc_q = acc_q.filter(Account.user_id == user_id)
 
     if reason == "ambiguous":
-        candidates = [a.name for a in acc_q.filter(Account.name.contains(name)).all()]
+        lowered = (name or "").lower()
+        candidates = [
+            a.name for a in acc_q.filter(func.lower(Account.name).contains(lowered)).all()
+        ]
+        if not candidates:  # ambiguity came from the alias tier, not contains
+            candidates = [
+                a.name for a in acc_q.all()
+                if a.aliases and lowered in [str(x).strip().lower() for x in a.aliases]
+            ]
         return f"「{name}」匹配到多个{label}：{'、'.join(candidates)}。请用完整名称。"
 
     all_accs = acc_q.all()

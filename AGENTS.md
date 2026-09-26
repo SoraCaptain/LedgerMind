@@ -69,6 +69,22 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 | `exchange_rate` (Numeric nullable) | NULL when currency == ledger.currency (was 1.000000 before) |
 | `txn_date` (DateTime NOT NULL, default now, indexed) | Actual occurrence time of the txn (backdated entries keep the past date); `created_at` is only the record-entry time. All date filtering/sorting/monthly grouping uses `txn_date` (migration `b8e5dc879208`) |
 
+### Account name resolution (`_resolve_account`)
+
+Tier order — a literal name ALWAYS wins, aliases never hijack real accounts
+(regression: "Alipay" used to be redirected to 支付宝 by a hardcoded
+bilingual map even when a literal 'alipay' account existed):
+
+1. case-insensitive exact name match
+2. unique case-insensitive contains-match (multiple → ambiguous)
+3. typo-tolerant similarity (auto-pick only a clear winner)
+4. user-managed aliases (`accounts.aliases`, JSON list, matched CI; several
+   accounts claiming the same alias → ambiguous)
+
+Seeded default accounts carry bilingual aliases (支付宝→alipay, 微信→wechat,
+现金→cash) — this replaces the old hardcoded map. Account-name uniqueness and
+rename conflict checks are case-insensitive. Migration: `a7c4e9f1b2d3`.
+
 ## Development commands
 
 ```bash

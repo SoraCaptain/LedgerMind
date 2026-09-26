@@ -34,6 +34,7 @@
 | default_currency | String(3) | NOT NULL, server_default "CNY" | |
 | balance | Numeric(12,2) | NOT NULL, 默认 0.00 | |
 | notes | Text | nullable | |
+| aliases | JSON | nullable | 用户自定义别名列表（如 支付宝→`["alipay"]`），`_resolve_account` 的最后一层匹配（大小写不敏感）；字面账户名永远优先。种子默认账户带双语别名（迁移 `a7c4e9f1b2d3`） |
 | created_at | DateTime | NOT NULL, 默认 utcnow | |
 
 ## 4. `categories` — 分类（per-user）

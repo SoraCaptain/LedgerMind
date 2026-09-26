@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import String, Enum, DateTime, Text, Integer, Numeric, ForeignKey, UniqueConstraint
+from sqlalchemy import JSON, String, Enum, DateTime, Text, Integer, Numeric, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -36,6 +36,11 @@ class Account(Base):
         Numeric(12, 2), nullable=False, default=Decimal("0.00")
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # User-managed alternative names ("支付宝" with alias "alipay"), matched
+    # case-insensitively by _resolve_account as the LAST tier — a literal
+    # name match always wins, so an alias never hijacks a real account name.
+    # Seeded defaults carry bilingual aliases (see create_ledger_node).
+    aliases: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # Manual display order (per user); NULL = never manually ordered →
     # frontend falls back to alphabetical (pinyin) sort. Set via
     # POST /accounts/reorder, which renumbers ALL of a user's accounts.

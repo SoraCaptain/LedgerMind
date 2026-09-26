@@ -7,12 +7,34 @@ from pydantic import BaseModel, field_validator
 from app.models.account import AccountType
 
 
+def normalize_aliases(v: Optional[List[str]]) -> Optional[List[str]]:
+    """Shared alias normalizer: strip, drop empties, dedupe case-insensitively
+    (matching is CI, so Wallet/wallet would be redundant). None/[] stay as-is —
+    None = untouched (update), [] = clear."""
+    if v is None:
+        return None
+    seen: set[str] = set()
+    out: List[str] = []
+    for raw in v:
+        a = str(raw).strip()
+        if a and a.lower() not in seen:
+            seen.add(a.lower())
+            out.append(a)
+    return out
+
+
 class AccountBase(BaseModel):
     name: str
     type: AccountType
     default_currency: str = "CNY"
     balance: Decimal = Decimal("0.00")
     notes: Optional[str] = None
+    aliases: Optional[List[str]] = None
+
+    @field_validator("aliases")
+    @classmethod
+    def validate_aliases(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        return normalize_aliases(v)
 
     @field_validator("default_currency")
     @classmethod
@@ -31,6 +53,12 @@ class AccountUpdate(BaseModel):
     type: Optional[AccountType] = None
     default_currency: Optional[str] = None
     notes: Optional[str] = None
+    aliases: Optional[List[str]] = None
+
+    @field_validator("aliases")
+    @classmethod
+    def validate_aliases(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        return normalize_aliases(v)
 
     @field_validator("default_currency")
     @classmethod
