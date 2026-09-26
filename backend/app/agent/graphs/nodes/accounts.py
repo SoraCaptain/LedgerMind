@@ -27,6 +27,7 @@ from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account, AccountType
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
+from app.services.account_currency import cascade_account_currency
 from app.services.exchange_rate import get_rate
 
 
@@ -127,8 +128,14 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                     return {"reply": f"货币代码 '{value}' 无效，请用3位货币码（如 HKD、CNY、USD）。"}
                 old = account.default_currency
                 if cur != old:
-                    change_lines.append(f"货币 {old}→{cur}")
-                    account.default_currency = cur
+                    try:
+                        res = cascade_account_currency(db, account=account, new_currency=cur)
+                    except ValueError as e:
+                        # cascade validates rates before mutating anything —
+                        # nothing to roll back, later fields stay unapplied
+                        return {"reply": f"货币修改失败：{e}"}
+                    note = f"（{res['updated']} 笔交易已同步改为 {cur}）" if res["updated"] else ""
+                    change_lines.append(f"货币 {old}→{cur}{note}")
             elif key == "name":
                 candidate = str(value).strip()
                 if not candidate:
@@ -408,8 +415,6 @@ async def tool_node(state: LedgerGraphState) -> dict:
             if r.get("ok"):
                 reply = (f"💰 账户「{r['name']}」[{r['type_label']}] 余额：{r['balance']:.2f} {r['balance_currency']}"
                          f"（期初 {r['opening_balance']:.2f} + 交易流水 {r['transaction_flow']:+.2f}）")
-                if r.get("default_currency") and r["default_currency"] != r["balance_currency"]:
-                    reply += f"\n（余额按基准货币 {r['balance_currency']} 折算，账户默认货币为 {r['default_currency']}）"
                 return {"reply": reply}
             if r.get("error") == "ambiguous":
                 return {"reply": f"「{name}」匹配到多个账户：{'、'.join(r.get('candidates', []))}。请用完整名称。"}
@@ -441,7 +446,7 @@ async def tool_node(state: LedgerGraphState) -> dict:
         if not accs:
             return {"reply": f"{head}\n没有匹配的账户。"
                     + ("可先运行「我的账户」查看全部。" if conds else "还没有账户，可以说「新建账户 招商银行 HKD」创建。")}
-        lines = [f"  - {a['name']} [{a['type_label']}] {a['balance']:.2f} {a['balance_currency']}（默认货币 {a['default_currency']}）"
+        lines = [f"  - {a['name']} [{a['type_label']}] {a['balance']:.2f} {a['balance_currency']}"
                  for a in accs]
         return {"reply": head + f"（{len(accs)}个）：\n" + "\n".join(lines)}
     return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n账户: 「我的账户」「有哪些账户类型」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」「删除账本 <名称>」"}

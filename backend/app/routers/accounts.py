@@ -11,6 +11,7 @@ from app.models.transaction import Transaction
 from app.schemas.account import AccountCreate, AccountRead, AccountReorder, AccountUpdate
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
 from app.services.account_balance import record_balance_adjustment
+from app.services.account_currency import cascade_account_currency
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 logger = structlog.get_logger()
@@ -99,10 +100,36 @@ def get_account(account_id: int, user_id: int = Query(1), db: Session = Depends(
 def update_account(
     account_id: int, payload: AccountUpdate, user_id: int = Query(1), db: Session = Depends(get_db)
 ):
+    """Update an account. Changing ``default_currency`` re-denominates it:
+    every transaction recorded in the old account currency is cascaded to the
+    new one (same numerals, recomputed ledger-base conversion) — see
+    ``cascade_account_currency``. A needed exchange rate that cannot be
+    fetched aborts the whole update (503) with nothing written."""
     account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "default_currency" in updates:
+        new_cur = (updates["default_currency"] or "").upper()
+        if new_cur and new_cur != (account.default_currency or "").upper():
+            try:
+                cascade = cascade_account_currency(db, account=account, new_currency=new_cur)
+            except ValueError as e:
+                # cascade validated rates before mutating anything
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+                )
+            if cascade["updated"]:
+                logger.info(
+                    "account_currency_cascaded",
+                    account_id=account_id,
+                    old_currency=cascade["old_currency"],
+                    new_currency=cascade["new_currency"],
+                    txns_updated=cascade["updated"],
+                )
+        # cascade already set default_currency (or it was a no-op change)
+        updates.pop("default_currency")
+    for field, value in updates.items():
         setattr(account, field, value)
     db.commit()
     db.refresh(account)
