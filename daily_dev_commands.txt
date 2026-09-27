@@ -4,3 +4,9 @@ uv run uvicorn app.main:app --reload  # local dev server
 
 cd frontend
 uv run streamlit run app.py            # local Streamlit
+# Phone / tailscale access (2026-09-27):
+# tailscale serve (https://ledgermind.tail2712a5.ts.net) -> 127.0.0.1:4173 = vite preview of dist/
+# Keep dist fresh for the phone while developing:
+#   cd frontend && PATH=/home/linuxbrew/.linuxbrew/bin:$PATH nohup npx vite build --watch > /tmp/vite-build-watch.log 2>&1 < /dev/null &
+#   cd frontend && PATH=/home/linuxbrew/.linuxbrew/bin:$PATH nohup npx vite preview > /tmp/vite-preview.log 2>&1 < /dev/null &
+# Desktop dev stays on :5173 (HMR). Phone sees changes ~10s after a save (rebuild) + refresh.
