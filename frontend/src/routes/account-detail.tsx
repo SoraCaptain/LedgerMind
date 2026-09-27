@@ -261,6 +261,7 @@ export function AccountDetail() {
         <EditTxDialog
           tx={editing}
           ledgers={ledgers ?? []}
+          categories={categories ?? []}
           saving={updateTx.isPending}
           error={updateTx.isError ? parseApiError(updateTx.error) : null}
           onSave={(body) => updateTx.mutate({ id: editing.id, body })}
