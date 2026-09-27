@@ -66,6 +66,23 @@ def _build_entity_context(
                 acc_parts.append(f"…还有{len(accs) - 40}个")
             acc_line = "账户：" + ("、".join(acc_parts) if acc_parts else "无")
 
+            # Categories too, so the classifier echoes canonical names instead
+            # of near-synonyms from the user's phrasing (旅游 vs 旅行).
+            cat_q = db.query(Category)
+            if user_id is not None:
+                cat_q = cat_q.filter(Category.user_id == user_id)
+            _CAT_TYPE_LABELS = {"expense": "支出", "income": "收入", "transfer": "转账", "adjustment": "调整"}
+            cats = cat_q.order_by(Category.id).limit(20).all()
+
+            def _cat_type(c) -> str:
+                t = c.type
+                return _CAT_TYPE_LABELS.get(t.value if hasattr(t, "value") else str(t), "")
+
+            cat_parts = [f"{c.name}({_cat_type(c)})" for c in cats]
+            if cat_q.count() > 20:
+                cat_parts.append(f"…还有{cat_q.count() - 20}个")
+            cat_line = "分类：" + ("、".join(cat_parts) if cat_parts else "无")
+
             led_q = db.query(Ledger)
             if user_id is not None:
                 led_q = led_q.filter(Ledger.owner_id == user_id)
@@ -78,7 +95,7 @@ def _build_entity_context(
                 led_parts.append(f"…还有{len(leds) - 20}个")
             led_line = "账本：" + ("、".join(led_parts) if led_parts else "无")
 
-            return "已知实体（实时查询）：\n" + acc_line + "\n" + led_line
+            return "已知实体（实时查询）：\n" + acc_line + "\n" + cat_line + "\n" + led_line
         finally:
             db.close()
     except Exception:
@@ -221,14 +238,53 @@ def _suggest_entities(db, name, user_id: int | None, limit: int = 3) -> list:
     return hints
 
 
+# Fallback synonyms for near-miss category words, checked LAST — after the
+# name tiers, so a real category always wins over a synonym redirect
+# (regression: 「旅游 699.53 …」 never matched the seeded 旅行 and was
+# silently recorded as 其它).
+_CATEGORY_SYNONYMS: dict[str, str] = {
+    "旅游": "旅行",
+    "出行": "交通",
+    "房租": "住房",
+    "看病": "医疗",
+    "就医": "医疗",
+}
+
+
 def _resolve_category(db, name: str | None, user_id: int | None):
-    """Resolve a category by exact name, scoped to the user.
-    categories.user_id is NOT NULL (per-user, no global defaults) — an unscoped
-    lookup can silently attach another user's same-named category."""
+    """Resolve a category scoped to a user. Tier order mirrors
+    _resolve_account: case-insensitive exact name → unique CI contains-match
+    → typo similarity (clear winner only) → synonym table. Returns None when
+    nothing matches — callers decide whether to warn or HITL.
+
+    categories.user_id is NOT NULL (per-user, no global defaults) — an
+    unscoped lookup can silently attach another user's same-named category."""
     name = (name or "").strip()
     if not name or user_id is None:
         return None
-    return db.query(Category).filter(Category.name == name, Category.user_id == user_id).first()
+    lowered = name.lower()
+    q = db.query(Category).filter(Category.user_id == user_id)
+    cat = q.filter(func.lower(Category.name) == lowered).first()
+    if cat:
+        return cat
+    matches = q.filter(func.lower(Category.name).contains(lowered)).all()
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) >= 2:
+        return None  # ambiguous substring — let the caller surface it
+    # no contains hit: typo tier, then synonyms
+    all_cats = q.all()
+    similar = _rank_similar(name, [c.name for c in all_cats], _SIMILAR_THRESHOLD, limit=2)
+    if similar:
+        best_name, best_score = similar[0]
+        if len(similar) == 1 or best_score - similar[1][1] >= _SIMILAR_GAP:
+            for c in all_cats:
+                if c.name == best_name:
+                    return c
+    target = _CATEGORY_SYNONYMS.get(name) or _CATEGORY_SYNONYMS.get(lowered)
+    if target:
+        return q.filter(func.lower(Category.name) == target.lower()).first()
+    return None
 
 
 def _resolve_ledger(ledgers: list[dict], name: str | None, currency: str | None) -> tuple:

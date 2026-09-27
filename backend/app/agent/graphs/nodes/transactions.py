@@ -18,6 +18,7 @@ from app.agent.tools.transactions_tools import (
     query_transactions as qt,
     update_transaction,
 )
+from app.models.category import Category
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
 from app.services.exchange_rate import get_rate
@@ -136,8 +137,22 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             if to_account.id == account.id:
                 return {"reply": "转出和转入不能是同一个账户，请换一个转入账户。"}
 
-        cat_name = data.get("category", "")
+        cat_name = (data.get("category") or "").strip()
         cat = _resolve_category(db, cat_name, state.get("user_id"))
+        # never drop an unmatched category silently — the user said WHAT it
+        # was; surfacing the miss lets them fix it (edit dialog) or rephrase
+        cat_warning = ""
+        if cat_name and cat is None:
+            avail = [
+                c.name
+                for c in db.query(Category)
+                .filter(Category.user_id == state.get("user_id"))
+                .order_by(Category.id)
+                .limit(10)
+                .all()
+            ]
+            avail_line = "、".join(avail) if avail else "（无）"
+            cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}"
 
         manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate)
@@ -175,6 +190,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if cur != ledger_currency:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"
+        reply += cat_warning
         return {"reply": reply}
     except Exception as e:
         db.rollback()
