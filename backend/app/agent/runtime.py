@@ -135,6 +135,9 @@ class LedgerGraphRuntime:
                         "retry_count": 0,
                         "max_retries": 2,
                         "asked_count": result.get("asked_count", 0) + 1,
+                        # keep the receipt image alive across HITL rounds —
+                        # the final record step binds it to the txn
+                        "image_path": saved.get("image_path"),
                     }
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                     self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
@@ -184,6 +187,7 @@ class LedgerGraphRuntime:
                     "retry_count": 0,
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
+                    "image_path": initial_state.get("image_path"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger", "question": reply}
@@ -245,6 +249,7 @@ class LedgerGraphRuntime:
                     "retry_count": 0,
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
+                    "image_path": initial_state.get("image_path"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}

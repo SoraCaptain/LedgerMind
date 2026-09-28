@@ -21,6 +21,7 @@ from app.agent.tools.transactions_tools import (
 from app.models.category import Category
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
+from app.services import attachment_storage
 from app.services.exchange_rate import get_rate
 
 
@@ -177,6 +178,12 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         db.add(tx)
         db.commit()
         db.refresh(tx)
+
+        # When this node records a receipt flow's HITL answer (the resume may
+        # re-classify parse_receipt → record_transaction), the image travels
+        # in state — bind it so the txn keeps its receipt photo. Best-effort.
+        if state.get("image_path"):
+            attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path"))
 
         reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '其它'} · {amt} {cur}"
         if txn_dt is not None and txn_dt.date() < datetime.utcnow().date():

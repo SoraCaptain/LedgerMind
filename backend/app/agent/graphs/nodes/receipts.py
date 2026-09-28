@@ -4,6 +4,8 @@ import json
 import os
 from decimal import Decimal
 
+import structlog
+
 from app.agent.graphs.prompts import RECEIPT_EXTRACTION_PROMPT
 from app.agent.graphs.resolvers import (
     _account_clarify_text,
@@ -17,6 +19,9 @@ from app.agent.tools.transactions_tools import _compute_base, _get_session
 from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
+from app.services import attachment_storage
+
+logger = structlog.get_logger()
 
 
 def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
@@ -189,6 +194,11 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
         db.add(tx)
         db.commit()
         db.refresh(tx)
+
+        # Bind the receipt image to the recorded txn (best-effort) — shows up
+        # in the txn's edit-dialog image strip via the attachment endpoints.
+        if attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path")):
+            logger.info("receipt_image_bound", tx_id=tx.id)
 
         item_count = len(fields.get("item_lines", [])) or 0
         reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"

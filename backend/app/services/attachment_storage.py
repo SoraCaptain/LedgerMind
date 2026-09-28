@@ -112,3 +112,34 @@ def delete_files(key: str) -> None:
         _bucket(key).rmdir()
     except OSError:
         pass  # not empty / already gone — fine
+
+
+def bind_image_to_txn(db, txn_id: int, user_id: int | None, image_path: str) -> bool:
+    """Attach a server-side image file (e.g. a chat receipt upload) to a txn
+    as its first attachment. Best-effort: never raises — recording must not
+    fail because of the image. Used by BOTH record paths (the receipt node
+    and the plain record node, whose intent the HITL resume may re-route to).
+    """
+    if not image_path or not Path(image_path).is_file():
+        return False
+    try:
+        with open(image_path, "rb") as f:
+            stored = store_image(f.read())
+        from app.models.txn_attachment import TxnAttachment
+
+        db.add(TxnAttachment(
+            txn_id=txn_id,
+            user_id=user_id,
+            sort_order=1,
+            storage_key=stored["key"],
+            orig_filename=Path(image_path).name,
+            mime="image/jpeg",  # uploads are normalized to JPEG
+            size=stored["size"],
+            width=stored["width"],
+            height=stored["height"],
+        ))
+        db.commit()
+        return True
+    except Exception as exc:
+        logger.warning("receipt_image_bind_failed", extra={"txn_id": txn_id, "error": str(exc)})
+        return False
