@@ -233,3 +233,54 @@ async def test_record_transaction_node_also_binds_image(ledger_from):
         _rm_all(acc_id)
         import os as _os
         _os.path.exists(img) and _os.remove(img)
+
+
+def test_deleting_txn_keeps_chat_copy_but_removes_attachment_copy(client, db, ledger_from):
+    """Two independent lifecycles, by design:
+
+    - receipt image bound via the chat flow = a COPY in the attachment store;
+      deleting the txn removes the copy, but the chat upload (uploads dir)
+      must survive — it belongs to the conversation, not the txn.
+    - a manually attached image has its ONLY copy in the attachment store;
+      deleting the txn removes it entirely.
+    """
+    import os
+
+    from app.services import attachment_storage
+
+    acc = Account(user_id=1, name="RB生命周期", type="cash", default_currency="CNY")
+    db.add(acc)
+    db.flush()
+    tx = Transaction(
+        type="expense", ledger_id=ledger_from, user_id=1, account_id=acc.id,
+        original_amount=10, currency="CNY", base_amount=10, base_currency="CNY",
+        title="生命周期",
+    )
+    db.add(tx)
+    db.flush()
+
+    # the "chat upload" file (normalized jpeg) the receipt flow would bind
+    chat_img = os.path.join(attachment_storage.root_dir(), "fakechat.jpeg")
+    attachment_storage.root_dir().mkdir(parents=True, exist_ok=True)
+    buf = io.BytesIO()
+    Image.new("RGB", (700, 500), "green").save(buf, "JPEG")
+    with open(chat_img, "wb") as f:
+        f.write(buf.getvalue())
+
+    assert attachment_storage.bind_image_to_txn(db, tx.id, 1, chat_img) is True
+    att_row = db.query(TxnAttachment).filter(TxnAttachment.txn_id == tx.id).one()
+    key = att_row.storage_key
+    assert attachment_storage.file_path(key).is_file()  # copy exists
+    tx_id = tx.id
+    db.commit()
+
+    resp = client.delete(f"/api/v1/transactions/{tx_id}")
+    assert resp.status_code == 204
+
+    db.expire_all()
+    assert db.get(Transaction, tx_id) is None
+    assert db.query(TxnAttachment).filter(TxnAttachment.txn_id == tx_id).count() == 0
+    assert not attachment_storage.file_path(key).exists()      # copy removed
+    assert not attachment_storage.file_path(key, thumb=True).exists()
+    assert os.path.isfile(chat_img)                             # chat copy survives
+    os.remove(chat_img)
