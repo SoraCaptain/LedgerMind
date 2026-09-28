@@ -62,7 +62,7 @@ export function Reports() {
         <div className="bg-surface-light border border-border rounded-lg p-3 md:p-4">
           <h3 className="text-base md:text-lg font-semibold mb-4">Account Balances</h3>
           <ResponsiveContainer width="100%" height={isMobile ? 200 : 200}>
-            <BarChart data={balances.map((b: any) => ({ name: b.account_name, balance: b.balance }))} margin={isMobile ? { left: -12, right: 4 } : undefined}>
+            <BarChart data={balances.filter((b: any) => !b.off_book).map((b: any) => ({ name: b.account_name, balance: b.balance }))} margin={isMobile ? { left: -12, right: 4 } : undefined}>
               <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
               <XAxis dataKey="name" tick={{ ...tickStyle, fontSize: 9 }} interval={0} angle={isMobile ? -30 : 0} textAnchor={isMobile ? 'end' : 'middle'} height={isMobile ? 40 : 30} />
               <YAxis tick={tickStyle} width={isMobile ? 44 : 60} />

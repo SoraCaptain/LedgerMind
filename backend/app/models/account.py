@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, String, Enum, DateTime, Text, Integer, Numeric, ForeignKey, UniqueConstraint
+from sqlalchemy import JSON, Boolean, String, Enum, DateTime, Text, Integer, Numeric, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -41,6 +41,11 @@ class Account(Base):
     # name match always wins, so an alias never hijacks a real account name.
     # Seeded defaults carry bilingual aliases (see create_ledger_node).
     aliases: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Off-book account: its funds are not the user's (公司卡/代付…). Txns
+    # paying FROM it are excluded from income/expense stats and asset totals
+    # by default (include_off_book=true opts in); its own balance still
+    # accumulates as a running total of that external source's spending.
+    off_book: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     # Manual display order (per user); NULL = never manually ordered →
     # frontend falls back to alphabetical (pinyin) sort. Set via
     # POST /accounts/reorder, which renumbers ALL of a user's accounts.

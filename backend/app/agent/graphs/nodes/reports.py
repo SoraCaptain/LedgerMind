@@ -12,6 +12,7 @@ from app.agent.tools.budget_tools import (
     set_budget_tool,
 )
 from app.agent.tools.transactions_tools import _get_session
+from app.models.account import Account
 from app.models.transaction import Transaction, TransactionType
 
 
@@ -31,12 +32,35 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
         q = db.query(Transaction).filter(Transaction.ledger_id == state.get("current_ledger_id"))
         if start:
             q = q.filter(Transaction.txn_date >= start)
+        include_off_book = bool(data.get("include_off_book"))
+        if not include_off_book:
+            # off-book payers (公司卡/代付…) are not the user's spending —
+            # surface the excluded amount instead of silently dropping it
+            q = (
+                q.join(Account, Transaction.account_id == Account.id)
+                .filter(Account.off_book.is_(False))
+            )
         txs = q.all()
         inc = sum(float(t.base_amount) for t in txs if t.type == TransactionType.income)
         exp = sum(float(t.base_amount) for t in txs if t.type == TransactionType.expense)
         labels = {"today":"今日","week":"本周","month":"本月","year":"今年","all":"全部"}
         lc = state.get("current_ledger_currency","")
-        return {"reply": f"📊 {labels.get(period,period)}账单摘要\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔"}
+        off_note = ""
+        if not include_off_book:
+            off_q = db.query(Transaction).filter(
+                Transaction.ledger_id == state.get("current_ledger_id"),
+                Transaction.type == TransactionType.expense,
+            )
+            if start:
+                off_q = off_q.filter(Transaction.txn_date >= start)
+            off_q = (
+                off_q.join(Account, Transaction.account_id == Account.id)
+                .filter(Account.off_book.is_(True))
+            )
+            off_exp = sum(float(t.base_amount) for t in off_q.all())
+            if off_exp:
+                off_note = f"\n🏢 另有表外账户支出 {off_exp:,.2f} {lc}（不含在上方，问「表外支出」可看）"
+        return {"reply": f"📊 {labels.get(period,period)}账单摘要\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}"}
     finally:
         db.close()
 
@@ -61,6 +85,11 @@ async def report_period_node(state: LedgerGraphState) -> dict:
             Transaction.txn_date >= start_dt,
             Transaction.txn_date <= end_dt,
         )
+        if not bool(data.get("include_off_book")):
+            q = (
+                q.join(Account, Transaction.account_id == Account.id)
+                .filter(Account.off_book.is_(False))
+            )
         txs = q.all()
 
         inc = sum(float(t.base_amount) for t in txs if t.type == TransactionType.income)

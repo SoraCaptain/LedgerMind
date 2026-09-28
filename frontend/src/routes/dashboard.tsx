@@ -22,7 +22,7 @@ export function Dashboard() {
       <Section title="Account Balances">
         <InfoTable
           columns={['Account', 'Type', 'Balance', 'Currency']}
-          rows={(balances || []).map((b: any) => [b.account_name, b.account_type, b.balance.toLocaleString(), b.balance_currency])}
+          rows={(balances || []).map((b: any) => [b.off_book ? `${b.account_name} ·表外` : b.account_name, b.account_type, b.balance.toLocaleString(), b.balance_currency])}
           mobileItem={([name, type, balance, currency]) => (
             <MobileRow
               left={<span className="font-medium text-gray-200">{name}</span>}

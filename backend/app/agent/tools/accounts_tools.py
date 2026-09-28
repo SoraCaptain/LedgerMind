@@ -66,8 +66,11 @@ def _sess() -> Session:
 
 
 @tool
-def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
-    """Create a new payment account (bank, alipay, wechat, cash, etc.) for a user. Optionally set an initial balance."""
+def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, off_book: bool = False, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Create a new payment account (bank, alipay, wechat, cash, etc.) for a user.
+    Optionally set an initial balance. off_book=True marks an off-book account
+    (公司卡/代付 — funds not the user's): its txns are excluded from income/
+    expense stats and asset totals unless explicitly requested."""
     db = _sess()
     try:
         normalized_currency = _normalize_currency(currency)
@@ -78,12 +81,12 @@ def create_account_tool(name: str, acc_type: str, currency: str | None = None, i
         acc = Account(
             user_id=user_id,
             name=name, type=_normalize_account_type(acc_type), default_currency=normalized_currency,
-            balance=Decimal(str(initial_balance)), notes=notes,
+            balance=Decimal(str(initial_balance)), notes=notes, off_book=bool(off_book),
         )
         db.add(acc)
         db.commit()
         db.refresh(acc)
-        return json.dumps({"ok": True, "account_id": acc.id, "name": acc.name, "balance": float(acc.balance)})
+        return json.dumps({"ok": True, "account_id": acc.id, "name": acc.name, "balance": float(acc.balance), "off_book": acc.off_book})
     except Exception as e:
         db.rollback()
         return json.dumps({"error": str(e)})
@@ -109,7 +112,7 @@ def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_conta
         rows = [
             {"id": a.id, "name": a.name, "type": a.type.value if hasattr(a.type, "value") else str(a.type),
              "type_label": ACCOUNT_TYPE_LABELS.get(a.type.value if hasattr(a.type, "value") else str(a.type), str(a.type)),
-             "default_currency": a.default_currency,
+             "default_currency": a.default_currency, "off_book": bool(a.off_book),
              "balance": float(current_balance(db, a)), "balance_currency": a.default_currency}
             for a in accs
         ]
@@ -146,7 +149,7 @@ def get_account_balance_tool(name: str = "", user_id: int = 1, config: RunnableC
         return json.dumps({
             "ok": True, "account_id": acc.id, "name": acc.name,
             "type": t, "type_label": ACCOUNT_TYPE_LABELS.get(t, t),
-            "default_currency": acc.default_currency,
+            "default_currency": acc.default_currency, "off_book": bool(acc.off_book),
             "balance": float(current_balance(db, acc)), "balance_currency": acc.default_currency,
             "opening_balance": float(acc.balance or Decimal("0")), "transaction_flow": float(flows),
         }, ensure_ascii=False)

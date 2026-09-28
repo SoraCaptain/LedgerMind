@@ -29,6 +29,7 @@ type Account = {
   default_currency: string;
   notes?: string | null;
   sort_order?: number | null;
+  off_book?: boolean;
 };
 
 type BalanceRow = {
@@ -38,6 +39,7 @@ type BalanceRow = {
   default_currency?: string;
   balance: number | string;
   balance_currency?: string;
+  off_book?: boolean;
 };
 
 function toNumber(value: unknown): number | null {
@@ -104,6 +106,7 @@ function SortableAccountItem({
           <Link to={`/accounts/${account.id}`} className="text-blue-400 hover:text-blue-300 hover:underline" title="查看账户交易详情">
             {account.name}
           </Link>
+          {account.off_book && <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30" title="表外账户：不计入你的统计和资产">表外</span>}
         </td>
         <td className="px-3 py-2">{account.type}</td>
         <td className="px-3 py-2">{account.default_currency}</td>
@@ -133,7 +136,10 @@ function SortableAccountItem({
         <GripVertical className="w-4 h-4" />
       </button>
       <Link to={`/accounts/${account.id}`} className="flex-1 min-w-0" title="查看账户交易详情">
-        <p className="text-blue-400 truncate">{account.name}</p>
+        <p className="text-blue-400 truncate">
+          {account.name}
+          {account.off_book && <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30">表外</span>}
+        </p>
         <p className="text-xs text-gray-500 truncate">
           {account.type} · {account.default_currency}
           {account.notes ? ` · ${account.notes}` : ''}
@@ -158,7 +164,7 @@ export function Accounts() {
   const isMobile = useIsMobile();
   const { data: accounts } = useQuery<Account[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data } = useQuery<BalanceRow[]>({ queryKey: ['balances'], queryFn: () => api.get<BalanceRow[]>('/reports/balance') });
-  const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '' });
+  const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', off_book: false });
   const [error, setError] = useState<string | null>(null);
   const nameInvalid = form.name.trim() === '';
   const balanceInvalid = form.balance.trim() !== '' && !Number.isFinite(Number(form.balance));
@@ -169,7 +175,7 @@ export function Accounts() {
       setError(null);
       qc.invalidateQueries({ queryKey: ['accounts'] });
       qc.invalidateQueries({ queryKey: ['balances'] });
-      setForm({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '' });
+      setForm({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', off_book: false });
     },
     onError: (e) => setError(parseApiError(e)),
   });
@@ -212,17 +218,21 @@ export function Accounts() {
   const currencies = ['HKD', 'CNY', 'JPY', 'TWD', 'USD'];
 
   const balanceRows: BalanceRow[] = Array.isArray(data) ? data : [];
-  const balanceByAccount = new Map<string, { balance: number; currency?: string }>();
+  const balanceByAccount = new Map<string, { balance: number; currency?: string; offBook?: boolean }>();
   for (const row of balanceRows) {
     const balance = toNumber(row.balance);
     if (balance === null) continue;
-    balanceByAccount.set(String(row.account_id), { balance, currency: row.balance_currency || undefined });
+    balanceByAccount.set(String(row.account_id), {
+      balance, currency: row.balance_currency || undefined, offBook: !!row.off_book,
+    });
   }
 
   // Totals per currency — balances are labeled with each account's own
   // default_currency, so summing across currencies would be meaningless.
+  // Off-book accounts (not the user's funds) never enter the totals.
   const totalsByCurrency = new Map<string, number>();
-  for (const { balance, currency } of balanceByAccount.values()) {
+  for (const { balance, currency, offBook } of balanceByAccount.values()) {
+    if (offBook) continue;
     const key = currency || '—';
     totalsByCurrency.set(key, (totalsByCurrency.get(key) ?? 0) + balance);
   }
@@ -325,6 +335,10 @@ export function Accounts() {
             onChange={e => setForm(f => ({ ...f, balance: e.target.value }))}
           />
           <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+          <label className="flex items-center gap-2 text-sm text-gray-400 md:col-span-2">
+            <input type="checkbox" checked={form.off_book} onChange={e => setForm(f => ({ ...f, off_book: e.target.checked }))} />
+            表外账户（公司卡/代付等 — 资金不是我的，交易不计入收支统计和资产合计）
+          </label>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button

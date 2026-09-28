@@ -82,10 +82,12 @@ async def create_account_node(state: LedgerGraphState) -> dict:
         "name": name,
         "acc_type": acc_type or "other",
         "currency": currency,
+        "off_book": bool(data.get("off_book")),
         "user_id": state.get("user_id") or 1,
     }))
     if r.get("ok"):
-        return {"reply": f"✅ 账户 '{r['name']}' 已创建 (货币: {currency}, ID:{r['account_id']})"}
+        off_note = "，表外账户：其交易不计入你的收支统计和资产" if r.get("off_book") else ""
+        return {"reply": f"✅ 账户 '{r['name']}' 已创建 (货币: {currency}{off_note}, ID:{r['account_id']})"}
     if "already exists" in str(r.get("error", "")):
         return {"reply": f"账户「{name}」已存在，无需重复创建。"}
     return {"reply": f"创建账户失败: {r.get('error')}"}
@@ -171,6 +173,18 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                         f"别名 {'、'.join(cleaned) if cleaned else '（已清空）'}"
                         f"（原 {'、'.join(old_aliases) if old_aliases else '无'}）"
                     )
+            elif key == "off_book":
+                raw = value if isinstance(value, bool) else str(value).strip().lower()
+                flag = raw in (True, "true", "1", "yes", "表外", "是")
+                if flag != bool(account.off_book):
+                    tx_count = db.query(Transaction).filter(
+                        (Transaction.account_id == account.id)
+                        | (Transaction.to_account_id == account.id)
+                    ).count()
+                    account.off_book = flag
+                    label = "转为表外账户（其交易不计入你的收支统计和资产）" if flag else "转回普通账户（其交易将计入统计）"
+                    note = f"，名下 {tx_count} 笔交易随之{'移出' if flag else '纳入'}统计" if tx_count else ""
+                    change_lines.append(f"{label}{note}")
             elif key == "type":
                 t = str(value).strip().lower()
                 if t not in AccountType.__members__:
@@ -467,7 +481,7 @@ async def tool_node(state: LedgerGraphState) -> dict:
         if not accs:
             return {"reply": f"{head}\n没有匹配的账户。"
                     + ("可先运行「我的账户」查看全部。" if conds else "还没有账户，可以说「新建账户 招商银行 HKD」创建。")}
-        lines = [f"  - {a['name']} [{a['type_label']}] {a['balance']:.2f} {a['balance_currency']}"
+        lines = [f"  - {a['name']} [{a['type_label']}]{'·表外' if a.get('off_book') else ''} {a['balance']:.2f} {a['balance_currency']}"
                  for a in accs]
         return {"reply": head + f"（{len(accs)}个）：\n" + "\n".join(lines)}
     return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n账户: 「我的账户」「有哪些账户类型」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」「删除账本 <名称>」"}

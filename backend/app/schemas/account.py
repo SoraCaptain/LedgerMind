@@ -30,6 +30,9 @@ class AccountBase(BaseModel):
     balance: Decimal = Decimal("0.00")
     notes: Optional[str] = None
     aliases: Optional[List[str]] = None
+    # off-book: funds not the user's — txns paying from this account are
+    # excluded from stats/asset totals unless explicitly included
+    off_book: bool = False
 
     @field_validator("aliases")
     @classmethod
@@ -54,6 +57,7 @@ class AccountUpdate(BaseModel):
     default_currency: Optional[str] = None
     notes: Optional[str] = None
     aliases: Optional[List[str]] = None
+    off_book: Optional[bool] = None
 
     @field_validator("aliases")
     @classmethod

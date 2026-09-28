@@ -23,9 +23,11 @@ def get_summary(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     ledger_id: Optional[int] = None,
+    include_off_book: bool = Query(False, description="统计表外账户（公司卡/代付等）的交易"),
     db: Session = Depends(get_db),
 ):
-    """Total income / expense / net in the base currency for a date range."""
+    """Total income / expense / net in the base currency for a date range.
+    Txns paying FROM off-book accounts are excluded unless include_off_book."""
     q = db.query(Transaction)
     if from_date:
         q = q.filter(Transaction.txn_date >= from_date)
@@ -34,6 +36,11 @@ def get_summary(
         q = q.filter(Transaction.txn_date < to_date + timedelta(days=1))
     if ledger_id:
         q = q.filter(Transaction.ledger_id == ledger_id)
+    if not include_off_book:
+        q = (
+            q.join(Account, Transaction.account_id == Account.id)
+            .filter(Account.off_book.is_(False))
+        )
 
     transactions = q.all()
 
@@ -84,6 +91,7 @@ def get_balance(
                 "default_currency": account.default_currency,
                 "balance": float(balance),
                 "balance_currency": account.default_currency,
+                "off_book": bool(account.off_book),
             }
         )
 
@@ -94,15 +102,22 @@ def get_balance(
 def get_monthly(
     year: int = Query(..., ge=2000, le=2100),
     ledger_id: Optional[int] = None,
+    include_off_book: bool = Query(False, description="统计表外账户（公司卡/代付等）的交易"),
     db: Session = Depends(get_db),
 ):
-    """Monthly income and expenses grouped by month for a given year, optionally per ledger."""
+    """Monthly income and expenses grouped by month for a given year, optionally
+    per ledger. Off-book payer txns excluded unless include_off_book."""
     q = db.query(Transaction).filter(
         Transaction.txn_date >= date(year, 1, 1),
         Transaction.txn_date < date(year + 1, 1, 1),
     )
     if ledger_id:
         q = q.filter(Transaction.ledger_id == ledger_id)
+    if not include_off_book:
+        q = (
+            q.join(Account, Transaction.account_id == Account.id)
+            .filter(Account.off_book.is_(False))
+        )
     transactions = q.all()
 
     monthly: dict[int, dict] = {
