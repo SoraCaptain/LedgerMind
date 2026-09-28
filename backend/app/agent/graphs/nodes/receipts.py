@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -289,6 +290,14 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
                 db.close()
             if hinted is not None:
                 fields["account"] = hinted.name
+            else:
+                # explicit amount in the note wins over the receipt (user
+                # typed it — e.g. correcting an unreadable total). Require a
+                # money-looking number: ≥2 digits or decimals, so quantities
+                # like 「3号色」 don't hijack the amount.
+                m = re.search(r"\d+(?:\.\d+)?", user_note.replace(",", ""))
+                if m and (len(m.group().split(".")[0]) >= 2 or "." in m.group()):
+                    fields["amount"] = Decimal(m.group())
 
         # Check if OCR was too vague
         if not fields.get("amount") or float(fields.get("amount", 0)) <= 0:

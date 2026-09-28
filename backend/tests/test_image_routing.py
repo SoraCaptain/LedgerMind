@@ -53,24 +53,25 @@ async def test_image_with_text_still_classifies_but_prompt_mentions_image():
 
 
 async def test_image_with_record_text_overrides_to_parse_receipt():
-    """Regression: 「日元旅游」+图 was classified as plain record_transaction,
+    """Regression: 「日元旅游」+photo classified as plain record_transaction,
     which asked the user for the amount while holding their photo — OCR never
     ran. With an image attached, record_transaction is deterministically
-    rerouted to the receipt flow."""
-    response = type("R", (), {"content": json.dumps(
-        {"intent": "record_transaction", "confidence": 0.9,
-         "data": {"type": "expense", "account": "日本旅游"}}
-    )})()
-    fake = AsyncMock()
-    fake.ainvoke.return_value = response
-    with patch("app.agent.graphs.classifier.get_text_llm", return_value=fake):
-        result = await intent_classifier_node({
-            "text": "日元旅游",
-            "image_path": "/tmp/y.jpg",
-            "user_id": 1,
-            "conversation_history": [],
-        })
-    assert result["intent"] == "parse_receipt"
+    rerouted to the receipt flow. A bare ACCOUNT NAME gets classified as an
+    account query — rerouted the same way."""
+    for misclassified in ("record_transaction", "query_accounts"):
+        response = type("R", (), {"content": json.dumps(
+            {"intent": misclassified, "confidence": 0.9, "data": {}}
+        )})()
+        fake = AsyncMock()
+        fake.ainvoke.return_value = response
+        with patch("app.agent.graphs.classifier.get_text_llm", return_value=fake):
+            result = await intent_classifier_node({
+                "text": "汇丰日元",
+                "image_path": "/tmp/y.jpg",
+                "user_id": 1,
+                "conversation_history": [],
+            })
+        assert result["intent"] == "parse_receipt", misclassified
 
 
 async def test_plain_text_unaffected():
