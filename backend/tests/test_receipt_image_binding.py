@@ -419,6 +419,7 @@ async def test_record_transaction_resume_keeps_receipt_date(ledger_from):
             "hitl_data": {
                 "type": "expense", "amount": 190, "currency": "CNY",
                 "category": "饮食", "date": "2026-09-28 11:42",
+                "item_lines": [{"name": "コーヒー", "qty": 1, "total": 190}],
             },
             # classifier's fresh extraction: explicit template nulls (date:null,
             # merchant:"") must NOT erase the hitl fields, non-empty values override
@@ -431,6 +432,8 @@ async def test_record_transaction_resume_keeps_receipt_date(ledger_from):
             tx = db.query(Transaction).filter(Transaction.account_id == acc_id).order_by(Transaction.id.desc()).first()
             assert tx is not None
             assert tx.txn_date.strftime("%Y-%m-%d %H:%M") == "2026-09-28 02:42"
+            # line items survive the resume path (previously dropped here)
+            assert tx.item_lines == [{"name": "コーヒー", "qty": 1, "total": 190}]
         finally:
             db.close()
     finally:

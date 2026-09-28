@@ -179,6 +179,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             original_amount=amt, currency=cur,
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
             title=data.get("title"), merchant=data.get("merchant"), notes=data.get("notes"),
+            item_lines=data.get("item_lines"),  # receipt line items survive the resume path too
             foreign_currency=foreign_cur, foreign_currency_rate=foreign_rate,
             txn_date=txn_dt,
         )
