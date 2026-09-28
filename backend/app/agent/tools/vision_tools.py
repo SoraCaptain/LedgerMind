@@ -5,10 +5,13 @@ import json
 import os
 
 import httpx
+import structlog
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from app.agent.config import settings as agent_settings
+
+logger = structlog.get_logger()
 
 # MIME lookup shared by the vLLM OCR and VLM paths
 _MIME_MAP = {
@@ -55,6 +58,11 @@ def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
     url = f"{ocr_url.rstrip('/')}/chat/completions"
     ocr_key = agent_settings.ocr_api_key or agent_settings.llm_api_key or "dummy"
     headers = {"Authorization": f"Bearer {ocr_key}"}
+    logger.info(
+        "ocr_request",
+        endpoint=url,
+        model=payload["model"],
+    )
     with httpx.Client(timeout=agent_settings.ocr_timeout) as client:
         resp = client.post(url, json=payload, headers=headers)
     resp.raise_for_status()
