@@ -10,11 +10,12 @@ filesystem), immutable once written, and carries no business information.
 Files are written once and only ever deleted, so incremental rsync of this
 one directory is a complete backup.
 
-Uploads are re-encoded (not stored as-is): longest edge capped at 1600px
-JPEG q80 — a phone receipt photo drops from 2-4MB to ~150-400KB, which the
-Jetson's nearly-full eMMC can actually absorb. The thumbnail serves list /
-dialog previews. HEIC is accepted (iOS photos) via pillow-heif when the
-package is available.
+Uploads are re-encoded (not stored as-is): shortest edge normalized to
+1024px (aspect kept, down-only) JPEG q80 — the normalized image is THE
+stored original; everything downstream (thumbnails, display, OCR) works off
+it and the raw upload is discarded. The thumbnail serves list / dialog
+previews. HEIC is accepted (iOS photos) via pillow-heif when the package is
+available.
 """
 
 import io
@@ -28,10 +29,16 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-MAX_EDGE = 1600
+THUMB_EDGE = 300
 THUMB_EDGE = 300
 JPEG_QUALITY = 80
 THUMB_QUALITY = 75
+# Uploads are normalized to this SHORTEST edge (aspect kept, down-only —
+# smaller images pass through untouched). The normalized image IS the stored
+# original: thumbnails, display and OCR all work off it; the raw upload is
+# discarded. 1024px shortest edge is plenty for receipts/OCR and keeps the
+# eMMC and the tailscale/phone path comfortable.
+MIN_EDGE = 1024
 # formats Pillow opens for us; HEIC added lazily if pillow-heif is installed
 ACCEPTED_MIMES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
 
@@ -41,6 +48,20 @@ try:  # optional: iOS HEIC support
     pillow_heif.register_heif_opener()
 except ImportError:  # pragma: no cover - depends on deployment
     ACCEPTED_MIMES -= {"image/heic", "image/heif"}
+
+
+def normalize_image(img: Image.Image) -> Image.Image:
+    """EXIF-orient, flatten to RGB, and cap the SHORTEST edge at MIN_EDGE
+    (aspect preserved). Images already within the cap pass through unchanged
+    (never upscaled). Shared by txn attachments and the chat upload path."""
+    img = ImageOps.exif_transpose(img)
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    short = min(img.width, img.height)
+    if short > MIN_EDGE:
+        scale = MIN_EDGE / short
+        img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
+    return img
 
 
 def root_dir() -> Path:
@@ -57,22 +78,18 @@ def file_path(key: str, thumb: bool = False) -> Path:
 
 
 def store_image(data: bytes) -> dict:
-    """Decode, re-encode (original + thumbnail) and persist ``data``.
+    """Decode, normalize (shortest edge ≤1024) + thumbnail and persist ``data``.
 
     Returns ``{key, size, width, height}`` (size/dims of the STORED original,
     not the upload). Raises ``ValueError`` when the bytes are not a decodable
     image.
     """
-    img = Image.open(io.BytesIO(data))
-    img = ImageOps.exif_transpose(img)  # honor rotation before re-encoding
-    if img.mode not in ("RGB", "L"):
-        img = img.convert("RGB")
+    img = normalize_image(Image.open(io.BytesIO(data)))
 
     key = uuid.uuid4().hex
     bucket = _bucket(key)
     bucket.mkdir(parents=True, exist_ok=True)
 
-    img.thumbnail((MAX_EDGE, MAX_EDGE))
     img.save(file_path(key), "JPEG", quality=JPEG_QUALITY)
 
     thumb = img.copy()

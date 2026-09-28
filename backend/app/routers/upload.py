@@ -1,11 +1,12 @@
-"""Chat image upload — stores compressed variants for display, serves them
-for chat thumbnails/viewers, and hands the agent the server path for OCR.
+"""Chat image upload — normalizes uploads (shortest edge 1024), stores the
+normalized image + a 300px thumbnail, serves them for chat display, and
+hands the agent the server path for OCR. The raw upload is discarded.
 
-Why compression: uploads are iPhone photos (2-4MB). Serving the raw bytes as
+Why normalization: uploads are iPhone photos (2-4MB). Serving the raw bytes as
 a chat thumbnail fails outright on tailscale/phone paths (frame renders, image
-never loads) and wastes disk. Every upload is re-encoded into:
-  <uuid>.jpeg        display variant, longest edge ≤1600px (~300-500KB)
-  <uuid>.thumb.jpeg  300px thumbnail (~30-60KB) — chat bubble src
+never loads) and wastes disk. Stored variants:
+  <uuid>.jpeg        normalized original, shortest edge ≤1024 (~150-250KB)
+  <uuid>.thumb.jpeg  300px thumbnail (~10-20KB) — chat bubble src
 Legacy raw files are still served as-is when no variant exists.
 """
 
@@ -15,15 +16,16 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 from fastapi.responses import FileResponse
-from PIL import Image, ImageOps
+from PIL import Image
 from pydantic import BaseModel
+
+from app.services.attachment_storage import normalize_image
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-MAX_EDGE = 1600
 THUMB_EDGE = 300
 
 _MIME_BY_EXT = {
@@ -56,16 +58,12 @@ def _variants(filename: str) -> tuple[str, str]:
 async def upload_image(file: UploadFile = File(...)):
     content = await file.read()
     try:
-        img = Image.open(io.BytesIO(content))
-        img = ImageOps.exif_transpose(img)  # honor rotation before re-encoding
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
+        img = normalize_image(Image.open(io.BytesIO(content)))
     except Exception:
         raise HTTPException(status_code=422, detail=f"文件 {file.filename!r} 无法解码为图片")
 
     base = uuid.uuid4().hex
     display_name, thumb_name = _variants(f"{base}.jpeg")
-    img.thumbnail((MAX_EDGE, MAX_EDGE))
     img.save(os.path.join(UPLOAD_DIR, display_name), "JPEG", quality=80)
     thumb = img.copy()
     thumb.thumbnail((THUMB_EDGE, THUMB_EDGE))

@@ -38,23 +38,29 @@ def test_upload_compresses_into_display_and_thumb(client, db):
     fname = body["filename"]
     assert body["url"] == f"/api/v1/upload/{fname}"
 
-    # display variant ≤1600px, thumb 300px — both on disk
+    # normalized original: SHORTEST edge 1024, aspect kept (3000x2000 → 1536x1024)
     disp = Image.open(os.path.join(upload_mod.UPLOAD_DIR, fname))
-    assert max(disp.size) == 1600
+    assert disp.size == (1536, 1024)
     thumb_name = fname.rsplit(".", 1)[0] + ".thumb.jpeg"
     thumb = Image.open(os.path.join(upload_mod.UPLOAD_DIR, thumb_name))
     assert max(thumb.size) == 300
 
-    # GET default → display; ?size=thumb → the small variant
+    # GET default → normalized; ?size=thumb → the small variant
     got = client.get(body["url"])
     assert got.status_code == 200
-    assert max(Image.open(io.BytesIO(got.content)).size) == 1600
+    assert Image.open(io.BytesIO(got.content)).size == (1536, 1024)
     assert len(got.content) < len(_jpeg(3000, 2000))
 
     got_t = client.get(f"{body['url']}?size=thumb")
     assert got_t.status_code == 200
     assert max(Image.open(io.BytesIO(got_t.content)).size) == 300
     assert len(got_t.content) < len(got.content)
+
+    # small images pass through untouched (never upscaled)
+    small = client.post("/api/v1/upload/", files={"file": ("s.jpg", _jpeg(600, 400), "image/jpeg")})
+    assert small.status_code == 200
+    kept = Image.open(os.path.join(upload_mod.UPLOAD_DIR, small.json()["filename"]))
+    assert kept.size == (600, 400)
 
 
 def test_get_serves_legacy_raw_file_without_variants(client, db, tmp_path):

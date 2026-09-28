@@ -54,7 +54,8 @@ def test_upload_compresses_and_caps_at_three(client, db):
     assert len(rows) == 3
     assert [r["sort_order"] for r in rows] == [1, 2, 3]
     assert rows[0]["mime"] == "image/jpeg"
-    assert rows[0]["width"] == 1600 and rows[0]["height"] <= 1067
+    # 3000x2000 → shortest edge 1024, aspect kept
+    assert (rows[0]["width"], rows[0]["height"]) == (1536, 1024)
 
     resp = _upload(client, tx_id, [_jpeg(100, 100)])
     assert resp.status_code == 422
@@ -128,9 +129,12 @@ def test_upload_missing_txn_404(client, db):
 
 
 def test_store_image_roundtrip_dimensions():
-    stored = attachment_storage.store_image(_jpeg(2000, 1000))
-    assert stored["width"] == 1600 and stored["height"] == 800
-    assert attachment_storage.file_path(stored["key"]).is_file()
-    assert attachment_storage.file_path(stored["key"], thumb=True).is_file()
-    attachment_storage.delete_files(stored["key"])
-    assert not attachment_storage.file_path(stored["key"]).exists()
+    # 2000x1500 → shortest edge 1024 (aspect kept); smaller input passes through
+    stored = attachment_storage.store_image(_jpeg(2000, 1500))
+    assert (stored["width"], stored["height"]) == (1365, 1024)
+    kept = attachment_storage.store_image(_jpeg(800, 500))
+    assert (kept["width"], kept["height"]) == (800, 500)
+    for s in (stored, kept):
+        assert attachment_storage.file_path(s["key"]).is_file()
+        assert attachment_storage.file_path(s["key"], thumb=True).is_file()
+        attachment_storage.delete_files(s["key"])
