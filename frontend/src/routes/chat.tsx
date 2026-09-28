@@ -45,6 +45,7 @@ interface ChatResponse {
 interface UploadResponse {
   path: string;
   filename: string;
+  url: string;
 }
 
 /** Item shape of GET /api/v1/agent/history (ascending, oldest → newest) */
@@ -53,6 +54,7 @@ interface ChatHistoryItem {
   role: 'user' | 'assistant';
   content: string;
   intent: string | null;
+  image_url: string | null;
   created_at: string;
 }
 
@@ -164,6 +166,8 @@ export function Chat() {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  // full-size image viewer (click a thumbnail to open, click anywhere to close)
+  const [viewingImage, setViewingImage] = useState<string | null>(null);
 
   // ── Day sessions (one per local calendar day) ──────────────────
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -240,6 +244,7 @@ export function Chat() {
           content: h.content,
           timestamp: toLocalDate(h.created_at)?.getTime() ?? 0,
           intent: h.intent ?? undefined,
+          imageUrl: h.image_url ?? undefined,
         }));
       } catch (e) {
         console.warn('Failed to load chat history:', e);
@@ -371,11 +376,13 @@ export function Chat() {
         const data: UploadResponse = await res.json();
         imagePath = data.path;
 
-        // Update the user message with the server image path
+        // Update the user message with the server image path AND the
+        // servable URL (the local data-URL preview is replaced so the bubble
+        // renders the same source the reloaded history will use)
         setMessages((m) =>
           m.map((msg) =>
             msg.id === userMessage.id
-              ? { ...msg, image_path: imagePath }
+              ? { ...msg, image_path: imagePath, imageUrl: data.url }
               : msg,
           ),
         );
@@ -693,14 +700,15 @@ export function Chat() {
                             : 'bg-surface-muted text-gray-200 rounded-bl-md',
                         )}
                       >
-                        {/* Image attachment */}
+                        {/* Image attachment — thumbnail, click for full size */}
                         {msg.imageUrl && (
                           <div className="mb-2">
                             <img
                               src={msg.imageUrl}
                               alt="Attached receipt"
-                              className="max-w-full max-h-48 rounded-lg object-cover border border-border"
+                              className="w-32 h-32 object-cover rounded-lg border border-border cursor-zoom-in hover:opacity-90 transition-opacity"
                               loading="lazy"
+                              onClick={() => setViewingImage(msg.imageUrl!)}
                             />
                           </div>
                         )}
@@ -893,6 +901,28 @@ export function Chat() {
         )}
       </div>
       </div>
+
+      {/* Full-size image viewer — click backdrop or image to close */}
+      {viewingImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setViewingImage(null)}
+        >
+          <img
+            src={viewingImage}
+            alt="Receipt full view"
+            className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <button
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
+            aria-label="Close image"
+            onClick={() => setViewingImage(null)}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

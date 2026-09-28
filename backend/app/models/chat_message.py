@@ -16,4 +16,7 @@ class ChatMessage(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False)  # "user" | "assistant"
     content: Mapped[str] = mapped_column(Text, nullable=False)
     intent: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    # browser-servable URL of the attached image (/api/v1/upload/<uuid>.<ext>)
+    # for user messages that carried one — survives reloads, unlike data URLs
+    image_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)

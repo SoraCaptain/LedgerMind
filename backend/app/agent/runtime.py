@@ -1,6 +1,7 @@
 """LedgerGraphRuntime v2 — manual HITL (pending state store) for langgraph 0.1.5 compat."""
 
 import json
+import os
 from typing import Optional
 
 import structlog
@@ -30,7 +31,14 @@ class LedgerGraphRuntime:
         await self.tool_registry.initialize()
         self.app = await build_ledger_graph()
 
-    def _persist_chat(self, user_id: int | None, role: str, content: str, intent: str | None = None) -> None:
+    def _persist_chat(
+        self,
+        user_id: int | None,
+        role: str,
+        content: str,
+        intent: str | None = None,
+        image_url: str | None = None,
+    ) -> None:
         """Persist a chat message to the DB. Must never raise into the chat flow."""
         db = SessionLocal()
         try:
@@ -40,6 +48,7 @@ class LedgerGraphRuntime:
                 role=role,
                 content=content,
                 intent=intent,
+                image_url=image_url,
             ))
             db.commit()
         except Exception as exc:
@@ -89,7 +98,9 @@ class LedgerGraphRuntime:
         mem = self.memory_managers[session_id]
         mem.set_current_image(image_path)
         mem.add_user_message(text)
-        self._persist_chat(user_id, "user", text)
+        # image → browser-servable URL so history can re-render the thumbnail
+        image_url = f"/api/v1/upload/{os.path.basename(image_path)}" if image_path else None
+        self._persist_chat(user_id, "user", text, image_url=image_url)
 
         uid = str(user_id)
 

@@ -36,6 +36,7 @@ class ChatMessageOut(BaseModel):
     role: str
     content: str
     intent: Optional[str] = None
+    image_url: Optional[str] = None
     created_at: datetime
     model_config = {"from_attributes": True}
 
