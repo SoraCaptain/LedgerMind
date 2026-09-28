@@ -10,7 +10,10 @@ def _safe_json(text: str) -> dict:
         return json.loads(text.strip())
     except json.JSONDecodeError:
         pass
-    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    # fenced block — GREEDY braces: non-greedy stops at the first INNER "}"
+    # when the payload nests objects (receipt item_lines), silently returning
+    # a wrong-but-valid inner dict instead of the full payload
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
     if m:
         try:
             return json.loads(m.group(1))
