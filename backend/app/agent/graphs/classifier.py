@@ -75,8 +75,9 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     hitl_data = state.get("hitl_data") or {}
     image_note = ""
     if state.get("image_path"):
-        # text + image: let the LLM decide, but it must know the image exists
-        image_note = "注意：用户本条消息附带了一张图片。除非文本明确表达了其他意图，否则 intent 应为 parse_receipt。\n"
+        # text + image: recording-flavored text means "record THIS receipt" —
+        # parse_receipt (amount from OCR), not record_transaction
+        image_note = "注意：用户本条消息附带了一张图片。只要文本是记账/记录/金额/消费类含义（如「记账」「午餐」「日元旅游」），intent 必须是 parse_receipt——金额等字段从图片提取，不向用户追问金额。除非文本明确表达了其他意图（如查询、改账本），才选其他 intent。\n"
     if pending_question:
         resume_context = (
             image_note
@@ -107,8 +108,16 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
             "intent_confidence": confidence,
             "reply": "抱歉我没太理解，能换个说法吗？你是要：\n💸 记账\n🔍 查账\n📊 报告\n💰 预算\n🔄 更新/删除",
         }
+    intent = p.get("intent", "help")
+    # An attached image makes recording-flavored text mean "record THIS
+    # receipt" — the amount must come from the receipt (OCR), never asked
+    # from the user while holding their photo. Deterministic override: the
+    # LLM keeps classifying such messages as plain record_transaction.
+    if state.get("image_path") and intent == "record_transaction":
+        intent = "parse_receipt"
+
     return {
-        "intent": p.get("intent", "help"),
+        "intent": intent,
         "intent_confidence": confidence,
         "detected_currency": p.get("detected_currency"),
         "currency_mismatch": p.get("currency_mismatch", False),

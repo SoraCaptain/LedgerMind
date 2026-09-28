@@ -52,6 +52,27 @@ async def test_image_with_text_still_classifies_but_prompt_mentions_image():
     assert "附带了一张图片" in captured["prompt"]
 
 
+async def test_image_with_record_text_overrides_to_parse_receipt():
+    """Regression: 「日元旅游」+图 was classified as plain record_transaction,
+    which asked the user for the amount while holding their photo — OCR never
+    ran. With an image attached, record_transaction is deterministically
+    rerouted to the receipt flow."""
+    response = type("R", (), {"content": json.dumps(
+        {"intent": "record_transaction", "confidence": 0.9,
+         "data": {"type": "expense", "account": "日本旅游"}}
+    )})()
+    fake = AsyncMock()
+    fake.ainvoke.return_value = response
+    with patch("app.agent.graphs.classifier.get_text_llm", return_value=fake):
+        result = await intent_classifier_node({
+            "text": "日元旅游",
+            "image_path": "/tmp/y.jpg",
+            "user_id": 1,
+            "conversation_history": [],
+        })
+    assert result["intent"] == "parse_receipt"
+
+
 async def test_plain_text_unaffected():
     response = type("R", (), {"content": json.dumps(
         {"intent": "help", "confidence": 0.9, "data": {}}
