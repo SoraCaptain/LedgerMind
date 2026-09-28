@@ -218,6 +218,26 @@ async def test_receipt_missing_account_uses_default(monkeypatch, tmp_path):
         _cleanup(acc_ids=[acc])
 
 
+async def test_receipt_cash_label_matches_currency_account(monkeypatch, tmp_path):
+    """A receipt saying 现金 is a payment METHOD — book to the cash account in
+    the RECEIPT's currency (JPY → 日元), never the literal-HKD 「现金」 account."""
+    _patch_receipt_llm(monkeypatch)
+    jpy_cash = _mk_account("RCP日元现金", currency="JPY")
+    hkd_cash = _mk_account("现金", currency="HKD")
+    try:
+        result = await parse_receipt_node(_receipt_state({
+            "type": "expense", "amount": 190, "currency": "JPY",
+            "category": "其它", "account": "现金", "merchant": "GOZZO",
+        }, _fake_image(tmp_path)))
+        assert "已从小票识别并记录" in result["reply"], result
+        assert "按 JPY 币种匹配" in result["reply"]
+        tx = _tx_for_account(jpy_cash)
+        assert tx is not None and str(tx.original_amount) == "190.0000"
+        assert _tx_for_account(hkd_cash) is None or _tx_for_account(hkd_cash).title == "seed-last-used"
+    finally:
+        _cleanup(acc_ids=[jpy_cash, hkd_cash])
+
+
 async def test_receipt_exact_account_records(monkeypatch, tmp_path):
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户")

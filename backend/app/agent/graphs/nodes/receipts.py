@@ -17,12 +17,17 @@ from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _compute_base, _get_session
 from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
-from app.models.account import Account
+from app.models.account import Account, AccountType
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
 from app.services import attachment_storage
 
 logger = structlog.get_logger()
+
+# Receipt payment-method labels that mean "paid in cash", NOT the account
+# named 现金 — a JPY receipt saying cash should book to the user's JPY cash
+# account (e.g. 「日元」), not the literal-HKD 「现金」 account.
+_GENERIC_CASH_LABELS = {"现金", "現金", "CASH"}
 
 
 def _fields_complete(fields: dict) -> bool:
@@ -47,12 +52,33 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         tx_type = fields.get("type", "expense")
 
         # Resolve the payment account (scoped to the user). 默认就是记账:
-        # a missing or unmatched account falls back to the user's most
-        # recently used account (then 「现金」, then any) — the reply says
-        # which was used. Only a user with NO accounts at all gets asked.
+        # 1. a generic CASH label on the receipt is a payment METHOD, not an
+        #    account name — match a cash-type account in the receipt's own
+        #    currency (日元 receipt → the 日元 account), else fall through;
+        # 2. any other named account resolves by name;
+        # 3. missing/unmatched → the user's most-recently-used account.
+        # The reply always says which account was used and why; only a user
+        # with NO accounts at all gets asked.
         acc_name = (fields.get("account") or "").strip()
         receipt_uid = state.get("user_id")
-        account = _resolve_account(db, acc_name, receipt_uid)[0] if acc_name else None
+        account = None
+        cash_matched = False
+        if acc_name and acc_name.upper() in _GENERIC_CASH_LABELS:
+            cashes = (
+                db.query(Account)
+                .filter(
+                    Account.user_id == receipt_uid,
+                    Account.type == AccountType.cash,
+                    Account.default_currency == cur,
+                    Account.off_book.is_(False),
+                )
+                .all()
+                if receipt_uid else []
+            )
+            account = next((a for a in cashes if a.name == "现金"), None) or (cashes[0] if cashes else None)
+            cash_matched = account is not None
+        elif acc_name:
+            account = _resolve_account(db, acc_name, receipt_uid)[0]
         used_default = account is None
         if used_default:
             last = (
@@ -64,12 +90,6 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
                 if receipt_uid else None
             )
             account = db.get(Account, last.account_id) if last else None
-            if account is None and receipt_uid:
-                account = (
-                    db.query(Account)
-                    .filter(Account.user_id == receipt_uid, Account.name == "现金", Account.off_book.is_(False))
-                    .first()
-                )
             if account is None and receipt_uid:
                 account = (
                     db.query(Account)
@@ -116,7 +136,9 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         if item_count:
             reply += f"（{item_count}项明细）"
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
-        if used_default:
+        if cash_matched:
+            reply += f"\n💳 {account.name}（小票注明现金，按 {cur} 币种匹配）"
+        elif used_default:
             note = f"（小票注明的「{acc_name}」未命中账户，默认记此账户）" if acc_name else "（小票未注明，默认记此账户）"
             reply += f"\n💳 {account.name}{note}，可点交易编辑修改"
         else:
