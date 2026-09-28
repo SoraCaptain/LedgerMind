@@ -55,7 +55,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   accounts: { id: number; name: string; default_currency?: string }[];
   saving: boolean;
   error: string | null;
-  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number; category_id?: number | null; account_id?: number }) => void;
+  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number; category_id?: number | null; account_id?: number; currency?: string; exchange_rate?: number | null }) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(tx.title || '');
@@ -66,6 +66,26 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   const [ledgerId, setLedgerId] = useState(tx.ledger_id != null ? String(tx.ledger_id) : '');
   const [categoryId, setCategoryId] = useState(tx.category_id != null ? String(tx.category_id) : '');
   const [accountId, setAccountId] = useState(tx.account_id != null ? String(tx.account_id) : '');
+
+  // ── amount currency + rate ──
+  const [currency, setCurrency] = useState((tx.currency || '').toUpperCase());
+  const [rate, setRate] = useState(tx.exchange_rate != null ? String(tx.exchange_rate) : '');
+  const [rateAuto, setRateAuto] = useState(tx.exchange_rate == null); // true = auto-fetched, user may override
+  const [rateErr, setRateErr] = useState<string | null>(null);
+  const ledgerCurrency = tx.type !== 'adjustment'
+    ? (ledgers.find(l => String(l.id) === (ledgerId || tx.ledger_id))?.currency || '').toUpperCase()
+    : '';
+  const needsRate = tx.type !== 'adjustment' && !!ledgerCurrency && currency !== ledgerCurrency;
+  // auto-fetch the live rate whenever the currency pair needs one and the
+  // user hasn't typed a manual rate
+  useEffect(() => {
+    if (!needsRate) { setRateErr(null); return; }
+    let alive = true;
+    api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${ledgerCurrency}`)
+      .then(r => { if (alive && rateAuto) { setRate(String(r.rate)); setRateErr(null); } })
+      .catch(() => { if (alive) setRateErr('无法获取实时汇率，请手动输入'); });
+    return () => { alive = false; };
+  }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id]);
 
   // ── image attachments (0-3, saved immediately — not tied to 保存) ──
   const [atts, setAtts] = useState<{ id: number }[]>([]);
@@ -124,6 +144,10 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     ledger_id: tx.type !== 'adjustment' && ledgerId !== String(tx.ledger_id ?? '') ? Number(ledgerId) : undefined,
     // account only when changed (payer account; transfers keep their destination)
     account_id: accountId !== '' && accountId !== String(tx.account_id ?? '') ? Number(accountId) : undefined,
+    // amount currency: sent whenever editable, so the backend recalcs against
+    // it; with a manual/known rate when a foreign one is needed
+    currency: tx.type === 'adjustment' ? undefined : currency,
+    exchange_rate: tx.type === 'adjustment' ? undefined : (needsRate && rate !== '' ? Number(rate) : null),
     // category always sent when editable: '' clears it (null), else the picked id
     category_id: tx.type === 'adjustment' ? undefined : (categoryId === '' ? null : Number(categoryId)),
   });
@@ -137,7 +161,34 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
       </div>
       <div className="space-y-3">
         <Input label="标题" value={title} onChange={setTitle} />
-        <Input label={`金额 (${tx.currency})`} value={amount} onChange={setAmount} type="number" />
+        <div className="grid grid-cols-[1fr_6rem] gap-2">
+          <Input label="金额" value={amount} onChange={setAmount} type="number" />
+          {tx.type !== 'adjustment' ? (
+            <Input
+              label="货币"
+              value={currency}
+              onChange={v => { setCurrency(v.toUpperCase().slice(0, 3)); setRateAuto(true); }}
+              placeholder="CNY"
+            />
+          ) : (
+            <Input label="货币" value={tx.currency} onChange={() => {}} />
+          )}
+        </div>
+        {tx.type !== 'adjustment' && needsRate && (
+          <>
+            <Input
+              label={`汇率（1 ${currency} = ? ${ledgerCurrency}，自动获取可手改）`}
+              value={rate}
+              onChange={v => { setRate(v); setRateAuto(false); }}
+              type="number"
+            />
+            {rateErr && <p className="text-xs text-red-400">{rateErr}</p>}
+            <p className="text-sm text-gray-300 bg-surface-muted rounded px-3 py-2">
+              ≈ {(Number(amount) * Number(rate || 0)).toLocaleString(undefined, { maximumFractionDigits: 4 })} {ledgerCurrency}
+              <span className="text-xs text-gray-500">（换算后账本货币金额）</span>
+            </p>
+          </>
+        )}
         <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
         <Input label="商户" value={merchant} onChange={setMerchant} placeholder="可选" />
         {tx.type !== 'adjustment' && (

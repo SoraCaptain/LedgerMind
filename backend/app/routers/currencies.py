@@ -1,11 +1,12 @@
 from typing import List
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.currency import Currency
+from app.services.exchange_rate import get_rate
 from app.schemas.currency import CurrencyCreate, CurrencyRead
 
 router = APIRouter(prefix="/currencies", tags=["currencies"])
@@ -16,6 +17,20 @@ logger = structlog.get_logger()
 def list_currencies(db: Session = Depends(get_db)):
     """Return all supported currencies ordered by ID (insertion order = priority)."""
     return db.query(Currency).order_by(Currency.id).all()
+
+
+@router.get("/rate")
+def exchange_rate(
+    from_currency: str = Query(..., min_length=3, max_length=3),
+    to_currency: str = Query(..., min_length=3, max_length=3),
+):
+    """Live exchange rate (1 from_currency = N to_currency), 1h-cached.
+    Serves the edit dialog's auto-rate / converted-amount preview.
+    Returns 503 when the pair cannot be fetched."""
+    rate = get_rate(from_currency.upper(), to_currency.upper())
+    if rate is None:
+        raise HTTPException(status_code=503, detail=f"无法获取汇率 {from_currency}→{to_currency}")
+    return {"from": from_currency.upper(), "to": to_currency.upper(), "rate": rate}
 
 
 @router.post("/", response_model=CurrencyRead, status_code=201)
