@@ -5,11 +5,12 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 import structlog
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from app.agent.runtime import agent_runtime
-from app.database import SessionLocal
+from app.database import SessionLocal, get_db
 from app.models.chat_message import ChatMessage
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -32,6 +33,10 @@ class ChatResponse(BaseModel):
     confidence: Optional[float] = None
     ledger_id: Optional[int] = None
     needs_ledger: Optional[bool] = False
+    # persisted chat_message row ids — lets the client delete a just-sent
+    # message without reloading history first
+    user_msg_id: Optional[int] = None
+    assistant_msg_id: Optional[int] = None
 
 
 class ChatMessageOut(BaseModel):
@@ -66,6 +71,20 @@ async def agent_chat(payload: ChatRequest):
         tz_offset=payload.tz_offset,
     )
     return ChatResponse(**result)
+
+
+@router.delete("/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_message(message_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
+    """Delete one chat message (scoped to the owner). The image FILE (if any)
+    stays — chat uploads are shared history, not per-message owned."""
+    row = db.query(ChatMessage).filter(
+        ChatMessage.id == message_id, ChatMessage.user_id == user_id
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Message not found")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _local_day_window_utc(date: str, tz_offset: int) -> tuple[datetime, datetime]:

@@ -32,6 +32,9 @@ interface Message {
   intent?: string;
   confidence?: number;
   ledger_id?: number;
+  /** persisted chat_message row id (once known) — enables deleting
+      just-sent messages without a history reload */
+  serverId?: number;
 }
 
 interface ChatResponse {
@@ -40,6 +43,8 @@ interface ChatResponse {
   confidence?: number;
   ledger_id?: number;
   needs_ledger?: boolean;
+  user_msg_id?: number;
+  assistant_msg_id?: number;
 }
 
 interface UploadResponse {
@@ -169,6 +174,24 @@ export function Chat() {
   // full-size image viewer (click a thumbnail to open, click anywhere to close)
   const [viewingImage, setViewingImage] = useState<string | null>(null);
 
+  // delete a single chat message (server row + local bubble); plain async —
+  // this route manages state manually, no react-query
+  const [deletingMsg, setDeletingMsg] = useState(false);
+  const delMsg = {
+    isPending: deletingMsg,
+    mutate: async (msg: Message) => {
+      setDeletingMsg(true);
+      try {
+        await api.del(`/agent/messages/${msg.serverId}?user_id=${userId}`);
+        setMessages((m) => m.filter((x) => x.id !== msg.id));
+      } catch (e) {
+        console.warn('Failed to delete message:', e);
+      } finally {
+        setDeletingMsg(false);
+      }
+    },
+  };
+
   // ── Day sessions (one per local calendar day) ──────────────────
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [datesLoading, setDatesLoading] = useState(true);
@@ -245,6 +268,7 @@ export function Chat() {
           timestamp: toLocalDate(h.created_at)?.getTime() ?? 0,
           intent: h.intent ?? undefined,
           imageUrl: h.image_url ?? undefined,
+          serverId: h.id,
         }));
       } catch (e) {
         console.warn('Failed to load chat history:', e);
@@ -410,6 +434,11 @@ export function Chat() {
         tz_offset: TZ_OFFSET, // receipt-printed local times → stored as UTC
       });
 
+      // attach the server row ids so either message can be deleted in place
+      if (res.user_msg_id) {
+        setMessages((m) => m.map((msg) => msg.id === userMessage.id ? { ...msg, serverId: res.user_msg_id } : msg));
+      }
+
       const assistantMessage: Message = {
         id: generateId(),
         role: 'assistant',
@@ -418,6 +447,7 @@ export function Chat() {
         intent: res.intent,
         confidence: res.confidence,
         ledger_id: res.ledger_id,
+        serverId: res.assistant_msg_id,
       };
       if (stillToday()) setMessages((m) => [...m, assistantMessage]);
     } catch (e: any) {
@@ -715,6 +745,24 @@ export function Chat() {
                         )}
                         {msg.content}
                       </div>
+
+                      {/* ── Delete this message ── */}
+                      {msg.serverId != null && !isPastSession && (
+                        <button
+                          className={cn(
+                            'text-gray-600 hover:text-red-400 transition-colors p-0.5 self-end',
+                            msg.role === 'user' ? 'mr-14' : 'ml-14',
+                          )}
+                          title="删除这条消息"
+                          aria-label="删除这条消息"
+                          disabled={delMsg.isPending}
+                          onClick={() => {
+                            if (window.confirm('删除这条消息？')) delMsg.mutate(msg);
+                          }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {/* ── Hover timestamp ── */}
                       <span

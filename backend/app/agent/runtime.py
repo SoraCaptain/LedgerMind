@@ -38,22 +38,27 @@ class LedgerGraphRuntime:
         content: str,
         intent: str | None = None,
         image_url: str | None = None,
-    ) -> None:
-        """Persist a chat message to the DB. Must never raise into the chat flow."""
+    ) -> int | None:
+        """Persist a chat message to the DB; returns its row id (None on
+        failure). Must never raise into the chat flow."""
         db = SessionLocal()
         try:
-            db.add(ChatMessage(
+            row = ChatMessage(
                 user_id=user_id,
                 session_id=f"user:{user_id}",
                 role=role,
                 content=content,
                 intent=intent,
                 image_url=image_url,
-            ))
+            )
+            db.add(row)
             db.commit()
+            db.refresh(row)
+            return row.id
         except Exception as exc:
             db.rollback()
             logger.warning("chat_persist_failed", role=role, error=str(exc))
+            return None
         finally:
             db.close()
 
@@ -101,7 +106,15 @@ class LedgerGraphRuntime:
         mem.add_user_message(text)
         # image → browser-servable URL so history can re-render the thumbnail
         image_url = f"/api/v1/upload/{os.path.basename(image_path)}" if image_path else None
-        self._persist_chat(user_id, "user", text, image_url=image_url)
+
+        # per-invocation persisted row ids, surfaced in the response so the
+        # client can delete a JUST-SENT message without a history reload
+        ids: dict[str, int | None] = {}
+
+        def _persist(role: str, content: str, **kw) -> None:
+            ids[f"{role}_id"] = self._persist_chat(user_id, role, content, **kw)
+
+        _persist("user", text, image_url=image_url)
 
         uid = str(user_id)
 
@@ -146,11 +159,11 @@ class LedgerGraphRuntime:
                 else:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
-                self._persist_chat(user_id, "assistant", reply, intent=result.get("intent"))
-                return {"reply": reply, "intent": result.get("intent"), "ledger_id": saved.get("current_ledger_id")}
+                _persist("assistant", reply, intent=result.get("intent"))
+                return {"reply": reply, "intent": result.get("intent"), "ledger_id": saved.get("current_ledger_id"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
             except Exception as e:
-                self._persist_chat(user_id, "assistant", f"处理失败: {e}")
-                return {"reply": f"处理失败: {e}"}
+                _persist("assistant", f"处理失败: {e}")
+                return {"reply": f"处理失败: {e}", "user_msg_id": ids.get("user_id")}
 
         # ── Fresh run ──
         initial_state = {
@@ -171,8 +184,8 @@ class LedgerGraphRuntime:
             try:
                 result = await self.app.ainvoke(initial_state)
             except Exception as e:
-                self._persist_chat(user_id, "assistant", f"处理错误: {e}")
-                return {"reply": f"处理错误: {e}"}
+                _persist("assistant", f"处理错误: {e}")
+                return {"reply": f"处理错误: {e}", "user_msg_id": ids.get("user_id")}
 
             intent = result.get("intent")
             # If graph produced a reply or interrupt, surface it
@@ -196,16 +209,17 @@ class LedgerGraphRuntime:
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger", "question": reply}
                 mem.add_assistant_message(reply)
-                self._persist_chat(user_id, "assistant", reply, intent=intent)
-                return {"reply": reply, "pending": True, "intent": intent}
+                _persist("assistant", reply, intent=intent)
+                return {"reply": reply, "pending": True, "intent": intent, "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
 
             if intent == "create_ledger":
                 # Graph handled it and returned a reply (no interrupt needed)
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)
-                self._persist_chat(user_id, "assistant", reply, intent=intent)
+                _persist("assistant", reply, intent=intent)
                 return {"reply": reply, "intent": intent,
-                        "ledger_id": result.get("current_ledger_id") or current_ledger_id}
+                        "ledger_id": result.get("current_ledger_id") or current_ledger_id,
+                        "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
 
             # Non-create-ledger intent: soft prompt, keep pending
             soft_reply = (
@@ -214,8 +228,8 @@ class LedgerGraphRuntime:
             )
             self._pending[uid] = {"state": initial_state, "step": "create_ledger", "question": soft_reply}
             mem.add_assistant_message(soft_reply)
-            self._persist_chat(user_id, "assistant", soft_reply, intent=intent or "help")
-            return {"reply": soft_reply, "pending": True, "intent": intent or "help"}
+            _persist("assistant", soft_reply, intent=intent or "help")
+            return {"reply": soft_reply, "pending": True, "intent": intent or "help", "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
 
         # Auto-select ledger if active one not set
         if current_ledger_id is None:
@@ -262,14 +276,15 @@ class LedgerGraphRuntime:
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)
 
-            self._persist_chat(user_id, "assistant", reply, intent=result.get("intent"))
+            _persist("assistant", reply, intent=result.get("intent"))
             return {"reply": reply, "intent": result.get("intent"),
                     "confidence": result.get("intent_confidence"),
                     "pending": uid in self._pending,
-                    "ledger_id": result.get("current_ledger_id") or initial_state.get("current_ledger_id")}
+                    "ledger_id": result.get("current_ledger_id") or initial_state.get("current_ledger_id"),
+                    "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
         except Exception as e:
-            self._persist_chat(user_id, "assistant", f"处理错误: {e}")
-            return {"reply": f"处理错误: {e}"}
+            _persist("assistant", f"处理错误: {e}")
+            return {"reply": f"处理错误: {e}", "user_msg_id": ids.get("user_id")}
 
 
 agent_runtime = LedgerGraphRuntime()
