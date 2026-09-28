@@ -184,6 +184,31 @@ async def test_agent_update_off_book_toggle_notifies(ledger_id):
         _rm_acc(acc_id)
 
 
+async def test_agent_off_book_synonym_phrases(ledger_id):
+    """「非个人账户」等说法与 off_book:true 等价；说「个人账户」转回普通。"""
+    acc_id = _mk_acc("OB同义词卡")
+    try:
+        for phrase in ("非个人账户", "非本人账户", "公司的钱", "代付"):
+            r = await update_account_node(_state({"name": "OB同义词卡", "updates": {"off_book": phrase}}, ledger_id))
+            assert "转为表外账户" in r["reply"], (phrase, r)
+            db = SessionLocal()
+            try:
+                assert db.get(Account, acc_id).off_book is True
+            finally:
+                db.close()
+            # flip back so each phrase starts from normal
+            back = await update_account_node(_state({"name": "OB同义词卡", "updates": {"off_book": "个人账户"}}, ledger_id))
+            assert "转回普通账户" in back["reply"], (phrase, back)
+
+        db = SessionLocal()
+        try:
+            assert db.get(Account, acc_id).off_book is False
+        finally:
+            db.close()
+    finally:
+        _rm_acc(acc_id)
+
+
 async def test_agent_summary_excludes_with_note(ledger_id):
     normal = _mk_acc("OB普通钱包3")
     company = _mk_acc("OB公司卡3", off_book=True)

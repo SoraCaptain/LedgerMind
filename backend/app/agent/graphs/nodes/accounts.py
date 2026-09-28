@@ -175,7 +175,14 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                     )
             elif key == "off_book":
                 raw = value if isinstance(value, bool) else str(value).strip().lower()
-                flag = raw in (True, "true", "1", "yes", "表外", "是")
+                # truthy synonyms: anything the user (or classifier) phrases as
+                # "not my money" means off-book; everything else means normal
+                flag = raw in (
+                    True, "true", "1", "yes", "表外", "是",
+                    "非个人", "非个人账户", "非本人", "非本人账户", "非我",
+                    "公司", "公司的", "公司的钱", "公司账户", "公账",
+                    "代付", "报销", "不是我的", "不是我的钱",
+                )
                 if flag != bool(account.off_book):
                     tx_count = db.query(Transaction).filter(
                         (Transaction.account_id == account.id)
