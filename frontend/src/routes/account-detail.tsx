@@ -13,6 +13,7 @@ type Account = {
   type: string;
   default_currency: string;
   notes?: string | null;
+  off_book?: boolean;
 };
 
 type BalanceRow = {
@@ -120,6 +121,16 @@ export function AccountDetail() {
     onSuccess: () => { refreshTx(); setEditing(null); },
   });
 
+  // 表外/普通切换 — stats membership of this account's txns flips with it
+  const toggleOffBook = useMutation({
+    mutationFn: (offBook: boolean) => api.put(`/accounts/${accountId}?user_id=${userId}`, { off_book: offBook }),
+      onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['account', accountId] });
+      qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['balances'] });
+    },
+  });
+
   // “添加交易” modal
   const [adding, setAdding] = useState(false);
   const createTx = useMutation({
@@ -155,6 +166,30 @@ export function AccountDetail() {
         <h2 className="text-xl md:text-2xl font-bold truncate">🏦 {account?.name ?? `Account #${accountId}`}</h2>
         {account && (
           <span className="px-2 py-0.5 border border-border rounded text-xs text-gray-400">{account.type}</span>
+        )}
+        {account?.off_book && (
+          <span className="px-2 py-0.5 rounded text-xs bg-amber-500/15 text-amber-400 border border-amber-500/30" title="表外账户：不计入你的统计和资产">
+            表外
+          </span>
+        )}
+        {account && (
+          <button
+            className="px-2.5 py-1 border border-border rounded text-xs text-gray-300 hover:text-gray-100 hover:border-gray-500 disabled:opacity-50"
+            disabled={toggleOffBook.isPending}
+            title={account.off_book
+              ? '该账户名下交易将重新计入收支统计和资产合计'
+              : '该账户名下交易将不再计入收支统计和资产合计（公司卡/代付等）'}
+            onClick={() => {
+              const turningOff = !account.off_book;
+              const n = txs?.length ?? 0;
+              const ok = window.confirm(turningOff
+                ? `转为表外账户？其名下 ${n} 笔交易将移出收支统计和资产合计（余额不变）。`
+                : `转回普通账户？其名下 ${n} 笔交易将重新计入收支统计和资产合计。`);
+              if (ok) toggleOffBook.mutate(turningOff);
+            }}
+          >
+            {account.off_book ? '转回普通账户' : '转为表外账户'}
+          </button>
         )}
         <span className="flex-1" />
         <button
