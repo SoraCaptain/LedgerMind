@@ -45,7 +45,10 @@ class Account(Base):
     # paying FROM it are excluded from income/expense stats and asset totals
     # by default (include_off_book=true opts in); its own balance still
     # accumulates as a running total of that external source's spending.
-    off_book: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    # Python-side default too: SQLite stores the string server_default
+    # "false" verbatim (bool('false') is True), flipping every test-created
+    # account to off-book. Postgres casts it correctly either way.
+    off_book: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Manual display order (per user); NULL = never manually ordered →
     # frontend falls back to alphabetical (pinyin) sort. Set via
     # POST /accounts/reorder, which renumbers ALL of a user's accounts.

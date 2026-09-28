@@ -249,15 +249,32 @@ async def test_complete_fields_record_directly_without_clarify(ledger_from):
         _os.path.exists(img) and _os.remove(img)
 
 
-async def test_incomplete_fields_still_ask(ledger_from):
-    """Missing account → clarify round with a real question (unchanged)."""
+async def test_missing_account_uses_default_and_records(ledger_from):
+    """默认就是记账: no account on the receipt → fall back to the most
+    recently used account, record, and say so in the reply."""
     from unittest.mock import patch as _patch
 
     import app.agent.graphs.nodes.receipts as receipts_mod
 
-    incomplete = {"type": "expense", "amount": 100, "currency": "CNY", "merchant": "X"}  # no account
+    # seed a last-used account with one prior txn (deterministic default)
+    db = SessionLocal()
+    try:
+        acc = Account(user_id=1, name="RB上笔账户", type="cash", default_currency="CNY")
+        db.add(acc)
+        db.flush()
+        db.add(Transaction(
+            type="expense", ledger_id=ledger_from, user_id=1, account_id=acc.id,
+            original_amount=5, currency="CNY", base_amount=5, base_currency="CNY",
+            title="seed",
+        ))
+        db.commit()
+        acc_id = acc.id
+    finally:
+        db.close()
+
+    no_account = {"type": "expense", "amount": 100, "currency": "CNY", "merchant": "X"}
     fake_llm = AsyncMock()
-    fake_llm.ainvoke.return_value = type("R", (), {"content": __import__("json").dumps(incomplete, ensure_ascii=False)})()
+    fake_llm.ainvoke.return_value = type("R", (), {"content": __import__("json").dumps(no_account, ensure_ascii=False)})()
 
     class FakeOCR:
         @staticmethod
@@ -266,7 +283,7 @@ async def test_incomplete_fields_still_ask(ledger_from):
 
     buf = io.BytesIO()
     Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
-    img = "/tmp/rb_incomplete.jpg"
+    img = "/tmp/rb_default.jpg"
     with open(img, "wb") as f:
         f.write(buf.getvalue())
     try:
@@ -280,9 +297,21 @@ async def test_incomplete_fields_still_ask(ledger_from):
                 "asked_count": 0, "image_path": img,
                 "preliminary_data": {},
             })
-        assert r.get("pending_interrupt_reason")
-        assert "请补充" in r["pending_interrupt_reason"] and "付款方式" in r["pending_interrupt_reason"]
+        assert "已从小票识别并记录" in r["reply"], r
+        assert "RB上笔账户" in r["reply"] and "默认" in r["reply"]
+
+        db = SessionLocal()
+        try:
+            tx = (
+                db.query(Transaction)
+                .filter(Transaction.account_id == acc_id, Transaction.title.is_(None))
+                .order_by(Transaction.id.desc()).first()
+            )
+            assert tx is not None and tx.original_amount == 100
+        finally:
+            db.close()
     finally:
+        _rm_all(acc_id)
         import os as _os
         _os.path.exists(img) and _os.remove(img)
 

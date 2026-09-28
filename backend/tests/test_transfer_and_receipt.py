@@ -30,6 +30,22 @@ def _mk_account(name: str, uid: int = UID, currency: str = "CNY") -> int:
         db.close()
 
 
+def _seed_last_used(account_id: int, ledger_id: int = 1) -> None:
+    """Make this account the user's most-recently-used one — the receipt
+    fallback default. Needed for determinism in the FULL suite, where other
+    files leave their own recent txns behind."""
+    db = SessionLocal()
+    try:
+        db.add(Transaction(
+            type="expense", ledger_id=ledger_id, user_id=UID, account_id=account_id,
+            original_amount=1, currency="CNY", base_amount=1, base_currency="CNY",
+            title="seed-last-used",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+
 def _cleanup(acc_ids=()) -> None:
     db = SessionLocal()
     try:
@@ -166,34 +182,38 @@ def _fake_image(tmp_path) -> str:
     return str(img)
 
 
-async def test_receipt_unresolved_account_asks_instead_of_fallback(monkeypatch, tmp_path):
-    """A receipt naming an unknown account must ask — not book to account #1."""
+async def test_receipt_unresolved_account_falls_back_to_default(monkeypatch, tmp_path):
+    """默认就是记账: a receipt naming an unknown account records onto the
+    default account instead of asking — the reply says what happened."""
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户")
+    _seed_last_used(acc)
     try:
         result = await parse_receipt_node(_receipt_state({
             "type": "expense", "amount": 88, "currency": "CNY",
             "category": "其它", "account": "RCP不存在", "merchant": "测试商家",
         }, _fake_image(tmp_path)))
-        question = result.get("pending_interrupt_reason") or ""
-        assert "付款账户" in question
-        assert "RCP不存在" in question
-        assert result.get("intent") == "parse_receipt"
-        assert _tx_for_account(acc) is None  # no silent fallback booking
+        assert "已从小票识别并记录" in result["reply"], result
+        assert "RCP不存在" in result["reply"] and "默认" in result["reply"]
+        tx = _tx_for_account(acc)
+        assert tx is not None and tx.title != "seed-last-used"  # receipt booked to default
     finally:
         _cleanup(acc_ids=[acc])
 
 
-async def test_receipt_missing_account_asks(monkeypatch, tmp_path):
+async def test_receipt_missing_account_uses_default(monkeypatch, tmp_path):
+    """No account on the receipt → default account, recorded, noted."""
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户2")
+    _seed_last_used(acc)
     try:
         result = await parse_receipt_node(_receipt_state({
             "type": "expense", "amount": 88, "currency": "CNY", "category": "其它",
         }, _fake_image(tmp_path)))
-        question = result.get("pending_interrupt_reason") or ""
-        assert "付款账户" in question
-        assert _tx_for_account(acc) is None
+        assert "已从小票识别并记录" in result["reply"], result
+        assert "默认" in result["reply"]
+        tx = _tx_for_account(acc)
+        assert tx is not None and tx.title != "seed-last-used"
     finally:
         _cleanup(acc_ids=[acc])
 
@@ -215,17 +235,21 @@ async def test_receipt_exact_account_records(monkeypatch, tmp_path):
         _cleanup(acc_ids=[acc])
 
 
-async def test_receipt_ambiguous_account_asks(monkeypatch, tmp_path):
+async def test_receipt_ambiguous_account_falls_back_to_default(monkeypatch, tmp_path):
+    """An ambiguous account name no longer blocks recording — default wins
+    and the reply flags the unmatched name."""
     _patch_receipt_llm(monkeypatch)
     a = _mk_account("RCP卡A")
     b = _mk_account("RCP卡B")
+    _seed_last_used(a)
     try:
         result = await parse_receipt_node(_receipt_state({
             "type": "expense", "amount": 88, "currency": "CNY",
             "category": "其它", "account": "RCP卡",
         }, _fake_image(tmp_path)))
-        question = result.get("pending_interrupt_reason") or ""
-        assert "匹配到多个付款账户" in question
-        assert "RCP卡A" in question and "RCP卡B" in question
+        assert "已从小票识别并记录" in result["reply"], result
+        assert "RCP卡" in result["reply"] and "默认" in result["reply"]
+        tx = _tx_for_account(a)
+        assert tx is not None and tx.title != "seed-last-used"
     finally:
         _cleanup(acc_ids=[a, b])

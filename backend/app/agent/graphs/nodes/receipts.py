@@ -17,6 +17,7 @@ from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _compute_base, _get_session
 from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
+from app.models.account import Account
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
 from app.services import attachment_storage
@@ -25,14 +26,13 @@ logger = structlog.get_logger()
 
 
 def _fields_complete(fields: dict) -> bool:
-    """Enough to record without a clarify round: a positive amount AND a
-    payment account the receipt itself named (OCR got good enough that this
-    happens — and the old flow then hung on an EMPTY pending question)."""
+    """Enough to record WITHOUT a clarify round: a positive amount. The
+    account, when the receipt doesn't name a usable one, falls back to the
+    default (most-recently-used) account — 默认就是记账，只有金额缺失才追问。"""
     try:
-        has_amount = float(fields.get("amount") or 0) > 0
+        return float(fields.get("amount") or 0) > 0
     except (TypeError, ValueError):
-        has_amount = False
-    return has_amount and bool((fields.get("account") or "").strip())
+        return False
 
 
 def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: str) -> dict:
@@ -46,18 +46,43 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         amt = Decimal(str(amount))
         tx_type = fields.get("type", "expense")
 
-        # Resolve the payment account (scoped to the user). No silent fallback:
-        # booking to an arbitrary account would put the money in the wrong place,
-        # so an unresolved account goes back to the user as a HITL question.
-        acc_name = fields.get("account")
+        # Resolve the payment account (scoped to the user). 默认就是记账:
+        # a missing or unmatched account falls back to the user's most
+        # recently used account (then 「现金」, then any) — the reply says
+        # which was used. Only a user with NO accounts at all gets asked.
+        acc_name = (fields.get("account") or "").strip()
         receipt_uid = state.get("user_id")
-        account, acc_reason = _resolve_account(db, acc_name, receipt_uid)
-        if account is None:
-            return {
-                "pending_interrupt_reason": _account_clarify_text(db, acc_name, receipt_uid, acc_reason, role="付款"),
-                "intent": "parse_receipt",
-                "preliminary_data": fields,
-            }
+        account = _resolve_account(db, acc_name, receipt_uid)[0] if acc_name else None
+        used_default = account is None
+        if used_default:
+            last = (
+                db.query(Transaction)
+                .join(Account, Transaction.account_id == Account.id)
+                .filter(Transaction.user_id == receipt_uid, Account.off_book.is_(False))
+                .order_by(Transaction.id.desc())
+                .first()
+                if receipt_uid else None
+            )
+            account = db.get(Account, last.account_id) if last else None
+            if account is None and receipt_uid:
+                account = (
+                    db.query(Account)
+                    .filter(Account.user_id == receipt_uid, Account.name == "现金", Account.off_book.is_(False))
+                    .first()
+                )
+            if account is None and receipt_uid:
+                account = (
+                    db.query(Account)
+                    .filter(Account.user_id == receipt_uid, Account.off_book.is_(False))
+                    .order_by(Account.id)
+                    .first()
+                )
+            if account is None:
+                return {
+                    "pending_interrupt_reason": "你还没有任何账户，先创建一个再记小票，例如「新建账户 现金 JPY」：",
+                    "intent": "parse_receipt",
+                    "preliminary_data": fields,
+                }
 
         # Find category (scoped to the user — never match another user's category)
         cat_name = fields.get("category", "其它")
@@ -91,6 +116,11 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         if item_count:
             reply += f"（{item_count}项明细）"
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
+        if used_default:
+            note = f"（小票注明的「{acc_name}」未命中账户，默认记此账户）" if acc_name else "（小票未注明，默认记此账户）"
+            reply += f"\n💳 {account.name}{note}，可点交易编辑修改"
+        else:
+            reply += f"\n💳 {account.name}"
         reply += f"\n#ID{tx.id}"
         return {"reply": reply, "intent": "parse_receipt"}
     except Exception as e:
