@@ -249,6 +249,7 @@ export function Transactions() {
           tx={editing}
           ledgers={ledgers ?? []}
           categories={categories ?? []}
+          accounts={accounts ?? []}
           saving={updateTx.isPending}
           error={updateTx.isError ? parseApiError(updateTx.error) : null}
           onSave={(body) => updateTx.mutate({ id: editing.id, body })}

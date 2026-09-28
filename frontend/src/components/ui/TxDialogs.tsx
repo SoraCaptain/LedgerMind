@@ -48,13 +48,14 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
 
 // ── Edit dialog (title / amount / date / merchant / notes / ledger) — partial PUT /transactions/{id} ──
 
-export function EditTxDialog({ tx, ledgers, categories, saving, error, onSave, onClose }: {
+export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error, onSave, onClose }: {
   tx: any;
   ledgers: { id: number; name: string; currency: string }[];
   categories: { id: number; name: string }[];
+  accounts: { id: number; name: string; default_currency?: string }[];
   saving: boolean;
   error: string | null;
-  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number; category_id?: number | null }) => void;
+  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number; category_id?: number | null; account_id?: number }) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(tx.title || '');
@@ -64,6 +65,7 @@ export function EditTxDialog({ tx, ledgers, categories, saving, error, onSave, o
   const [notes, setNotes] = useState(tx.notes || '');
   const [ledgerId, setLedgerId] = useState(tx.ledger_id != null ? String(tx.ledger_id) : '');
   const [categoryId, setCategoryId] = useState(tx.category_id != null ? String(tx.category_id) : '');
+  const [accountId, setAccountId] = useState(tx.account_id != null ? String(tx.account_id) : '');
 
   // ── image attachments (0-3, saved immediately — not tied to 保存) ──
   const [atts, setAtts] = useState<{ id: number }[]>([]);
@@ -120,6 +122,8 @@ export function EditTxDialog({ tx, ledgers, categories, saving, error, onSave, o
     notes,
     // omit when unchanged so the backend skips the cross-currency recompute
     ledger_id: tx.type !== 'adjustment' && ledgerId !== String(tx.ledger_id ?? '') ? Number(ledgerId) : undefined,
+    // account only when changed (payer account; transfers keep their destination)
+    account_id: accountId !== '' && accountId !== String(tx.account_id ?? '') ? Number(accountId) : undefined,
     // category always sent when editable: '' clears it (null), else the picked id
     category_id: tx.type === 'adjustment' ? undefined : (categoryId === '' ? null : Number(categoryId)),
   });
@@ -144,6 +148,15 @@ export function EditTxDialog({ tx, ledgers, categories, saving, error, onSave, o
             options={[{ value: '', label: '-- 无分类 --' }, ...categories.map(c => ({ value: String(c.id), label: c.name }))]}
           />
         )}
+        <Select
+          label="账户（付款账户）"
+          value={accountId}
+          onChange={setAccountId}
+          options={accounts.map(a => ({
+            value: String(a.id),
+            label: a.default_currency ? `${a.name} (${a.default_currency})` : a.name,
+          }))}
+        />
         {tx.type !== 'adjustment' && (
           <Select
             label="账本（跨币种会按汇率重算本位币金额）"
