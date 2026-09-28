@@ -286,6 +286,17 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             db = _get_session()
             try:
                 hinted, _reason = _resolve_account(db, user_note, state.get("user_id"))
+                if hinted is None:
+                    # The strict resolver drops near-ties (「日元旅游」 matches
+                    # 日本旅游 0.75 AND 日元 0.67 → not_found). The user typed
+                    # the note deliberately: take the BEST similar match.
+                    from app.agent.graphs.resolvers import _SIMILAR_THRESHOLD, _rank_similar
+                    accs = db.query(Account).filter(
+                        Account.user_id == state.get("user_id")
+                    ).all()
+                    best = _rank_similar(user_note, [a.name for a in accs], _SIMILAR_THRESHOLD, limit=1)
+                    if best:
+                        hinted = next(a for a in accs if a.name == best[0][0])
             finally:
                 db.close()
             if hinted is not None:
