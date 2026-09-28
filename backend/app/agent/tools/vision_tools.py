@@ -53,7 +53,8 @@ def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
 
     ocr_url = agent_settings.ocr_api_url or agent_settings.llm_api_url
     url = f"{ocr_url.rstrip('/')}/chat/completions"
-    headers = {"Authorization": f"Bearer {agent_settings.llm_api_key or 'dummy'}"}
+    ocr_key = agent_settings.ocr_api_key or agent_settings.llm_api_key or "dummy"
+    headers = {"Authorization": f"Bearer {ocr_key}"}
     with httpx.Client(timeout=agent_settings.ocr_timeout) as client:
         resp = client.post(url, json=payload, headers=headers)
     resp.raise_for_status()
