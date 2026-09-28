@@ -159,7 +159,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         />
         {tx.type !== 'adjustment' && (
           <Select
-            label="账本（跨币种会按汇率重算本位币金额）"
+            label="账本（跨币种时金额货币随之切换为新账本货币，数值不变）"
             value={ledgerId}
             onChange={setLedgerId}
             options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))}

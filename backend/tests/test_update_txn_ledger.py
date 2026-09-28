@@ -63,19 +63,21 @@ def test_move_same_currency_ledger_only_relinks(client, db, cny_ledger2):
     assert body["exchange_rate"] is None
 
 
-def test_move_cross_currency_recomputes_base(client, db, hkd_ledger, monkeypatch):
-    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: 1.1)  # CNY→HKD
+def test_move_cross_currency_switches_amount_currency(client, db, hkd_ledger, monkeypatch):
+    """账本跨币种切换 → 金额货币跟着切换（数值不变，折算清空）——不折算数值。"""
     acc = _mk_account(db)
     tx_id = _mk_txn(db, account_id=acc)
     resp = client.put(f"/api/v1/transactions/{tx_id}", json={"ledger_id": hkd_ledger.id})
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ledger_id"] == hkd_ledger.id
+    assert body["currency"] == "HKD"          # amount currency followed the ledger
+    assert Decimal(body["original_amount"]) == Decimal("100")  # numeral kept
     assert body["base_currency"] == "HKD"
-    assert Decimal(body["exchange_rate"]) == Decimal("1.1")
-    assert Decimal(body["base_amount"]) == Decimal("110.0000")
-    assert body["foreign_currency"] == "CNY"
-    assert Decimal(body["foreign_currency_rate"]) == Decimal("1.1")
+    assert body["exchange_rate"] is None      # no conversion needed anymore
+    assert Decimal(body["base_amount"]) == Decimal("100")
+    assert body["foreign_currency"] is None
+    assert body["foreign_currency_rate"] is None
 
 
 def test_move_to_txn_currency_ledger_clears_conversion(client, db, monkeypatch):
@@ -110,6 +112,31 @@ def test_move_adjustment_rejected(client, db):
     assert "adjustment" in resp.json()["detail"]
 
 
+def test_move_needs_no_rate_even_when_unavailable(client, db, hkd_ledger, monkeypatch):
+    """Ledger moves never fetch a rate anymore — the amount currency follows
+    the new ledger, so no conversion is involved."""
+    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: None)
+    acc = _mk_account(db)
+    tx_id = _mk_txn(db, account_id=acc)
+    resp = client.put(f"/api/v1/transactions/{tx_id}", json={"ledger_id": hkd_ledger.id})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["currency"] == "HKD"
+
+
+def test_explicit_currency_change_still_needs_rate(client, db, monkeypatch):
+    """Explicitly changing the currency to a foreign one still fetches a rate;
+    an unfetchable one returns 503 with nothing written."""
+    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: None)
+    acc = _mk_account(db)
+    tx_id = _mk_txn(db, account_id=acc)
+    resp = client.put(f"/api/v1/transactions/{tx_id}", json={"currency": "USD"})
+    assert resp.status_code == 503
+    db.refresh_expunge = None
+    got = db.get(Transaction, tx_id)
+    db.refresh(got)
+    assert got.currency == "CNY"
+
+
 def test_move_to_missing_ledger_404(client, db):
     acc = _mk_account(db)
     tx_id = _mk_txn(db, account_id=acc)
@@ -140,8 +167,9 @@ def test_merchant_and_notes_editable_and_clearable(client, db):
     assert resp.json()["notes"] == ""
 
 
-def test_amount_and_ledger_change_combined(client, db, hkd_ledger, monkeypatch):
-    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: 1.1)  # CNY→HKD
+def test_amount_and_ledger_change_combined(client, db, hkd_ledger):
+    """Amount edit + cross-currency ledger move: currency follows the ledger,
+    so the new numeral lands as-is in the new currency."""
     acc = _mk_account(db)
     tx_id = _mk_txn(db, account_id=acc)
     resp = client.put(
@@ -151,5 +179,6 @@ def test_amount_and_ledger_change_combined(client, db, hkd_ledger, monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert Decimal(body["original_amount"]) == Decimal("200")
-    assert Decimal(body["base_amount"]) == Decimal("220.0000")
+    assert body["currency"] == "HKD"
+    assert Decimal(body["base_amount"]) == Decimal("200")
     assert body["base_currency"] == "HKD"
