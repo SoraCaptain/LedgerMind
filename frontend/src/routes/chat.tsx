@@ -704,7 +704,7 @@ export function Chat() {
                         {msg.imageUrl && (
                           <div className="mb-2">
                             <img
-                              src={msg.imageUrl}
+                              src={`${msg.imageUrl}${msg.imageUrl.includes('?') ? '&' : '?'}size=thumb`}
                               alt="Attached receipt"
                               className="w-32 h-32 object-cover rounded-lg border border-border cursor-zoom-in hover:opacity-90 transition-opacity"
                               loading="lazy"

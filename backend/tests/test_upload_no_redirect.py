@@ -1,42 +1,77 @@
-"""POST /upload must answer on BOTH /api/v1/upload and /api/v1/upload/.
+"""Chat upload endpoint: both slash paths answer (no 307), uploads are
+re-encoded into display(≤1600px)+thumb(300px) variants, and GET serves them
+for chat display — the raw multi-MB original is never what a phone browser
+has to pull over tailscale."""
 
-Regression: the no-slash path used to 307-redirect to the slash version.
-Behind the tailscale/vite proxy the Location resolved to an absolute
-localhost:8008 URL, which phone browsers followed and failed on
-("⚠️ Image upload failed: Load failed" in the chat UI).
-"""
-
+import io
 import os
+
+import pytest
+from PIL import Image
 
 import app.routers.upload as upload_mod
 
 
-def test_upload_answers_both_paths_without_redirect(client, db, tmp_path, monkeypatch):
+def _jpeg(width=2400, height=1600, color=(90, 120, 200)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _tmp_upload_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
+    yield
+
+
+def test_upload_answers_both_paths_without_redirect(client, db):
     for url in ("/api/v1/upload", "/api/v1/upload/"):
-        resp = client.post(url, files={"file": ("r.png", b"fakepng", "image/png")})
+        resp = client.post(url, files={"file": ("r.jpg", _jpeg(400, 300), "image/jpeg")})
         assert resp.status_code == 200, f"{url} -> {resp.status_code}: {resp.text}"
-        body = resp.json()
-        assert body["filename"].endswith(".png")
-        assert os.path.isfile(os.path.join(str(tmp_path), body["filename"]))
+        assert resp.json()["filename"].endswith(".jpeg")
 
 
-def test_upload_returns_servable_url(client, db, tmp_path, monkeypatch):
-    """The response carries a browser-usable url; GETting it returns the bytes."""
-    monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
-    up = client.post("/api/v1/upload/", files={"file": ("r.jpg", b"jpegbytes", "image/jpeg")})
+def test_upload_compresses_into_display_and_thumb(client, db):
+    up = client.post("/api/v1/upload/", files={"file": ("big.jpg", _jpeg(3000, 2000), "image/jpeg")})
     assert up.status_code == 200
     body = up.json()
-    assert body["url"] == f"/api/v1/upload/{body['filename']}"
+    fname = body["filename"]
+    assert body["url"] == f"/api/v1/upload/{fname}"
 
+    # display variant ≤1600px, thumb 300px — both on disk
+    disp = Image.open(os.path.join(upload_mod.UPLOAD_DIR, fname))
+    assert max(disp.size) == 1600
+    thumb_name = fname.rsplit(".", 1)[0] + ".thumb.jpeg"
+    thumb = Image.open(os.path.join(upload_mod.UPLOAD_DIR, thumb_name))
+    assert max(thumb.size) == 300
+
+    # GET default → display; ?size=thumb → the small variant
     got = client.get(body["url"])
     assert got.status_code == 200
-    assert got.content == b"jpegbytes"
-    assert got.headers["content-type"] == "image/jpeg"
+    assert max(Image.open(io.BytesIO(got.content)).size) == 1600
+    assert len(got.content) < len(_jpeg(3000, 2000))
+
+    got_t = client.get(f"{body['url']}?size=thumb")
+    assert got_t.status_code == 200
+    assert max(Image.open(io.BytesIO(got_t.content)).size) == 300
+    assert len(got_t.content) < len(got.content)
 
 
-def test_upload_get_rejects_traversal_and_missing(client, db, tmp_path, monkeypatch):
-    monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
+def test_get_serves_legacy_raw_file_without_variants(client, db, tmp_path):
+    """Files uploaded before compression existed are served as-is."""
+    legacy = "old-uuid.jpeg"
+    (tmp_path / legacy).write_bytes(_jpeg(200, 100))
+    resp = client.get(f"/api/v1/upload/{legacy}")
+    assert resp.status_code == 200
+    assert resp.content == _jpeg(200, 100)
+
+
+def test_upload_rejects_undecodable(client, db):
+    resp = client.post("/api/v1/upload/", files={"file": ("x.jpg", b"not an image", "image/jpeg")})
+    assert resp.status_code == 422
+
+
+def test_upload_get_rejects_traversal_and_missing(client, db):
     assert client.get("/api/v1/upload/nope.png").status_code == 404
     for bad in ("%2e%2e.png", "a%2fb.png", ".hidden.png"):
         resp = client.get(f"/api/v1/upload/{bad}")
