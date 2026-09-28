@@ -24,6 +24,82 @@ from app.services import attachment_storage
 logger = structlog.get_logger()
 
 
+def _fields_complete(fields: dict) -> bool:
+    """Enough to record without a clarify round: a positive amount AND a
+    payment account the receipt itself named (OCR got good enough that this
+    happens — and the old flow then hung on an EMPTY pending question)."""
+    try:
+        has_amount = float(fields.get("amount") or 0) > 0
+    except (TypeError, ValueError):
+        has_amount = False
+    return has_amount and bool((fields.get("account") or "").strip())
+
+
+def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: str) -> dict:
+    """Record the transaction from extracted receipt fields (best-effort
+    image bind). Shared by the direct path (complete fields) and the
+    after-clarify path."""
+    db = _get_session()
+    try:
+        amount = fields.get("amount")
+        cur = (fields.get("currency") or ledger_currency).upper()
+        amt = Decimal(str(amount))
+        tx_type = fields.get("type", "expense")
+
+        # Resolve the payment account (scoped to the user). No silent fallback:
+        # booking to an arbitrary account would put the money in the wrong place,
+        # so an unresolved account goes back to the user as a HITL question.
+        acc_name = fields.get("account")
+        receipt_uid = state.get("user_id")
+        account, acc_reason = _resolve_account(db, acc_name, receipt_uid)
+        if account is None:
+            return {
+                "pending_interrupt_reason": _account_clarify_text(db, acc_name, receipt_uid, acc_reason, role="付款"),
+                "intent": "parse_receipt",
+                "preliminary_data": fields,
+            }
+
+        # Find category (scoped to the user — never match another user's category)
+        cat_name = fields.get("category", "其它")
+        cat = _resolve_category(db, cat_name, receipt_uid)
+
+        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
+
+        # Actual occurrence time from the receipt (prompt extracts YYYY-MM-DD)
+        txn_dt = normalize_txn_date(_parse_txn_date(fields.get("date")))
+
+        tx = Transaction(
+            type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
+            user_id=state.get("user_id"),
+            account_id=account.id, original_amount=amt, currency=cur,
+            exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
+            title=fields.get("title"), merchant=fields.get("merchant"), notes=fields.get("notes"),
+            item_lines=fields.get("item_lines"),
+            txn_date=txn_dt,
+        )
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
+
+        # Bind the receipt image to the recorded txn (best-effort) — shows up
+        # in the txn's edit-dialog image strip via the attachment endpoints.
+        if attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path")):
+            logger.info("receipt_image_bound", tx_id=tx.id)
+
+        item_count = len(fields.get("item_lines", [])) or 0
+        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"
+        if item_count:
+            reply += f"（{item_count}项明细）"
+        reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
+        reply += f"\n#ID{tx.id}"
+        return {"reply": reply, "intent": "parse_receipt"}
+    except Exception as e:
+        db.rollback()
+        return {"reply": f"小票记账失败: {e}"}
+    finally:
+        db.close()
+
+
 def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
     """Build a clarification message for receipt extraction results."""
     parts = []
@@ -118,6 +194,12 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
                 # Try to extract amount + currency from VLM answer
                 fields["vlm_amount_hint"] = vlm_text
 
+        # Complete fields (amount + account from the receipt itself) — record
+        # NOW. Hanging on a clarify round here used to strand the flow: with
+        # nothing missing the "question" was empty and nothing ever recorded.
+        if _fields_complete(fields):
+            return _record_receipt_txn(fields, state, ledger_id, ledger_currency)
+
         return {
             "intent": "parse_receipt",
             "preliminary_data": fields,
@@ -125,8 +207,11 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             "pending_interrupt_reason": _build_receipt_clarify(fields, ledger_currency),
         }
 
-    # Step 3: User responded to clarify questions — parse their answer
-    data = state.get("preliminary_data", {})
+    # Step 3: User responded to clarify questions — parse their answer.
+    # On resume the classifier re-runs and OVERWRITES preliminary_data with
+    # its own (often emptier) extraction; hitl_data holds the fields saved at
+    # interrupt time. Old fields are the base, the fresh extraction overrides.
+    data = {**(state.get("hitl_data") or {}), **(state.get("preliminary_data") or {})}
     user_answer = state.get("text", "").strip()
 
     # Try to update fields based on user answer
@@ -154,61 +239,4 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
         }
 
     # Step 5: Record the transaction
-    db = _get_session()
-    try:
-        cur = (fields.get("currency") or ledger_currency).upper()
-        amt = Decimal(str(amount))
-        tx_type = fields.get("type", "expense")
-
-        # Resolve the payment account (scoped to the user). No silent fallback:
-        # booking to an arbitrary account would put the money in the wrong place,
-        # so an unresolved account goes back to the user as a HITL question.
-        acc_name = fields.get("account")
-        receipt_uid = state.get("user_id")
-        account, acc_reason = _resolve_account(db, acc_name, receipt_uid)
-        if account is None:
-            return {
-                "pending_interrupt_reason": _account_clarify_text(db, acc_name, receipt_uid, acc_reason, role="付款"),
-                "intent": "parse_receipt",
-                "preliminary_data": fields,
-            }
-
-        # Find category (scoped to the user — never match another user's category)
-        cat_name = fields.get("category", "其它")
-        cat = _resolve_category(db, cat_name, receipt_uid)
-
-        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
-
-        # Actual occurrence time from the receipt (prompt extracts YYYY-MM-DD)
-        txn_dt = normalize_txn_date(_parse_txn_date(fields.get("date")))
-
-        tx = Transaction(
-            type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
-            user_id=state.get("user_id"),
-            account_id=account.id, original_amount=amt, currency=cur,
-            exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
-            title=fields.get("title"), merchant=fields.get("merchant"), notes=fields.get("notes"),
-            item_lines=fields.get("item_lines"),
-            txn_date=txn_dt,
-        )
-        db.add(tx)
-        db.commit()
-        db.refresh(tx)
-
-        # Bind the receipt image to the recorded txn (best-effort) — shows up
-        # in the txn's edit-dialog image strip via the attachment endpoints.
-        if attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path")):
-            logger.info("receipt_image_bound", tx_id=tx.id)
-
-        item_count = len(fields.get("item_lines", [])) or 0
-        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"
-        if item_count:
-            reply += f"（{item_count}项明细）"
-        reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
-        reply += f"\n#ID{tx.id}"
-        return {"reply": reply, "intent": "parse_receipt"}
-    except Exception as e:
-        db.rollback()
-        return {"reply": f"小票记账失败: {e}"}
-    finally:
-        db.close()
+    return _record_receipt_txn(fields, state, ledger_id, ledger_currency)

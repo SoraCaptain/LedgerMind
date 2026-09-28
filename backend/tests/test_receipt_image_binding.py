@@ -190,11 +190,155 @@ async def test_undecodable_image_still_records(ledger_from):
         _os.path.exists(bad) and _os.remove(bad)
 
 
+async def test_complete_fields_record_directly_without_clarify(ledger_from):
+    """Regression: with amount AND account extracted from the receipt, the
+    flow used to hang on an EMPTY pending question — the clarify text had no
+    ⚠️ section, so the user saw a bare result and nothing ever recorded.
+    Complete fields now record immediately."""
+    from unittest.mock import patch as _patch
+
+    import app.agent.graphs.nodes.receipts as receipts_mod
+
+    acc_id = _mk_acc("RB完整钱包")
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
+    img = "/tmp/rb_complete.jpg"
+    with open(img, "wb") as f:
+        f.write(buf.getvalue())
+
+    complete_fields = {
+        "type": "expense", "amount": 190, "currency": "CNY",
+        "account": "RB完整钱包", "category": "饮食", "merchant": "GOZZO",
+        "item_lines": [{"name": "咖啡", "qty": 1, "total": 190}],
+    }
+
+    fake_llm = AsyncMock()
+    fake_llm.ainvoke.return_value = type("R", (), {"content": __import__("json").dumps(complete_fields, ensure_ascii=False)})()
+
+    class FakeOCR:
+        @staticmethod
+        def invoke(payload):
+            return __import__("json").dumps({"text": "GOZZO TOTAL 190"})
+
+    try:
+        with _patch.object(receipts_mod, "get_text_llm", return_value=fake_llm), \
+             _patch.object(receipts_mod, "ocr_image_tool", FakeOCR):
+            r = await receipts_mod.parse_receipt_node({
+                "text": "", "user_id": 1,
+                "current_ledger_id": ledger_from, "current_ledger_currency": "CNY",
+                "current_ledger_name": "TestLedger", "has_any_ledger": True,
+                "conversation_history": [], "retry_count": 0, "max_retries": 2,
+                "asked_count": 0, "image_path": img,
+                "preliminary_data": {},
+            })
+        # recorded — no pending round-trip
+        assert "已从小票识别并记录" in r["reply"], r
+        assert "pending_interrupt_reason" not in r
+
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(Transaction.account_id == acc_id).order_by(Transaction.id.desc()).first()
+            assert tx is not None
+            assert tx.original_amount == 190
+            assert db.query(TxnAttachment).filter(TxnAttachment.txn_id == tx.id).count() == 1
+        finally:
+            db.close()
+    finally:
+        _rm_all(acc_id)
+        import os as _os
+        _os.path.exists(img) and _os.remove(img)
+
+
+async def test_incomplete_fields_still_ask(ledger_from):
+    """Missing account → clarify round with a real question (unchanged)."""
+    from unittest.mock import patch as _patch
+
+    import app.agent.graphs.nodes.receipts as receipts_mod
+
+    incomplete = {"type": "expense", "amount": 100, "currency": "CNY", "merchant": "X"}  # no account
+    fake_llm = AsyncMock()
+    fake_llm.ainvoke.return_value = type("R", (), {"content": __import__("json").dumps(incomplete, ensure_ascii=False)})()
+
+    class FakeOCR:
+        @staticmethod
+        def invoke(payload):
+            return __import__("json").dumps({"text": "TOTAL 100"})
+
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
+    img = "/tmp/rb_incomplete.jpg"
+    with open(img, "wb") as f:
+        f.write(buf.getvalue())
+    try:
+        with _patch.object(receipts_mod, "get_text_llm", return_value=fake_llm), \
+             _patch.object(receipts_mod, "ocr_image_tool", FakeOCR):
+            r = await receipts_mod.parse_receipt_node({
+                "text": "", "user_id": 1,
+                "current_ledger_id": ledger_from, "current_ledger_currency": "CNY",
+                "current_ledger_name": "TestLedger", "has_any_ledger": True,
+                "conversation_history": [], "retry_count": 0, "max_retries": 2,
+                "asked_count": 0, "image_path": img,
+                "preliminary_data": {},
+            })
+        assert r.get("pending_interrupt_reason")
+        assert "请补充" in r["pending_interrupt_reason"] and "付款方式" in r["pending_interrupt_reason"]
+    finally:
+        import os as _os
+        _os.path.exists(img) and _os.remove(img)
+
+
 @pytest.fixture()
 def ledger_from():
     lid = _mk_ledger()
     yield lid
     _rm_ledger(lid)
+
+
+async def test_resume_merges_hitl_backup_fields(ledger_from):
+    """Regression: on HITL resume the classifier overwrites preliminary_data
+    with an empty extraction; hitl_data carries the fields saved at interrupt
+    time. The merge must keep the amount (and record) instead of asking again."""
+    acc_id = _mk_acc("RB恢复钱包")
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
+    img = "/tmp/rb_resume.jpg"
+    with open(img, "wb") as f:
+        f.write(buf.getvalue())
+    try:
+        # user answered the clarify with the account; classifier ran first and
+        # produced an EMPTY preliminary_data — only hitl_data has the fields
+        merged = {
+            "type": "expense", "amount": 190, "currency": "CNY",
+            "account": "RB恢复钱包", "category": "饮食",
+        }
+        fake_llm = AsyncMock()
+
+        async def ainvoke(prompt):
+            return type("R", (), {"content": __import__("json").dumps(merged, ensure_ascii=False)})()
+
+        fake_llm.ainvoke = ainvoke
+        with patch("app.agent.graphs.nodes.receipts.get_text_llm", return_value=fake_llm):
+            r = await parse_receipt_node({
+                "text": "RB恢复钱包", "user_id": 1,
+                "current_ledger_id": ledger_from, "current_ledger_currency": "CNY",
+                "current_ledger_name": "TestLedger", "has_any_ledger": True,
+                "conversation_history": [], "retry_count": 0, "max_retries": 2,
+                "asked_count": 1, "image_path": img,
+                "hitl_data": {"type": "expense", "amount": 190, "currency": "CNY", "category": "饮食"},
+                "preliminary_data": {},  # classifier clobbered it
+            })
+        assert "已从小票识别并记录" in r["reply"], r
+
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(Transaction.account_id == acc_id).order_by(Transaction.id.desc()).first()
+            assert tx is not None and tx.original_amount == 190
+        finally:
+            db.close()
+    finally:
+        _rm_all(acc_id)
+        import os as _os
+        _os.path.exists(img) and _os.remove(img)
 
 
 async def test_record_transaction_node_also_binds_image(ledger_from):
