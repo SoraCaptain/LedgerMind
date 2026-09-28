@@ -360,7 +360,7 @@ export function Chat() {
       try {
         const formData = new FormData();
         formData.append('file', selectedFile);
-        const res = await fetch('/api/v1/upload', {
+        const res = await fetch('/api/v1/upload/', {
           method: 'POST',
           body: formData,
         });

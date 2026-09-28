@@ -17,6 +17,10 @@ class UploadResponse(BaseModel):
     filename: str
 
 
+# Both paths must answer directly: a no-slash POST otherwise gets FastAPI's
+# 307 redirect whose Location (absolute, behind the tailscale/vite proxy)
+# points at localhost:8008 — phone browsers follow it and fail ("Load failed").
+@router.post("", response_model=UploadResponse)
 @router.post("/", response_model=UploadResponse)
 async def upload_image(file: UploadFile = File(...)):
     ext = os.path.splitext(file.filename or "image.png")[1] or ".png"
