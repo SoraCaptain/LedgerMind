@@ -19,11 +19,12 @@ class AgentSettings(BaseSettings):
     cv_timeout: int = 60
     vlm_timeout: int = 120
 
-    # OCR backend: "vllm" routes OCR through the SAME vLLM as the agent
-    # (llm_api_url + ocr_model, defaulting to model_name — needs a
-    # vision-capable model); "cv" keeps the original PaddleOCR AIDI server
-    # (cv_server), whose config is preserved above for switching back.
+    # OCR backend: "vllm" routes OCR through a vision-capable vLLM endpoint;
+    # "cv" keeps the original PaddleOCR AIDI server (cv_server). ocr_api_url
+    # defaults to the agent's llm_api_url, but MUST point elsewhere when the
+    # agent LLM is text-only (e.g. deepseek-chat) — OCR needs image input.
     ocr_backend: str = "vllm"  # vllm | cv
+    ocr_api_url: str = ""      # empty → llm_api_url
     ocr_model: str = ""        # empty → model_name
     ocr_timeout: int = 120
 

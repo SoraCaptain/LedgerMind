@@ -20,11 +20,12 @@ _MIME_MAP = {
 
 
 def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
-    """OCR through the agent's own vLLM (OpenAI-compatible, vision input).
+    """OCR through a vision-capable vLLM (OpenAI-compatible, image input).
 
-    Same endpoint/model config as the chat LLM (llm_api_url / ocr_model,
-    defaulting to model_name). Raises on transport/HTTP errors — the caller
-    converts them to the tool's {"error": ...} shape."""
+    Endpoint: ocr_api_url (defaults to the agent's llm_api_url — set
+    OCR_API_URL separately when the agent LLM is text-only, e.g. DeepSeek).
+    Raises on transport/HTTP errors — the caller converts them to the tool's
+    {"error": ...} shape."""
     mime = _MIME_MAP.get(os.path.splitext(image_path)[1].lower(), "image/jpeg")
     data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('utf-8')}"
     payload = {
@@ -44,12 +45,14 @@ def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
         "max_tokens": 2048,
         "temperature": 0,
     }
-    if agent_settings.llm_disable_thinking:
-        # same speedup the agent chat path uses (16s → ~1s on Qwen3-style
-        # thinking models)
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    # This path is defined to run on OUR vLLM (which may serve Qwen3-style
+    # thinking models) — always skip reasoning tokens (16s → ~1s). The agent
+    # chat path applies the same trick via llm_disable_thinking, which stays
+    # OFF for online APIs like DeepSeek.
+    payload["chat_template_kwargs"] = {"enable_thinking": False}
 
-    url = f"{agent_settings.llm_api_url.rstrip('/')}/chat/completions"
+    ocr_url = agent_settings.ocr_api_url or agent_settings.llm_api_url
+    url = f"{ocr_url.rstrip('/')}/chat/completions"
     headers = {"Authorization": f"Bearer {agent_settings.llm_api_key or 'dummy'}"}
     with httpx.Client(timeout=agent_settings.ocr_timeout) as client:
         resp = client.post(url, json=payload, headers=headers)

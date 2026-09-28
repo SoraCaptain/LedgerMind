@@ -29,12 +29,12 @@ def _fake_httpx_response(payload: dict, status: int = 200) -> MagicMock:
 
 
 def test_vllm_backend_default_and_payload(image, monkeypatch):
-    """Default backend is vllm; request goes to llm_api_url with the agent's
-    model and a vision message; thinking is disabled when configured."""
+    """Default backend is vllm; request goes to ocr_api_url (falling back to
+    llm_api_url) with a vision message; thinking is disabled."""
     monkeypatch.setattr(agent_settings, "ocr_backend", "vllm")
+    monkeypatch.setattr(agent_settings, "ocr_api_url", "")
     monkeypatch.setattr(agent_settings, "ocr_model", "")
     monkeypatch.setattr(agent_settings, "model_name", "TestModel-35B")
-    monkeypatch.setattr(agent_settings, "llm_disable_thinking", True)
     monkeypatch.setattr(agent_settings, "llm_api_url", "http://llm:8003/v1")
 
     captured = {}
@@ -60,20 +60,22 @@ def test_vllm_backend_default_and_payload(image, monkeypatch):
 
 def test_vllm_backend_ocr_model_override(image, monkeypatch):
     monkeypatch.setattr(agent_settings, "ocr_backend", "vllm")
+    monkeypatch.setattr(agent_settings, "ocr_api_url", "http://ocr:9/v1")
     monkeypatch.setattr(agent_settings, "ocr_model", "Qwen/Qwen3-VL-8B")
-    monkeypatch.setattr(agent_settings, "llm_disable_thinking", False)
 
     captured = {}
 
     def fake_post(self, url, json=None, headers=None):
-        captured.update(json=json)
+        captured.update(url=url, json=json)
         return _fake_httpx_response({"choices": [{"message": {"content": "x"}}]})
 
     with patch.object(vt.httpx.Client, "post", fake_post):
         json.loads(vt.ocr_image_tool.invoke({"image_path": image}))
 
+    # dedicated OCR endpoint + model override; thinking disabled unconditionally
+    assert captured["url"] == "http://ocr:9/v1/chat/completions"
     assert captured["json"]["model"] == "Qwen/Qwen3-VL-8B"
-    assert "chat_template_kwargs" not in captured["json"]
+    assert captured["json"]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 def test_vllm_backend_error_shape(image, monkeypatch):
