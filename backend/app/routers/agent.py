@@ -21,6 +21,9 @@ class ChatRequest(BaseModel):
     user_id: Optional[int] = None
     sender: Optional[str] = None       # Signal phone number
     image_path: Optional[str] = None
+    # JS getTimezoneOffset() convention (minutes to ADD to local to get UTC,
+    # e.g. UTC+9 → -540): receipt-printed local times are stored as naive UTC
+    tz_offset: Optional[int] = None
 
 
 class ChatResponse(BaseModel):
@@ -60,6 +63,7 @@ async def agent_chat(payload: ChatRequest):
         sender=payload.sender,
         user_id=payload.user_id,
         image_path=payload.image_path,
+        tz_offset=payload.tz_offset,
     )
     return ChatResponse(**result)
 

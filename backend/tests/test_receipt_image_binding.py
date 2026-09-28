@@ -361,6 +361,82 @@ async def test_resume_merges_hitl_backup_fields(ledger_from):
         _os.path.exists(img) and _os.remove(img)
 
 
+async def test_receipt_time_converted_to_utc(ledger_from):
+    """A receipt-printed LOCAL time ("11:42", tz UTC+9) stores as naive UTC
+    02:42, and the reply shows the printed local form."""
+    from app.agent.graphs.nodes.receipts import _fields_complete, _record_receipt_txn
+
+    acc_id = _mk_acc("RB时间钱包")
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
+    img = "/tmp/rb_time.jpg"
+    with open(img, "wb") as f:
+        f.write(buf.getvalue())
+    try:
+        fields = {
+            "type": "expense", "amount": 190, "currency": "CNY",
+            "account": "RB时间钱包", "category": "饮食", "date": "2026-09-28 11:42",
+        }
+        assert _fields_complete(fields)
+        result = _record_receipt_txn(
+            fields,
+            {
+                "text": "", "user_id": 1, "tz_offset": -540,
+                "current_ledger_id": ledger_from, "current_ledger_currency": "CNY",
+                "image_path": img,
+            },
+            ledger_from, "CNY",
+        )
+        assert "已从小票识别并记录" in result["reply"], result
+        assert "2026-09-28 11:42" in result["reply"]  # printed local form shown
+
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(Transaction.account_id == acc_id).order_by(Transaction.id.desc()).first()
+            assert tx is not None
+            assert tx.txn_date.strftime("%Y-%m-%d %H:%M") == "2026-09-28 02:42"  # UTC
+        finally:
+            db.close()
+    finally:
+        _rm_all(acc_id)
+        import os as _os
+        _os.path.exists(img) and _os.remove(img)
+
+
+async def test_record_transaction_resume_keeps_receipt_date(ledger_from):
+    """HITL resume (classifier clobbered preliminary_data) keeps the receipt
+    date via the hitl_data base — record_transaction_node must not lose it."""
+    from app.agent.graphs.nodes.transactions import record_transaction_node
+
+    acc_id = _mk_acc("RB恢复时间钱包")
+    try:
+        r = await record_transaction_node({
+            "text": "RB恢复时间钱包", "user_id": 1, "tz_offset": -540,
+            "current_ledger_id": ledger_from, "current_ledger_currency": "CNY",
+            "current_ledger_name": "TestLedger", "has_any_ledger": True,
+            "conversation_history": [], "retry_count": 0, "max_retries": 2,
+            "asked_count": 1,
+            "hitl_data": {
+                "type": "expense", "amount": 190, "currency": "CNY",
+                "category": "饮食", "date": "2026-09-28 11:42",
+            },
+            # classifier's fresh extraction: explicit template nulls (date:null,
+            # merchant:"") must NOT erase the hitl fields, non-empty values override
+            "preliminary_data": {"type": "expense", "amount": 190, "account": "RB恢复时间钱包", "date": None, "merchant": ""},
+        })
+        assert "已记录" in r["reply"], r
+
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(Transaction.account_id == acc_id).order_by(Transaction.id.desc()).first()
+            assert tx is not None
+            assert tx.txn_date.strftime("%Y-%m-%d %H:%M") == "2026-09-28 02:42"
+        finally:
+            db.close()
+    finally:
+        _rm_all(acc_id)
+
+
 async def test_record_transaction_node_also_binds_image(ledger_from):
     """The HITL resume may re-classify the receipt flow to record_transaction —
     that node must bind the image it finds in state too."""

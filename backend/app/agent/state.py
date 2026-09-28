@@ -11,6 +11,10 @@ class LedgerGraphState(TypedDict, total=False):
     text: str                              # user message text
     image_path: Optional[str]              # uploaded receipt image
     sender: Optional[str]                  # Signal sender phone number
+    # JS getTimezoneOffset() (UTC+9 → -540): receipt-printed LOCAL times are
+    # stored as naive UTC. Must be declared here — LangGraph DROPS state keys
+    # that are absent from the schema.
+    tz_offset: Optional[int]
 
     # ── user & ledger ──
     user_id: Optional[int]

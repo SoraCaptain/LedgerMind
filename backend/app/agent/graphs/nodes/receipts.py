@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import timedelta
 from decimal import Decimal
 
 import structlog
@@ -12,7 +13,7 @@ from app.agent.graphs.resolvers import (
     _resolve_account,
     _resolve_category,
 )
-from app.agent.graphs.utils import _parse_txn_date, _safe_json
+from app.agent.graphs.utils import _parse_txn_date, _safe_json, merge_resume_fields
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _compute_base, _get_session
@@ -132,8 +133,16 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
 
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
 
-        # Actual occurrence time from the receipt (prompt extracts YYYY-MM-DD)
-        txn_dt = normalize_txn_date(_parse_txn_date(fields.get("date")))
+        # Actual occurrence time from the receipt. The prompt extracts
+        # "YYYY-MM-DD[ HH:MM]" in the receipt's LOCAL time — convert to the
+        # naive-UTC convention when a time is present, using the client's
+        # tz_offset (JS getTimezoneOffset: UTC+9 → -540).
+        raw_dt = _parse_txn_date(fields.get("date"))
+        if raw_dt is not None and (raw_dt.hour, raw_dt.minute) != (0, 0):
+            tz = state.get("tz_offset")
+            if isinstance(tz, (int, float)):
+                raw_dt = raw_dt + timedelta(minutes=tz)
+        txn_dt = normalize_txn_date(raw_dt)
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
@@ -160,6 +169,10 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
         # reaching here means the account was an EXACT match (name+currency)
         reply += f"\n💳 {account.name}（{cur}，与小票支付方式一致）"
+        if txn_dt is not None and fields.get("date"):
+            # show in the receipt's printed (local) form: UTC storage + offset back
+            local_dt = txn_dt - timedelta(minutes=state.get("tz_offset") or 0)
+            reply += f"\n📅 交易时间（按小票） {local_dt.strftime('%Y-%m-%d %H:%M')}"
         reply += f"\n#ID{tx.id}"
         return {"reply": reply, "intent": "parse_receipt"}
     except Exception as e:
@@ -279,8 +292,9 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
     # Step 3: User responded to clarify questions — parse their answer.
     # On resume the classifier re-runs and OVERWRITES preliminary_data with
     # its own (often emptier) extraction; hitl_data holds the fields saved at
-    # interrupt time. Old fields are the base, the fresh extraction overrides.
-    data = {**(state.get("hitl_data") or {}), **(state.get("preliminary_data") or {})}
+    # interrupt time. Old fields are the base; the fresh extraction only
+    # overrides with NON-EMPTY values (its template emits explicit nulls).
+    data = merge_resume_fields(state)
     user_answer = state.get("text", "").strip()
 
     # Try to update fields based on user answer

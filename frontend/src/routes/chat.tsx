@@ -407,6 +407,7 @@ export function Chat() {
         text: text || '',
         user_id: userId,
         image_path: imagePath,
+        tz_offset: TZ_OFFSET, // receipt-printed local times → stored as UTC
       });
 
       const assistantMessage: Message = {

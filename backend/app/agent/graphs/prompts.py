@@ -16,7 +16,7 @@ RECEIPT_EXTRACTION_PROMPT = """你是一个小票解析器。从OCR文本中提�
 - merchant: 商家名称
 - title: 一行摘要（如"超市购物"）
 - notes: 备注
-- date: 日期 YYYY-MM-DD，若未提及填null
+- date: 实际交易日期和时间，格式 \"YYYY-MM-DD HH:MM\"（小票上印的时间，本地时间）；只有日期没有时间则 \"YYYY-MM-DD\"；未提及填null。把小票上的任何日期格式换算成标准格式：2026年9月28日→2026-09-28、2026/9/28→2026-09-28、令和8年→2026年、28.09.2026→2026-09-28
 - item_lines: 明细列表 [{{"name":"商品名","qty":数量,"unit_price":单价,"total":总价}}]，若OCR有明细则填
 
 OCR文本：

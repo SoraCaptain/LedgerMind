@@ -1,7 +1,7 @@
 """Transaction handler nodes — record (with HITL + currency-mismatch flow), query, update/delete."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from app.agent.graphs.resolvers import (
@@ -9,7 +9,7 @@ from app.agent.graphs.resolvers import (
     _resolve_account,
     _resolve_category,
 )
-from app.agent.graphs.utils import _parse_txn_date
+from app.agent.graphs.utils import _parse_txn_date, merge_resume_fields
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import (
     _compute_base,
@@ -27,7 +27,7 @@ from app.services.exchange_rate import get_rate
 
 async def record_transaction_node(state: LedgerGraphState) -> dict:
     """Record a transaction. If missing fields or currency mismatch, trigger HITL."""
-    data = state.get("preliminary_data", {})
+    data = merge_resume_fields(state)
     ledger_currency = state.get("current_ledger_currency", "")
 
     # ── Missing field check ──
@@ -162,8 +162,15 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
 
         # Actual occurrence time — the classifier resolves relative dates
-        # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now.
-        txn_dt = normalize_txn_date(_parse_txn_date(data.get("date")))
+        # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now. A
+        # receipt-sourced time (local, from the flow's hitl fields) converts
+        # to naive UTC via the client tz_offset.
+        raw_dt = _parse_txn_date(data.get("date"))
+        if raw_dt is not None and (raw_dt.hour, raw_dt.minute) != (0, 0):
+            tz = state.get("tz_offset")
+            if isinstance(tz, (int, float)):
+                raw_dt = raw_dt + timedelta(minutes=tz)
+        txn_dt = normalize_txn_date(raw_dt)
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,

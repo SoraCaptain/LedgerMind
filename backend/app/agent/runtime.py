@@ -63,6 +63,7 @@ class LedgerGraphRuntime:
         sender: str | None = None,
         user_id: int | None = None,
         image_path: str | None = None,
+        tz_offset: int | None = None,
     ) -> dict:
         if self.app is None:
             await self.initialize()
@@ -138,6 +139,7 @@ class LedgerGraphRuntime:
                         # keep the receipt image alive across HITL rounds —
                         # the final record step binds it to the txn
                         "image_path": saved.get("image_path"),
+                        "tz_offset": saved.get("tz_offset"),
                     }
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                     self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
@@ -153,6 +155,7 @@ class LedgerGraphRuntime:
         # ── Fresh run ──
         initial_state = {
             "text": text, "image_path": image_path, "sender": sender,
+            "tz_offset": tz_offset,
             "user_id": user_id, "current_ledger_id": current_ledger_id,
             "current_ledger_currency": current_ledger.currency if current_ledger else None,
             "current_ledger_name": current_ledger.name if current_ledger else None,
@@ -188,6 +191,7 @@ class LedgerGraphRuntime:
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                     "image_path": initial_state.get("image_path"),
+                    "tz_offset": initial_state.get("tz_offset"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger", "question": reply}
@@ -250,6 +254,7 @@ class LedgerGraphRuntime:
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                     "image_path": initial_state.get("image_path"),
+                    "tz_offset": initial_state.get("tz_offset"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                 self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
