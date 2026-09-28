@@ -72,6 +72,18 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   const [rate, setRate] = useState(tx.exchange_rate != null ? String(tx.exchange_rate) : '');
   const [rateAuto, setRateAuto] = useState(tx.exchange_rate == null); // true = auto-fetched, user may override
   const [rateErr, setRateErr] = useState<string | null>(null);
+  // selectable currencies from the maintained list; the txn's own currency
+  // stays an option even when missing from the list; adjustments are locked
+  const [currencyCodes, setCurrencyCodes] = useState<string[]>([]);
+  useEffect(() => {
+    api.get<{ code: string; name?: string }[]>('/currencies/')
+      .then(list => setCurrencyCodes(list.map(c => c.code.toUpperCase())))
+      .catch(() => setCurrencyCodes([]));
+  }, []);
+  const currencyOptions = (tx.type === 'adjustment'
+    ? [currency]
+    : Array.from(new Set([currency, ...currencyCodes]))
+  ).map(code => ({ value: code, label: code }));
   const ledgerCurrency = tx.type !== 'adjustment'
     ? (ledgers.find(l => String(l.id) === (ledgerId || tx.ledger_id))?.currency || '').toUpperCase()
     : '';
@@ -163,16 +175,12 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         <Input label="标题" value={title} onChange={setTitle} />
         <div className="grid grid-cols-[1fr_6rem] gap-2">
           <Input label="金额" value={amount} onChange={setAmount} type="number" />
-          {tx.type !== 'adjustment' ? (
-            <Input
-              label="货币"
-              value={currency}
-              onChange={v => { setCurrency(v.toUpperCase().slice(0, 3)); setRateAuto(true); }}
-              placeholder="CNY"
-            />
-          ) : (
-            <Input label="货币" value={tx.currency} onChange={() => {}} />
-          )}
+          <Select
+            label="货币"
+            value={currency}
+            onChange={v => { setCurrency(v); setRateAuto(true); }}
+            options={currencyOptions}
+          />
         </div>
         {tx.type !== 'adjustment' && needsRate && (
           <>
