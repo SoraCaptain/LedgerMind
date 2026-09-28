@@ -93,3 +93,45 @@ async def test_plain_text_unaffected():
         })
     assert result["intent"] == "help"
     assert "附带了一张图片" not in captured["prompt"]
+
+
+async def test_receipt_extraction_receives_user_note(tmp_path, monkeypatch):
+    """The text sent alongside the image reaches the extraction prompt as a
+    hint (「日元旅游」= account), instead of being ignored."""
+    import json as _json
+    from unittest.mock import patch as _patch
+
+    import app.agent.graphs.nodes.receipts as receipts_mod
+
+    img = tmp_path / "r.jpg"
+    img.write_bytes(b"fake")
+
+    fields = {"type": "expense", "amount": 190, "currency": "JPY",
+              "account": "日本旅游", "category": "饮食"}
+    fake_llm = AsyncMock()
+    captured = {}
+
+    async def ainvoke(messages):
+        captured["prompt"] = messages[0]["content"]
+        return type("R", (), {"content": _json.dumps(fields, ensure_ascii=False)})()
+
+    fake_llm.ainvoke = ainvoke
+
+    class FakeOCR:
+        @staticmethod
+        def invoke(payload):
+            return _json.dumps({"text": "GOZZO TOTAL 190 JPY"})
+
+    with _patch.object(receipts_mod, "get_text_llm", return_value=fake_llm), \
+         _patch.object(receipts_mod, "ocr_image_tool", FakeOCR):
+        r = await receipts_mod.parse_receipt_node({
+            "text": "日元旅游", "user_id": 1,
+            "current_ledger_id": 1, "current_ledger_currency": "JPY",
+            "current_ledger_name": "TestLedger", "has_any_ledger": True,
+            "conversation_history": [], "retry_count": 0, "max_retries": 2,
+            "asked_count": 0, "image_path": str(img),
+            "preliminary_data": {},
+        })
+    assert "用户随图附言：日元旅游" in captured["prompt"]
+    # the note-derived account survives into the flow's fields
+    assert r.get("preliminary_data", {}).get("account") == "日本旅游" or "日本旅游" in r.get("reply", "")

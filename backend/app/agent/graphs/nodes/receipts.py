@@ -253,16 +253,42 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
 
         # Step 2: LLM extracts structured fields
         llm = get_text_llm(temperature=0.0)
+        # The user's text sent ALONGSIDE the image is supplementary input
+        # (「日元旅游」= the account to book, 「午餐」= title/category…) — fold
+        # it into the extraction as a hint. Explicit user-provided info wins
+        # over OCR inference; amount/date default to the receipt unless the
+        # user explicitly stated them.
+        user_note = (state.get("text") or "").strip()
+        note_block = ""
+        if user_note:
+            note_block = (
+                f"\n\n用户随图附言：{user_note}\n"
+                "（附言是用户主动写的，优先于OCR推断——附言指明的账户/分类/标题/币种应采纳；"
+                "金额与日期以小票为准，除非附言里明确写了金额。）"
+            )
         # single USER message — the vLLM chat template rejects system-only
         # payloads ("No user query found in messages")
         resp = await llm.ainvoke([
             {"role": "user", "content": RECEIPT_EXTRACTION_PROMPT.format(
                 ledger_currency=ledger_currency,
                 ocr_text=ocr_text[:4000],  # truncate if very long
-            )}
+            ) + note_block}
         ])
         fields = _safe_json(resp.content)
         fields["ocr_text"] = ocr_text  # keep for reference
+
+        # Deterministic note-as-account: when the accompanying text resolves
+        # to one of the user's accounts, it IS the intended payer — the user
+        # typed it, so it overrides the receipt's payment-method label (the
+        # LLM tends to keep the OCR label despite the prompt hint).
+        if user_note:
+            db = _get_session()
+            try:
+                hinted, _reason = _resolve_account(db, user_note, state.get("user_id"))
+            finally:
+                db.close()
+            if hinted is not None:
+                fields["account"] = hinted.name
 
         # Check if OCR was too vague
         if not fields.get("amount") or float(fields.get("amount", 0)) <= 0:
