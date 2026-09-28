@@ -224,13 +224,6 @@ def update_transaction(
     if ledger_changed:
         base_currency = (new_ledger.currency if new_ledger.currency else settings.BASE_CURRENCY).upper()
         updates["base_currency"] = base_currency
-        # 账本跨币种切换 → 金额货币跟着切换（数值不变：重新计价，不折算），
-        # 与账户货币级联同一套约定。用户没有单独改货币时才跟随。
-        if (
-            base_currency != (tx.currency or "").upper()
-            and "currency" not in updates
-        ):
-            updates["currency"] = base_currency
 
     # Recalculate base_amount if amount/currency changed or the base currency moved
     recalc_fields = {"original_amount", "currency", "exchange_rate"}
