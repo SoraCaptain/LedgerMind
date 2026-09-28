@@ -19,6 +19,14 @@ class AgentSettings(BaseSettings):
     cv_timeout: int = 60
     vlm_timeout: int = 120
 
+    # OCR backend: "vllm" routes OCR through the SAME vLLM as the agent
+    # (llm_api_url + ocr_model, defaulting to model_name — needs a
+    # vision-capable model); "cv" keeps the original PaddleOCR AIDI server
+    # (cv_server), whose config is preserved above for switching back.
+    ocr_backend: str = "vllm"  # vllm | cv
+    ocr_model: str = ""        # empty → model_name
+    ocr_timeout: int = 120
+
     # Tool execution
     tool_execution_mode: str = "hybrid"       # mcp_only | native_only | hybrid
     vision_source: str = "mcp"                # mcp | native

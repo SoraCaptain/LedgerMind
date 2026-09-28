@@ -10,10 +10,62 @@ from langchain_core.tools import tool
 
 from app.agent.config import settings as agent_settings
 
+# MIME lookup shared by the vLLM OCR and VLM paths
+_MIME_MAP = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
+    """OCR through the agent's own vLLM (OpenAI-compatible, vision input).
+
+    Same endpoint/model config as the chat LLM (llm_api_url / ocr_model,
+    defaulting to model_name). Raises on transport/HTTP errors — the caller
+    converts them to the tool's {"error": ...} shape."""
+    mime = _MIME_MAP.get(os.path.splitext(image_path)[1].lower(), "image/jpeg")
+    data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('utf-8')}"
+    payload = {
+        "model": agent_settings.ocr_model or agent_settings.model_name,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                    {
+                        "type": "text",
+                        "text": "逐字转录图片中的所有文字，保持原有的行顺序，不要解释、不要翻译、不要添加任何额外内容。这是一张收据/账单/截图，只输出图中出现的文字。",
+                    },
+                ],
+            }
+        ],
+        "max_tokens": 2048,
+        "temperature": 0,
+    }
+    if agent_settings.llm_disable_thinking:
+        # same speedup the agent chat path uses (16s → ~1s on Qwen3-style
+        # thinking models)
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+
+    url = f"{agent_settings.llm_api_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {agent_settings.llm_api_key or 'dummy'}"}
+    with httpx.Client(timeout=agent_settings.ocr_timeout) as client:
+        resp = client.post(url, json=payload, headers=headers)
+    resp.raise_for_status()
+    data = resp.json()
+    text = data["choices"][0]["message"]["content"]
+    return text.strip()
+
 
 @tool
 def ocr_image_tool(image_path: str, config: RunnableConfig | None = None) -> str:
-    """Extract text from a receipt/bill image using OCR (PaddleOCR via AIDI CV server).
+    """Extract text from a receipt/bill image using OCR.
+
+    Backend is configurable (OCR_BACKEND): "vllm" uses the agent's own vLLM
+    (vision-capable chat model); "cv" uses the original PaddleOCR AIDI CV
+    server. Returns {"text": ..., "source": "ocr"} either way.
 
     Args:
         image_path: Absolute path to the image file on disk.
@@ -24,6 +76,10 @@ def ocr_image_tool(image_path: str, config: RunnableConfig | None = None) -> str
     try:
         with open(image_path, "rb") as f:
             image_bytes = f.read()
+
+        if (agent_settings.ocr_backend or "").lower() == "vllm":
+            text = _ocr_via_vllm(image_bytes, image_path)
+            return json.dumps({"text": text, "source": "ocr"}, ensure_ascii=False)
 
         filename = os.path.basename(image_path)
         files = {"file": (filename, image_bytes, "application/octet-stream")}
@@ -89,14 +145,7 @@ def vlm_understand_image_tool(
         image_b64 = base64.b64encode(image_bytes).decode("utf-8")
 
         # Determine MIME type from extension
-        ext = os.path.splitext(image_path)[1].lower()
-        mime_map = {
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".png": "image/png",
-            ".webp": "image/webp",
-        }
-        mime = mime_map.get(ext, "image/jpeg")
+        mime = _MIME_MAP.get(os.path.splitext(image_path)[1].lower(), "image/jpeg")
 
         data_url = f"data:{mime};base64,{image_b64}"
 
