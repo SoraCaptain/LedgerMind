@@ -90,8 +90,10 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
 
         # Step 2: LLM extracts structured fields
         llm = get_text_llm(temperature=0.0)
+        # single USER message — the vLLM chat template rejects system-only
+        # payloads ("No user query found in messages")
         resp = await llm.ainvoke([
-            {"role": "system", "content": RECEIPT_EXTRACTION_PROMPT.format(
+            {"role": "user", "content": RECEIPT_EXTRACTION_PROMPT.format(
                 ledger_currency=ledger_currency,
                 ocr_text=ocr_text[:4000],  # truncate if very long
             )}

@@ -53,6 +53,13 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 
 
 async def intent_classifier_node(state: LedgerGraphState) -> dict:
+    # An attached image with no accompanying text is unambiguous — route
+    # straight to the receipt flow without burning an LLM call. (Regression:
+    # image_path lived in state but the classifier only saw the empty text,
+    # classified it as help, and OCR never ran.)
+    if state.get("image_path") and not (state.get("text") or "").strip():
+        return {"intent": "parse_receipt", "intent_confidence": 1.0, "preliminary_data": {}}
+
     llm = get_text_llm(temperature=0.0)
     history = json.dumps(state.get("conversation_history", [])[-6:], ensure_ascii=False)
     known_entities = ""
@@ -66,14 +73,19 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         known_entities = ""
     pending_question = (state.get("pending_question") or "").strip()
     hitl_data = state.get("hitl_data") or {}
+    image_note = ""
+    if state.get("image_path"):
+        # text + image: let the LLM decide, but it must know the image exists
+        image_note = "注意：用户本条消息附带了一张图片。除非文本明确表达了其他意图，否则 intent 应为 parse_receipt。\n"
     if pending_question:
         resume_context = (
-            f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
+            image_note
+            + f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
             f"此前已提取的字段（合并用）：{json.dumps(hitl_data, ensure_ascii=False)}\n"
             "用户本条消息很可能是对该追问的回答——请结合对话历史与此前字段，输出合并后的完整 intent 和 data（保留用户此前已提供的信息，补齐新信息）。"
         )
     else:
-        resume_context = ""
+        resume_context = image_note
     prompt = INTENT_PROMPT.format(
         today=datetime.utcnow().strftime("%Y-%m-%d"),
         weekday_cn="一二三四五六日"[datetime.utcnow().weekday()],
