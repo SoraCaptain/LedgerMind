@@ -199,6 +199,29 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         )}
         <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
         <Input label="商户" value={merchant} onChange={setMerchant} placeholder="可选" />
+        {Array.isArray(tx.item_lines) && tx.item_lines.length > 0 && (
+          <div className="flex flex-col gap-1 text-sm">
+            <span className="text-gray-400">明细（{tx.item_lines.length} 项，来自小票）</span>
+            <div className="bg-surface-muted rounded px-3 py-2 space-y-1">
+              {tx.item_lines.map((line: any, i: number) => (
+                <div key={i} className="flex justify-between gap-3">
+                  <span className="text-gray-200 truncate">
+                    {line.name}{line.qty != null && line.qty !== 1 ? ` ×${line.qty}` : ''}
+                  </span>
+                  <span className="text-gray-300 tabular-nums flex-shrink-0">
+                    {line.total ?? line.unit_price ?? ''} {currency}
+                  </span>
+                </div>
+              ))}
+              <div className="flex justify-between gap-3 border-t border-border pt-1 mt-1">
+                <span className="text-gray-400">合计</span>
+                <span className="text-gray-100 tabular-nums font-medium">
+                  {tx.item_lines.reduce((s: number, l: any) => s + Number(l.total ?? l.unit_price ?? 0), 0)} {currency}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
         {tx.type !== 'adjustment' && (
           <Select
             label="分类"
