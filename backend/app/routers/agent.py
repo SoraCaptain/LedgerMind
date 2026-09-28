@@ -75,15 +75,37 @@ async def agent_chat(payload: ChatRequest):
 
 @router.delete("/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_message(message_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
-    """Delete one chat message (scoped to the owner). The image FILE (if any)
-    stays — chat uploads are shared history, not per-message owned."""
+    """Delete one chat message (scoped to the owner). Its uploaded image file
+    (and thumbnail) goes with it when no other message still references the
+    same URL — uploads are per-send, so an unreferenced file is an orphan.
+    Transaction attachments are separate copies and are never touched."""
     row = db.query(ChatMessage).filter(
         ChatMessage.id == message_id, ChatMessage.user_id == user_id
     ).first()
     if not row:
         raise HTTPException(status_code=404, detail="Message not found")
+
+    image_url = row.image_url
     db.delete(row)
     db.commit()
+
+    if image_url:
+        still_referenced = db.query(ChatMessage.id).filter(
+            ChatMessage.image_url == image_url
+        ).first()
+        if not still_referenced:
+            import os
+
+            from app.routers.upload import UPLOAD_DIR
+
+            filename = os.path.basename(image_url)          # <uuid>.jpeg
+            base = filename.rsplit(".", 1)[0]
+            for name in (filename, f"{base}.thumb.jpeg"):
+                try:
+                    os.remove(os.path.join(UPLOAD_DIR, name))
+                except OSError:
+                    pass  # already gone — deleting the message still succeeds
+
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
