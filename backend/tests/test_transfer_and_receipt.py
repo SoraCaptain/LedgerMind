@@ -182,9 +182,9 @@ def _fake_image(tmp_path) -> str:
     return str(img)
 
 
-async def test_receipt_unresolved_account_falls_back_to_default(monkeypatch, tmp_path):
-    """默认就是记账: a receipt naming an unknown account records onto the
-    default account instead of asking — the reply says what happened."""
+async def test_receipt_unresolved_account_asks_with_suggestion(monkeypatch, tmp_path):
+    """A receipt naming an unknown account asks for confirmation, offering
+    the most-recently-used account as the suggestion."""
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户")
     _seed_last_used(acc)
@@ -193,16 +193,17 @@ async def test_receipt_unresolved_account_falls_back_to_default(monkeypatch, tmp
             "type": "expense", "amount": 88, "currency": "CNY",
             "category": "其它", "account": "RCP不存在", "merchant": "测试商家",
         }, _fake_image(tmp_path)))
-        assert "已从小票识别并记录" in result["reply"], result
-        assert "RCP不存在" in result["reply"] and "默认" in result["reply"]
-        tx = _tx_for_account(acc)
-        assert tx is not None and tx.title != "seed-last-used"  # receipt booked to default
+        question = result.get("pending_interrupt_reason") or ""
+        assert "用哪个账户记" in question
+        assert "RCP不存在" in question and "不完全一致" in question
+        assert "建议：RCP付款账户（CNY）" in question
+        assert _tx_for_account(acc) is None or _tx_for_account(acc).title == "seed-last-used"
     finally:
         _cleanup(acc_ids=[acc])
 
 
-async def test_receipt_missing_account_uses_default(monkeypatch, tmp_path):
-    """No account on the receipt → default account, recorded, noted."""
+async def test_receipt_missing_account_asks(monkeypatch, tmp_path):
+    """No payment method on the receipt → ask, listing the accounts."""
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户2")
     _seed_last_used(acc)
@@ -210,17 +211,17 @@ async def test_receipt_missing_account_uses_default(monkeypatch, tmp_path):
         result = await parse_receipt_node(_receipt_state({
             "type": "expense", "amount": 88, "currency": "CNY", "category": "其它",
         }, _fake_image(tmp_path)))
-        assert "已从小票识别并记录" in result["reply"], result
-        assert "默认" in result["reply"]
-        tx = _tx_for_account(acc)
-        assert tx is not None and tx.title != "seed-last-used"
+        question = result.get("pending_interrupt_reason") or ""
+        assert "用哪个账户记" in question and "未注明支付方式" in question
+        assert "RCP付款账户2(CNY)" in question
+        assert _tx_for_account(acc) is None or _tx_for_account(acc).title == "seed-last-used"
     finally:
         _cleanup(acc_ids=[acc])
 
 
-async def test_receipt_cash_label_matches_currency_account(monkeypatch, tmp_path):
-    """A receipt saying 现金 is a payment METHOD — book to the cash account in
-    the RECEIPT's currency (JPY → 日元), never the literal-HKD 「现金」 account."""
+async def test_receipt_cash_label_asks_with_currency_suggestion(monkeypatch, tmp_path):
+    """现金 on a receipt is a payment METHOD — not an exact account match, so
+    the agent asks, suggesting the cash account in the receipt's currency."""
     _patch_receipt_llm(monkeypatch)
     jpy_cash = _mk_account("RCP日元现金", currency="JPY")
     hkd_cash = _mk_account("现金", currency="HKD")
@@ -229,13 +230,31 @@ async def test_receipt_cash_label_matches_currency_account(monkeypatch, tmp_path
             "type": "expense", "amount": 190, "currency": "JPY",
             "category": "其它", "account": "现金", "merchant": "GOZZO",
         }, _fake_image(tmp_path)))
-        assert "已从小票识别并记录" in result["reply"], result
-        assert "按 JPY 币种匹配" in result["reply"]
-        tx = _tx_for_account(jpy_cash)
-        assert tx is not None and str(tx.original_amount) == "190.0000"
-        assert _tx_for_account(hkd_cash) is None or _tx_for_account(hkd_cash).title == "seed-last-used"
+        question = result.get("pending_interrupt_reason") or ""
+        assert "用哪个账户记" in question and "「现金」" in question
+        assert "建议：RCP日元现金（JPY）" in question  # currency-matched suggestion
+        assert _tx_for_account(jpy_cash) is None
+        assert _tx_for_account(hkd_cash) is None
     finally:
         _cleanup(acc_ids=[jpy_cash, hkd_cash])
+
+
+async def test_receipt_currency_mismatch_asks(monkeypatch, tmp_path):
+    """Named account resolves but its currency differs from the receipt —
+    ask instead of booking across currencies silently."""
+    _patch_receipt_llm(monkeypatch)
+    acc = _mk_account("RCP美元卡", currency="USD")
+    try:
+        result = await parse_receipt_node(_receipt_state({
+            "type": "expense", "amount": 88, "currency": "JPY",
+            "category": "其它", "account": "RCP美元卡",
+        }, _fake_image(tmp_path)))
+        question = result.get("pending_interrupt_reason") or ""
+        assert "用哪个账户记" in question and "不完全一致" in question
+        assert "建议：RCP美元卡（USD）" in question
+        assert _tx_for_account(acc) is None
+    finally:
+        _cleanup(acc_ids=[acc])
 
 
 async def test_receipt_exact_account_records(monkeypatch, tmp_path):
@@ -255,9 +274,8 @@ async def test_receipt_exact_account_records(monkeypatch, tmp_path):
         _cleanup(acc_ids=[acc])
 
 
-async def test_receipt_ambiguous_account_falls_back_to_default(monkeypatch, tmp_path):
-    """An ambiguous account name no longer blocks recording — default wins
-    and the reply flags the unmatched name."""
+async def test_receipt_ambiguous_account_asks(monkeypatch, tmp_path):
+    """An ambiguous account name is not an exact match — ask."""
     _patch_receipt_llm(monkeypatch)
     a = _mk_account("RCP卡A")
     b = _mk_account("RCP卡B")
@@ -267,9 +285,8 @@ async def test_receipt_ambiguous_account_falls_back_to_default(monkeypatch, tmp_
             "type": "expense", "amount": 88, "currency": "CNY",
             "category": "其它", "account": "RCP卡",
         }, _fake_image(tmp_path)))
-        assert "已从小票识别并记录" in result["reply"], result
-        assert "RCP卡" in result["reply"] and "默认" in result["reply"]
-        tx = _tx_for_account(a)
-        assert tx is not None and tx.title != "seed-last-used"
+        question = result.get("pending_interrupt_reason") or ""
+        assert "用哪个账户记" in question and "「RCP卡」" in question
+        assert "RCP卡A(CNY)" in question and "RCP卡B(CNY)" in question
     finally:
         _cleanup(acc_ids=[a, b])

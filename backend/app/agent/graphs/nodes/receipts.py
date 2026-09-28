@@ -51,58 +51,80 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         amt = Decimal(str(amount))
         tx_type = fields.get("type", "expense")
 
-        # Resolve the payment account (scoped to the user). 默认就是记账:
-        # 1. a generic CASH label on the receipt is a payment METHOD, not an
-        #    account name — match a cash-type account in the receipt's own
-        #    currency (日元 receipt → the 日元 account), else fall through;
-        # 2. any other named account resolves by name;
-        # 3. missing/unmatched → the user's most-recently-used account.
-        # The reply always says which account was used and why; only a user
-        # with NO accounts at all gets asked.
+        # Resolve the payment account (scoped to the user). The receipt's
+        # payment method books DIRECTLY only on an EXACT match — the account
+        # name resolves AND its currency equals the receipt currency.
+        # Anything less (generic cash label, currency mismatch, unresolved
+        # name, nothing recognized) asks the human to confirm, offering a
+        # best-guess suggestion (currency-matched cash / named candidate /
+        # most-recently-used).
         acc_name = (fields.get("account") or "").strip()
         receipt_uid = state.get("user_id")
-        account = None
-        cash_matched = False
-        if acc_name and acc_name.upper() in _GENERIC_CASH_LABELS:
-            cashes = (
-                db.query(Account)
-                .filter(
-                    Account.user_id == receipt_uid,
-                    Account.type == AccountType.cash,
-                    Account.default_currency == cur,
-                    Account.off_book.is_(False),
+        account = None       # exact match → record without asking
+        suggestion = None    # best guess highlighted in the confirmation ask
+
+        if receipt_uid:
+            if acc_name and acc_name.upper() in _GENERIC_CASH_LABELS:
+                # payment METHOD, not the account named 现金: suggest the
+                # cash account in the receipt's own currency
+                cashes = (
+                    db.query(Account)
+                    .filter(
+                        Account.user_id == receipt_uid,
+                        Account.type == AccountType.cash,
+                        Account.default_currency == cur,
+                        Account.off_book.is_(False),
+                    )
+                    .all()
                 )
+                suggestion = next((a for a in cashes if a.name == "现金"), None) or (cashes[0] if cashes else None)
+            elif acc_name:
+                cand = _resolve_account(db, acc_name, receipt_uid)[0]
+                if cand is not None:
+                    if (cand.default_currency or "").upper() == cur:
+                        account = cand  # exact incl. currency — record directly
+                    else:
+                        suggestion = cand  # name matched, currency differs
+            if account is None and suggestion is None:
+                last = (
+                    db.query(Transaction)
+                    .join(Account, Transaction.account_id == Account.id)
+                    .filter(Transaction.user_id == receipt_uid, Account.off_book.is_(False))
+                    .order_by(Transaction.id.desc())
+                    .first()
+                )
+                suggestion = db.get(Account, last.account_id) if last else None
+
+        if account is None:
+            # 反问确认记账账户 — the question always has real content
+            accounts = (
+                db.query(Account)
+                .filter(Account.user_id == receipt_uid, Account.off_book.is_(False))
+                .order_by(Account.id)
+                .limit(12)
                 .all()
                 if receipt_uid else []
             )
-            account = next((a for a in cashes if a.name == "现金"), None) or (cashes[0] if cashes else None)
-            cash_matched = account is not None
-        elif acc_name:
-            account = _resolve_account(db, acc_name, receipt_uid)[0]
-        used_default = account is None
-        if used_default:
-            last = (
-                db.query(Transaction)
-                .join(Account, Transaction.account_id == Account.id)
-                .filter(Transaction.user_id == receipt_uid, Account.off_book.is_(False))
-                .order_by(Transaction.id.desc())
-                .first()
-                if receipt_uid else None
-            )
-            account = db.get(Account, last.account_id) if last else None
-            if account is None and receipt_uid:
-                account = (
-                    db.query(Account)
-                    .filter(Account.user_id == receipt_uid, Account.off_book.is_(False))
-                    .order_by(Account.id)
-                    .first()
-                )
-            if account is None:
+            if not accounts:
                 return {
                     "pending_interrupt_reason": "你还没有任何账户，先创建一个再记小票，例如「新建账户 现金 JPY」：",
                     "intent": "parse_receipt",
                     "preliminary_data": fields,
+                    "asked_count": 1,
                 }
+            reason = f"小票支付方式「{acc_name}」与账户不完全一致（币种 {cur}）" if acc_name else "小票未注明支付方式"
+            sugg_line = f"建议：{suggestion.name}（{suggestion.default_currency}）\n" if suggestion else ""
+            acc_line = "、".join(f"{a.name}({a.default_currency})" for a in accounts)
+            return {
+                "pending_interrupt_reason": (
+                    f"这笔 {amt} {cur} 用哪个账户记？（{reason}）\n"
+                    f"{sugg_line}"
+                    f"可用账户：{acc_line}\n回复账户名即可，例如「日元」。"
+                ),
+                "intent": "parse_receipt",
+                "preliminary_data": fields,
+                "asked_count": 1,
+            }
 
         # Find category (scoped to the user — never match another user's category)
         cat_name = fields.get("category", "其它")
@@ -136,13 +158,8 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         if item_count:
             reply += f"（{item_count}项明细）"
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
-        if cash_matched:
-            reply += f"\n💳 {account.name}（小票注明现金，按 {cur} 币种匹配）"
-        elif used_default:
-            note = f"（小票注明的「{acc_name}」未命中账户，默认记此账户）" if acc_name else "（小票未注明，默认记此账户）"
-            reply += f"\n💳 {account.name}{note}，可点交易编辑修改"
-        else:
-            reply += f"\n💳 {account.name}"
+        # reaching here means the account was an EXACT match (name+currency)
+        reply += f"\n💳 {account.name}（{cur}，与小票支付方式一致）"
         reply += f"\n#ID{tx.id}"
         return {"reply": reply, "intent": "parse_receipt"}
     except Exception as e:
