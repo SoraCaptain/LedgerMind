@@ -440,6 +440,64 @@ async def test_record_transaction_resume_keeps_receipt_date(ledger_from):
         _rm_all(acc_id)
 
 
+async def test_null_item_lines_does_not_crash(ledger_from):
+    """Regression: extraction JSON with an explicit "item_lines": null made
+    len(None) crash the record (小票记账失败: object of type 'NoneType' has
+    no len()). Present-but-null must behave like no items."""
+    from unittest.mock import patch as _patch
+
+    import app.agent.graphs.nodes.receipts as receipts_mod
+
+    acc_id = _mk_acc("RB空明细钱包")
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
+    img = "/tmp/rb_nullitems.jpg"
+    with open(img, "wb") as f:
+        f.write(buf.getvalue())
+
+    fields_with_null = {
+        "type": "expense", "amount": 100, "currency": "CNY",
+        "account": "RB空明细钱包", "category": "饮食",
+        "item_lines": None,  # ← explicit null from the extraction JSON
+    }
+    fake_llm = AsyncMock()
+    fake_llm.ainvoke.return_value = type(
+        "R", (), {"content": __import__("json").dumps(fields_with_null, ensure_ascii=False)}
+    )()
+
+    class FakeOCR:
+        @staticmethod
+        def invoke(payload):
+            return __import__("json").dumps({"text": "TOTAL 100"})
+
+    try:
+        with _patch.object(receipts_mod, "get_text_llm", return_value=fake_llm), \
+             _patch.object(receipts_mod, "ocr_image_tool", FakeOCR):
+            r = await receipts_mod.parse_receipt_node({
+                "text": "", "user_id": 1,
+                "current_ledger_id": ledger_from, "current_ledger_currency": "CNY",
+                "current_ledger_name": "TestLedger", "has_any_ledger": True,
+                "conversation_history": [], "retry_count": 0, "max_retries": 2,
+                "asked_count": 0, "image_path": img,
+                "preliminary_data": {},
+            })
+        assert "已从小票识别并记录" in r["reply"], r  # no NoneType crash
+
+        db = SessionLocal()
+        try:
+            tx = (
+                db.query(Transaction).filter(Transaction.account_id == acc_id)
+                .order_by(Transaction.id.desc()).first()
+            )
+            assert tx is not None and (tx.item_lines in (None, [], "null"))
+        finally:
+            db.close()
+    finally:
+        _rm_all(acc_id)
+        import os as _os
+        _os.path.exists(img) and _os.remove(img)
+
+
 async def test_record_transaction_node_also_binds_image(ledger_from):
     """The HITL resume may re-classify the receipt flow to record_transaction —
     that node must bind the image it finds in state too."""

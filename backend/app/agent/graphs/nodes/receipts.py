@@ -151,7 +151,7 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
             account_id=account.id, original_amount=amt, currency=cur,
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
             title=fields.get("title"), merchant=fields.get("merchant"), notes=fields.get("notes"),
-            item_lines=fields.get("item_lines"),
+            item_lines=fields.get("item_lines") or [],
             txn_date=txn_dt,
         )
         db.add(tx)
@@ -163,7 +163,7 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         if attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path")):
             logger.info("receipt_image_bound", tx_id=tx.id)
 
-        item_count = len(fields.get("item_lines", [])) or 0
+        item_count = len(fields.get("item_lines") or []) or 0
         reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"
         if item_count:
             reply += f"（{item_count}项明细）"
@@ -189,7 +189,7 @@ def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
     amount = fields.get("amount")
     currency = fields.get("currency", ledger_currency)
     merchant = fields.get("merchant")
-    items = fields.get("item_lines", [])
+    items = fields.get("item_lines") or []
     account = fields.get("account")
     category = fields.get("category")
 
@@ -276,6 +276,11 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             ) + note_block}
         ])
         fields = _safe_json(resp.content)
+        # extraction JSON often carries explicit nulls — a PRESENT-but-null
+        # item_lines defeats every .get(..., []) default downstream (len(None)
+        # crashed the record); normalize to [] at the source
+        if fields.get("item_lines") is None:
+            fields["item_lines"] = []
         fields["ocr_text"] = ocr_text  # keep for reference
 
         # Deterministic note-as-account: when the accompanying text resolves
