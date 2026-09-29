@@ -8,6 +8,13 @@ from app.agent.graphs.utils import _safe_json
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 
+# Short answers that mean "option N / yes / no" for a pending menu question —
+# never free-form content the classifier should interpret on its own
+_MENU_ANSWERS = {
+    "1", "2", "3", "4", "①", "②", "③", "④",
+    "yes", "y", "no", "n", "是", "否", "好", "确认", "取消", "算了", "ok",
+}
+
 INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 根据用户输入和上下文，输出 JSON 识别意图。
 
@@ -59,6 +66,20 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     # classified it as help, and OCR never ran.)
     if state.get("image_path") and not (state.get("text") or "").strip():
         return {"intent": "parse_receipt", "intent_confidence": 1.0, "preliminary_data": {}}
+
+    # Menu-style answers (①②③/1/2/3/yes/no…) to a pending question go back
+    # to the node that ASKED the question. The free-form classifier keeps
+    # re-routing them by surface meaning (「3」 after a "③ 切到其他账本"
+    # menu → switch_ledger), hijacking and dropping the pending flow.
+    if (
+        (state.get("text") or "").strip().lower() in _MENU_ANSWERS
+        and (state.get("pending_question") or "").strip()
+    ):
+        return {
+            "intent": state.get("intent") or "record_transaction",
+            "intent_confidence": 1.0,
+            "preliminary_data": state.get("preliminary_data") or {},
+        }
 
     llm = get_text_llm(temperature=0.0)
     history = json.dumps(state.get("conversation_history", [])[-6:], ensure_ascii=False)

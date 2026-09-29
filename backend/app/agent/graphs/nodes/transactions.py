@@ -19,10 +19,48 @@ from app.agent.tools.transactions_tools import (
     update_transaction,
 )
 from app.models.category import Category
+from app.models.ledger import Ledger
 from app.models.transaction import Transaction
+from app.models.user import User
 from app.schemas.transaction import normalize_txn_date
 from app.services import attachment_storage
 from app.services.exchange_rate import get_rate
+
+
+def _user_ledgers(uid) -> list[dict]:
+    if uid is None:
+        return []
+    db = _get_session()
+    try:
+        return [
+            {"id": l.id, "name": l.name, "currency": l.currency}
+            for l in db.query(Ledger).filter(Ledger.owner_id == uid).order_by(Ledger.id).all()
+        ]
+    finally:
+        db.close()
+
+
+def _find_ledger(name: str, uid) -> dict | None:
+    name = (name or "").strip()
+    if not name:
+        return None
+    for l in _user_ledgers(uid):
+        if name == l["name"] or name in l["name"] or l["name"] in name:
+            return l
+    return None
+
+
+def _switch_active_ledger(uid, target: dict) -> None:
+    if uid is None:
+        return
+    db = _get_session()
+    try:
+        u = db.get(User, uid)
+        if u is not None:
+            u.last_ledger_id = target["id"]
+            db.commit()
+    finally:
+        db.close()
 
 
 async def record_transaction_node(state: LedgerGraphState) -> dict:
@@ -58,7 +96,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         }
 
     # ── Currency mismatch check ──
-    if state.get("currency_mismatch") and currency.upper() != ledger_currency:
+    # Objective comparison only: the classifier's currency_mismatch flag gets
+    # re-evaluated (to False) on every HITL resume, which used to skip this
+    # block and record straight into the current ledger.
+    if currency.upper() != ledger_currency:
         asked = state.get("asked_count", 0)
         if asked == 0:
             # First ask: want to switch or keep?
@@ -74,9 +115,39 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 "preliminary_data": data,
                 "asked_count": 1,
             }
-        elif asked == 1:
-            # Second ask: rate input or switch
-            user_answer = state.get("text", "").strip()
+        # Resume rounds. Branch on user_choice — NOT on asked parity: the
+        # runtime bumps asked_count +1 when saving each pending question, so
+        # an "asked == 1" menu round comes back as 2 and used to fall through
+        # the rate-confirm block straight into recording.
+        user_answer = state.get("text", "").strip()
+        if data.get("user_choice") == "switch_ledger":
+            target = _find_ledger(user_answer, state.get("user_id"))
+            if target is None:
+                ledgers = _user_ledgers(state.get("user_id"))
+                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers)
+                return {
+                    "pending_interrupt_reason": f"没找到账本「{user_answer}」。切到哪本？\n{lines}\n回复账本名即可。",
+                    "intent": "record_transaction",
+                    "preliminary_data": data,
+                    "asked_count": 2,
+                }
+            _switch_active_ledger(state.get("user_id"), target)
+            # record into the target ledger from here on
+            ledger_currency = target["currency"]
+            data["ledger_id"] = target["id"]
+        elif data.get("user_choice") == "user_rate":
+            try:
+                rate = float(user_answer)
+                data["exchange_rate"] = rate
+                data["foreign_currency"] = currency
+                data["foreign_currency_rate"] = rate
+            except ValueError:
+                return {"pending_interrupt_reason": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}
+        elif data.get("user_choice") == "agent_rate":
+            if user_answer.lower() not in ("yes", "y", "是", "确认", "ok"):
+                return {"reply": "已取消该笔记账。"}
+        else:
+            # menu-answer round (no user_choice yet)
             if user_answer in ("1", "①"):
                 return {
                     "pending_interrupt_reason": f"请输入 {currency}→{ledger_currency} 的汇率：",
@@ -95,22 +166,23 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     "asked_count": 2,
                 }
             elif user_answer in ("3", "③"):
-                return {"reply": "好的，请发送「切换账本 <名称>」切换到其他账本。", "intent": "record_transaction"}
-        elif asked >= 2:
-            # Confirm rate
-            user_answer = state.get("text", "").strip()
-            if data.get("user_choice") == "user_rate":
-                try:
-                    rate = float(user_answer)
-                    data["exchange_rate"] = rate
-                    data["foreign_currency"] = currency
-                    data["foreign_currency_rate"] = rate
-                except ValueError:
-                    return {"pending_interrupt_reason": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}
-            elif data.get("user_choice") == "agent_rate":
-                if user_answer.lower() not in ("yes", "y", "是", "确认", "ok"):
-                    return {"reply": "已取消该笔记账。"}
-            data["asked_count"] = 0
+                ledgers = _user_ledgers(state.get("user_id"))
+                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers) or "·（无其他账本）"
+                return {
+                    "pending_interrupt_reason": f"切到哪本账本？切好后这笔会自动记入该账本：\n{lines}\n回复账本名即可。",
+                    "intent": "record_transaction",
+                    "preliminary_data": {**data, "user_choice": "switch_ledger"},
+                    "asked_count": 2,
+                }
+            elif data.get("exchange_rate") is None:
+                # unrecognized answer with no new info — re-ask the menu
+                # instead of silently recording
+                return {
+                    "pending_interrupt_reason": f"请回复 ①/②/③：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本",
+                    "intent": "record_transaction",
+                    "preliminary_data": data,
+                    "asked_count": 2,
+                }
 
     # ── Execute record ──
 
@@ -119,7 +191,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         amt = Decimal(str(data.get("amount", 0)))
         cur = (data.get("currency") or ledger_currency).upper()
         tx_type = data.get("type", "expense")
-        ledger_id = state.get("current_ledger_id")
+        # data["ledger_id"] is set when the currency-mismatch flow switched
+        # ledgers — record there instead of the (former) active one
+        ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
         if not ledger_id:
             return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
 
@@ -194,6 +268,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path"))
 
         reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '其它'} · {amt} {cur}"
+        if data.get("ledger_id") and data.get("ledger_id") != state.get("current_ledger_id"):
+            switched = next((l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None)
+            if switched:
+                reply += f"\n🔀 已切换到账本「{switched['name']}」（{switched['currency']}），之后的记账也在这本"
         if txn_dt is not None and txn_dt.date() < datetime.utcnow().date():
             reply += f"\n📅 交易日期 {txn_dt.strftime('%Y-%m-%d')}"
         if to_account is not None:
