@@ -284,7 +284,21 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"
         reply += cat_warning
-        return {"reply": reply}
+        # A mismatch-flow ledger switch moved the active ledger — propagate
+        # the new one into the graph state so the runtime response (and the
+        # frontend's cached active ledger) follows.
+        result = {"reply": reply}
+        if data.get("ledger_id") and data["ledger_id"] != state.get("current_ledger_id"):
+            switched = next(
+                (l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None
+            )
+            if switched:
+                result.update({
+                    "current_ledger_id": switched["id"],
+                    "current_ledger_name": switched["name"],
+                    "current_ledger_currency": switched["currency"],
+                })
+        return result
     except Exception as e:
         db.rollback()
         return {"reply": f"记账失败: {e}"}

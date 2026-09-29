@@ -160,7 +160,7 @@ class LedgerGraphRuntime:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
                 _persist("assistant", reply, intent=result.get("intent"))
-                return {"reply": reply, "intent": result.get("intent"), "ledger_id": saved.get("current_ledger_id"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
+                return {"reply": reply, "intent": result.get("intent"), "ledger_id": result.get("current_ledger_id") or saved.get("current_ledger_id"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
             except Exception as e:
                 _persist("assistant", f"处理失败: {e}")
                 return {"reply": f"处理失败: {e}", "user_msg_id": ids.get("user_id")}

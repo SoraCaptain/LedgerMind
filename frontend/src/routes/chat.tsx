@@ -14,7 +14,7 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useUserId } from '../lib/auth';
+import { useAuth, useUserId } from '../lib/auth';
 import { cn, toLocalDate } from '../lib/utils';
 import { useVisualViewport } from '../lib/hooks';
 
@@ -163,6 +163,7 @@ const INTENT_BADGES: Record<
 export function Chat() {
   // State
   const userId = useUserId();
+  const { user, updateUser } = useAuth();
   const { keyboardOpen } = useVisualViewport();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -437,6 +438,12 @@ export function Chat() {
       // attach the server row ids so either message can be deleted in place
       if (res.user_msg_id) {
         setMessages((m) => m.map((msg) => msg.id === userMessage.id ? { ...msg, serverId: res.user_msg_id } : msg));
+      }
+
+      // the agent may have switched the ACTIVE ledger (e.g. the currency-
+      // mismatch ③ flow) — follow it so the top bar / ledgers page update
+      if (res.ledger_id && user && res.ledger_id !== user.last_ledger_id) {
+        updateUser({ ...user, last_ledger_id: res.ledger_id });
       }
 
       const assistantMessage: Message = {
