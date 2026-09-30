@@ -81,6 +81,20 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
             "preliminary_data": state.get("preliminary_data") or {},
         }
 
+    # The switch-ledger CHOICE round answers with a LEDGER NAME — which the
+    # classifier re-reads as a standalone switch_ledger intent, switching the
+    # ledger but DROPPING the pending transaction. The record node parses the
+    # name itself; route back deterministically.
+    if (
+        (state.get("pending_question") or "").strip()
+        and (state.get("preliminary_data") or {}).get("user_choice") == "switch_ledger"
+    ):
+        return {
+            "intent": state.get("intent") or "record_transaction",
+            "intent_confidence": 1.0,
+            "preliminary_data": state.get("preliminary_data") or {},
+        }
+
     llm = get_text_llm(temperature=0.0)
     history = json.dumps(state.get("conversation_history", [])[-6:], ensure_ascii=False)
     known_entities = ""

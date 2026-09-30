@@ -128,3 +128,28 @@ async def test_menu_answer_returns_to_asking_intent():
     assert result["intent"] == "record_transaction"
     assert result["preliminary_data"]["amount"] == 390
     llm_factory.assert_not_called()  # deterministic, no LLM burn
+
+
+async def test_ledger_name_answer_returns_to_record_flow():
+    """Regression: answering the ledger-choice round with a LEDGER NAME
+    (「港币日常」) was classified as a standalone switch_ledger intent — the
+    ledger switched but the pending transaction was dropped."""
+    from unittest.mock import patch
+
+    from app.agent.graphs.classifier import intent_classifier_node
+
+    with patch("app.agent.graphs.classifier.get_text_llm") as llm_factory:
+        result = await intent_classifier_node({
+            "text": "港币日常",
+            "user_id": 1,
+            "conversation_history": [],
+            "intent": "record_transaction",
+            "pending_question": "切到哪本账本？切好后这笔会自动记入该账本：…",
+            "preliminary_data": {
+                "type": "income", "amount": 60, "currency": "HKD",
+                "account": "恒生", "user_choice": "switch_ledger",
+            },
+        })
+    assert result["intent"] == "record_transaction"
+    assert result["preliminary_data"]["amount"] == 60
+    llm_factory.assert_not_called()
