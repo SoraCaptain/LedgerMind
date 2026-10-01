@@ -146,10 +146,13 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     intent = p.get("intent", "help")
     # An attached image makes the text SUPPLEMENTARY to the receipt. Recording
     # text means "record THIS receipt"; a bare account name gets classified as
-    # an account QUERY — with a photo attached it means "book it here".
-    # Deterministic override: the LLM keeps picking these without the image.
+    # an account QUERY (or, worse, 「日元」 as switch_ledger — ledger 日币!) —
+    # with a photo attached they all mean "book it here". Deterministic
+    # override: the LLM keeps picking these without the image.
     if state.get("image_path") and intent in (
         "record_transaction", "query_accounts", "query_transactions",
+        "switch_ledger", "adjust_balance", "update_account",
+        "update_or_delete_transaction", "create_account",
     ):
         intent = "parse_receipt"
 
