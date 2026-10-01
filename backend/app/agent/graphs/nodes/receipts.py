@@ -83,8 +83,11 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
             elif acc_name:
                 cand = _resolve_account(db, acc_name, receipt_uid)[0]
                 if cand is not None:
-                    if (cand.default_currency or "").upper() == cur:
-                        account = cand  # exact incl. currency — record directly
+                    if (cand.default_currency or "").upper() == cur or fields.get("account_confirmed"):
+                        # exact match — or the USER explicitly answered with
+                        # this account in the clarify round, which outranks the
+                        # receipt's own label (and its currency check)
+                        account = cand
                     else:
                         suggestion = cand  # name matched, currency differs
             if account is None and suggestion is None:
@@ -168,8 +171,11 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         if item_count:
             reply += f"（{item_count}项明细）"
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
-        # reaching here means the account was an EXACT match (name+currency)
-        reply += f"\n💳 {account.name}（{cur}，与小票支付方式一致）"
+        if fields.get("account_confirmed") and (account.default_currency or "").upper() != cur:
+            # user-answered account whose currency differs from the receipt
+            reply += f"\n💳 {account.name}（{account.default_currency} 账户，按你的确认记账）"
+        else:
+            reply += f"\n💳 {account.name}（{cur}，与小票支付方式一致）"
         if txn_dt is not None and fields.get("date"):
             # show in the receipt's printed (local) form: UTC storage + offset back
             local_dt = txn_dt - timedelta(minutes=state.get("tz_offset") or 0)
@@ -361,6 +367,21 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
     fields = _safe_json(resp.content)
     if not fields:
         fields = data  # keep original if parsing fails
+
+    # An account the USER typed in reply to our ask is their FINAL choice —
+    # book it there regardless of currency. The exact-match-including-currency
+    # confirm exists for RECEIPT-derived payment labels; without this, a
+    # currency-mismatched answer (小票 JPY, 账户 汇丰Red HKD) re-asked the
+    # same question forever.
+    if user_answer:
+        db = _get_session()
+        try:
+            answered = _resolve_account(db, user_answer, state.get("user_id"))[0]
+        finally:
+            db.close()
+        if answered is not None:
+            fields["account"] = answered.name
+            fields["account_confirmed"] = True
 
     # Step 4: Check completeness
     amount = fields.get("amount")

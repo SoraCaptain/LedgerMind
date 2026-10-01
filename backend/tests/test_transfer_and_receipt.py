@@ -173,7 +173,8 @@ def _patch_receipt_llm(monkeypatch):
 
 
 def _receipt_state(prelim: dict, image_path: str, **extra) -> dict:
-    return _state(prelim, image_path=image_path, asked_count=1, text="RCP付款账户", **extra)
+    extra.setdefault("text", "RCP付款账户")
+    return _state(prelim, image_path=image_path, asked_count=1, **extra)
 
 
 def _fake_image(tmp_path) -> str:
@@ -182,9 +183,10 @@ def _fake_image(tmp_path) -> str:
     return str(img)
 
 
-async def test_receipt_unresolved_account_asks_with_suggestion(monkeypatch, tmp_path):
-    """A receipt naming an unknown account asks for confirmation, offering
-    the most-recently-used account as the suggestion."""
+async def test_receipt_unresolved_then_user_answer_records(monkeypatch, tmp_path):
+    """Receipt names an unknown account → ask; the user's ANSWER naming a real
+    account is the final choice (currency check applies to receipt labels,
+    not to user answers) → records there."""
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户")
     _seed_last_used(acc)
@@ -193,17 +195,18 @@ async def test_receipt_unresolved_account_asks_with_suggestion(monkeypatch, tmp_
             "type": "expense", "amount": 88, "currency": "CNY",
             "category": "其它", "account": "RCP不存在", "merchant": "测试商家",
         }, _fake_image(tmp_path)))
-        question = result.get("pending_interrupt_reason") or ""
-        assert "用哪个账户记" in question
-        assert "RCP不存在" in question and "不完全一致" in question
-        assert "建议：RCP付款账户（CNY）" in question
-        assert _tx_for_account(acc) is None or _tx_for_account(acc).title == "seed-last-used"
+        # _receipt_state's text ("RCP付款账户") is the user's ANSWER — records
+        # (same-currency here, so the reply shows the plain exact-match note)
+        assert "已从小票识别并记录" in result["reply"], result
+        assert "💳 RCP付款账户" in result["reply"]
+        tx = _tx_for_account(acc)
+        assert tx is not None and tx.title != "seed-last-used"
     finally:
         _cleanup(acc_ids=[acc])
 
 
-async def test_receipt_missing_account_asks(monkeypatch, tmp_path):
-    """No payment method on the receipt → ask, listing the accounts."""
+async def test_receipt_missing_account_user_answer_records(monkeypatch, tmp_path):
+    """No payment method on the receipt → the answer naming an account records."""
     _patch_receipt_llm(monkeypatch)
     acc = _mk_account("RCP付款账户2")
     _seed_last_used(acc)
@@ -211,10 +214,25 @@ async def test_receipt_missing_account_asks(monkeypatch, tmp_path):
         result = await parse_receipt_node(_receipt_state({
             "type": "expense", "amount": 88, "currency": "CNY", "category": "其它",
         }, _fake_image(tmp_path)))
+        assert "已从小票识别并记录" in result["reply"], result
+        tx = _tx_for_account(acc)
+        assert tx is not None and tx.title != "seed-last-used"
+    finally:
+        _cleanup(acc_ids=[acc])
+
+
+async def test_receipt_missing_account_no_answer_asks(monkeypatch, tmp_path):
+    """Answer that does NOT resolve to an account still asks, listing them."""
+    _patch_receipt_llm(monkeypatch)
+    acc = _mk_account("RCP付款账户3")
+    _seed_last_used(acc)
+    try:
+        result = await parse_receipt_node(_receipt_state({
+            "type": "expense", "amount": 88, "currency": "CNY", "category": "其它",
+        }, _fake_image(tmp_path), text="随便什么东西"))
         question = result.get("pending_interrupt_reason") or ""
-        assert "用哪个账户记" in question and "未注明支付方式" in question
-        assert "RCP付款账户2(CNY)" in question
-        assert _tx_for_account(acc) is None or _tx_for_account(acc).title == "seed-last-used"
+        assert "用哪个账户记" in question
+        assert "RCP付款账户3(CNY)" in question
     finally:
         _cleanup(acc_ids=[acc])
 

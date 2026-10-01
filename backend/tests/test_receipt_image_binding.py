@@ -29,10 +29,10 @@ def _tmp_attachment_dir(tmp_path, monkeypatch):
     yield
 
 
-def _mk_acc(name="RB钱包") -> int:
+def _mk_acc(name="RB钱包", currency="CNY") -> int:
     db = SessionLocal()
     try:
-        acc = Account(user_id=1, name=name, type="cash", default_currency="CNY")
+        acc = Account(user_id=1, name=name, type="cash", default_currency=currency)
         db.add(acc)
         db.commit()
         db.refresh(acc)
@@ -63,9 +63,9 @@ def _rm_all(acc_id: int) -> None:
         db.close()
 
 
-def _state(ledger: int, prelim: dict, image_path=None, asked=1) -> dict:
+def _state(ledger: int, prelim: dict, image_path=None, asked=1, text: str = "现金") -> dict:
     return {
-        "text": "现金", "user_id": 1,
+        "text": text, "user_id": 1,
         "current_ledger_id": ledger, "current_ledger_currency": "CNY",
         "current_ledger_name": "TestLedger", "has_any_ledger": True,
         "conversation_history": [], "retry_count": 0, "max_retries": 2,
@@ -490,6 +490,46 @@ async def test_null_item_lines_does_not_crash(ledger_from):
                 .order_by(Transaction.id.desc()).first()
             )
             assert tx is not None and (tx.item_lines in (None, [], "null"))
+        finally:
+            db.close()
+    finally:
+        _rm_all(acc_id)
+        import os as _os
+        _os.path.exists(img) and _os.remove(img)
+
+
+async def test_user_answered_account_books_despite_currency_mismatch(ledger_from):
+    """Regression: answering the account ask with 「汇丰 Red」 (HKD account,
+    JPY receipt) re-asked the SAME question forever — the resume path re-ran
+    the receipt-label currency check on the user's explicit answer. A typed
+    answer is the final choice: record there."""
+    acc_id = _mk_acc("RB汇丰Red", currency="HKD")
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 500), "red").save(buf, "JPEG")
+    img = "/tmp/rb_confirmed.jpg"
+    with open(img, "wb") as f:
+        f.write(buf.getvalue())
+    try:
+        r = await _run_record(
+            _state(ledger_from, {
+                "type": "expense", "amount": 500, "currency": "CNY",
+                "account": "RB汇丰Red", "category": "饮食",
+            }, image_path=img, asked=1, text="汇丰 Red"),
+            merged_fields={
+                "type": "expense", "amount": 500, "currency": "CNY",
+                "account": "RB汇丰Red", "category": "饮食",
+            },
+        )
+        assert "已从小票识别并记录" in r["reply"], r
+        assert "按你的确认记账" in r["reply"]
+
+        db = SessionLocal()
+        try:
+            tx = (
+                db.query(Transaction).filter(Transaction.account_id == acc_id)
+                .order_by(Transaction.id.desc()).first()
+            )
+            assert tx is not None and tx.original_amount == 500
         finally:
             db.close()
     finally:
