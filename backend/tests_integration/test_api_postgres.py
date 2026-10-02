@@ -99,7 +99,7 @@ class TestMonthlyReportTxnDate:
         rep = client.get(
             "/api/v1/reports/monthly", params={"year": today.year, "ledger_id": ledger.id}
         ).json()
-        months = {m["month"]: m for m in rep["months"]}
+        months = {m["month"]: m for m in rep["series"][0]["months"]}
 
         if prev_month_day.year == today.year:
             # both txns fall inside the queried year
@@ -112,7 +112,7 @@ class TestMonthlyReportTxnDate:
                 "/api/v1/reports/monthly",
                 params={"year": prev_month_day.year, "ledger_id": ledger.id},
             ).json()
-            months_prev = {m["month"]: m for m in rep_prev["months"]}
+            months_prev = {m["month"]: m for m in rep_prev["series"][0]["months"]}
             assert months_prev[prev_month_day.month]["expense"] == 100.0
 
 

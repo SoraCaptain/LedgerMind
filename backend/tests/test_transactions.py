@@ -210,9 +210,86 @@ class TestTransactionCRUD:
         resp = client.get("/api/v1/reports/summary")
         assert resp.status_code == 200
         data = resp.json()
-        assert Decimal(data["total_income"]) >= Decimal("1000")
-        assert Decimal(data["total_expense"]) >= Decimal("300")
-        assert "net" in data
+        cny = next(g for g in data["groups"] if g["base_currency"] == "CNY")
+        assert Decimal(cny["total_income"]) >= Decimal("1000")
+        assert Decimal(cny["total_expense"]) >= Decimal("300")
+        assert "net" in cny
+
+    def test_reports_summary_groups_by_currency(self, client):
+        """base_amount is denominated in the ledger's currency — cross-currency
+        sums are meaningless, so txns land in one group per currency."""
+        led = client.post(
+            "/api/v1/ledgers/?user_id=1", json={"name": "TxJPY账本", "currency": "JPY"}
+        ).json()
+        jpy_acc = _make_account(client, "TxJPY钱包", currency="JPY")
+        cny_acc = _make_account(client, "TxSummaryCNY")
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": led["id"], "account_id": jpy_acc["id"],
+                  "original_amount": "63100", "currency": "JPY"},
+        )
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": 1, "account_id": cny_acc["id"],
+                  "original_amount": "100", "currency": "CNY"},
+        )
+
+        resp = client.get("/api/v1/reports/summary")
+        groups = {g["base_currency"]: g for g in resp.json()["groups"]}
+        assert Decimal(str(groups["JPY"]["total_expense"])) == Decimal("63100")
+        # CNY group carries only the CNY txn — no JPY digits leak in
+        assert Decimal(str(groups["CNY"]["total_expense"])) == Decimal("100")
+
+        # ledger filter → exactly one group, in that ledger's currency
+        one = client.get(f"/api/v1/reports/summary?ledger_id={led['id']}").json()
+        assert [g["base_currency"] for g in one["groups"]] == ["JPY"]
+
+    def _mk_two_currency_txns(self, client):
+        """One JPY-ledger txn + one CNY-ledger txn; returns their (amount, currency)."""
+        led = client.post(
+            "/api/v1/ledgers/?user_id=1", json={"name": "TxJPY账本折算", "currency": "JPY"}
+        ).json()
+        jpy_acc = _make_account(client, "TxJPY折算钱包", currency="JPY")
+        cny_acc = _make_account(client, "TxCNY折算钱包")
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": led["id"], "account_id": jpy_acc["id"],
+                  "original_amount": "63100", "currency": "JPY"},
+        )
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": 1, "account_id": cny_acc["id"],
+                  "original_amount": "100", "currency": "CNY"},
+        )
+        return led
+
+    def test_reports_summary_display_currency_converts(self, client, monkeypatch):
+        self._mk_two_currency_txns(client)
+        monkeypatch.setattr(
+            "app.routers.reports.get_rate",
+            lambda frm, to: {"JPY_HKD": 0.05, "CNY_HKD": 1.1}.get(f"{frm}_{to}", 1.0),
+        )
+
+        resp = client.get("/api/v1/reports/summary?display_currency=hkd")
+        assert resp.status_code == 200
+        groups = resp.json()["groups"]
+        assert len(groups) == 1
+        g = groups[0]
+        assert g["base_currency"] == "HKD"
+        assert Decimal(str(g["total_expense"])) == Decimal("63100") * Decimal("0.05") + Decimal("100") * Decimal("1.1")
+        assert g["transaction_count"] == 2
+
+    def test_reports_summary_display_currency_rate_failure_503(self, client, monkeypatch):
+        self._mk_two_currency_txns(client)
+        monkeypatch.setattr("app.routers.reports.get_rate", lambda frm, to: None)
+
+        resp = client.get("/api/v1/reports/summary?display_currency=HKD")
+        assert resp.status_code == 503
+        assert "JPY→HKD" in resp.json()["detail"]
+
+    def test_reports_summary_display_currency_bad_length_422(self, client):
+        resp = client.get("/api/v1/reports/summary?display_currency=HK")
+        assert resp.status_code == 422
 
 
 class TestTxnDate:
@@ -278,8 +355,63 @@ class TestTxnDate:
         self._create(client, acc["id"], txn_date="2025-12-15", original_amount="100")
         r = client.get("/api/v1/reports/monthly?year=2025&ledger_id=1")
         assert r.status_code == 200
-        months = {m["month"]: m for m in r.json()["months"]}
+        series = r.json()["series"]
+        assert [s["currency"] for s in series] == ["CNY"]  # ledger 1 is CNY
+        months = {m["month"]: m for m in series[0]["months"]}
         assert months[12]["expense"] == 100.0  # booked into Dec, not this month
+
+    def test_monthly_report_groups_by_currency(self, client):
+        led = client.post(
+            "/api/v1/ledgers/?user_id=1", json={"name": "TxJPY月报账本", "currency": "JPY"}
+        ).json()
+        jpy_acc = _make_account(client, "TxJPY月报钱包", currency="JPY")
+        cny_acc = _make_account(client, "TxCNY月报钱包")
+        year = datetime.now().year
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": led["id"], "account_id": jpy_acc["id"],
+                  "original_amount": "63100", "currency": "JPY"},
+        )
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": 1, "account_id": cny_acc["id"],
+                  "original_amount": "100", "currency": "CNY"},
+        )
+
+        resp = client.get(f"/api/v1/reports/monthly?year={year}")
+        series = {s["currency"]: s for s in resp.json()["series"]}
+        assert set(series) == {"CNY", "JPY"}
+        m = datetime.now().month
+        assert next(x for x in series["JPY"]["months"] if x["month"] == m)["expense"] == 63100.0
+        assert next(x for x in series["CNY"]["months"] if x["month"] == m)["expense"] == 100.0
+
+    def test_monthly_report_display_currency_converts(self, client, monkeypatch):
+        led = client.post(
+            "/api/v1/ledgers/?user_id=1", json={"name": "TxJPY月报折算账本", "currency": "JPY"}
+        ).json()
+        jpy_acc = _make_account(client, "TxJPY月报折算钱包", currency="JPY")
+        year = datetime.now().year
+        client.post(
+            "/api/v1/transactions/",
+            json={"type": "expense", "ledger_id": led["id"], "account_id": jpy_acc["id"],
+                  "original_amount": "63100", "currency": "JPY"},
+        )
+        monkeypatch.setattr(
+            "app.routers.reports.get_rate",
+            lambda frm, to: 0.05 if (frm, to) == ("JPY", "HKD") else None,
+        )
+
+        resp = client.get(f"/api/v1/reports/monthly?year={year}&display_currency=HKD")
+        assert resp.status_code == 200
+        series = resp.json()["series"]
+        assert [s["currency"] for s in series] == ["HKD"]
+        m = datetime.now().month
+        sep = next(x for x in series[0]["months"] if x["month"] == m)["expense"]
+        assert sep == 63100.0 * 0.05
+
+        monkeypatch.setattr("app.routers.reports.get_rate", lambda frm, to: None)
+        resp = client.get(f"/api/v1/reports/monthly?year={year}&display_currency=HKD")
+        assert resp.status_code == 503
 
 
 class TestUpdateTransactionTool:

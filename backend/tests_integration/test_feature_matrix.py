@@ -367,13 +367,13 @@ class TestFx:
             "original_amount": "500", "currency": "CNY"})
 
         s = client.get("/api/v1/reports/summary").json()
-        assert Decimal(str(s["total_expense"])) == 0  # excluded by default
+        assert all(Decimal(str(g["total_expense"])) == 0 for g in s["groups"])  # excluded by default
         s_all = client.get("/api/v1/reports/summary?include_off_book=true").json()
-        assert Decimal(str(s_all["total_expense"])) == 500
+        assert sum(Decimal(str(g["total_expense"])) for g in s_all["groups"]) == 500
 
         client.put("/api/v1/accounts/%d?user_id=%d" % (corp.id, user.id), json={"off_book": False})
         s2 = client.get("/api/v1/reports/summary").json()
-        assert Decimal(str(s2["total_expense"])) == 500  # toggled back in
+        assert sum(Decimal(str(g["total_expense"])) for g in s2["groups"]) == 500  # toggled back in
 
 
 # ══ 3. Name resolution ════════════════════════════════════════════════════════

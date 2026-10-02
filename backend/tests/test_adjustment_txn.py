@@ -95,9 +95,17 @@ class TestRestAdjustBalance:
 
         after = client.get("/api/v1/reports/summary").json()
         # adjustment shows up in the count but never pollutes income/expense
-        assert after["total_income"] == before["total_income"]
-        assert after["total_expense"] == before["total_expense"]
-        assert after["transaction_count"] == before["transaction_count"] + 1
+        # (its group = the account's currency, here CNY like the seeded ledger)
+        assert sum(g["transaction_count"] for g in after["groups"]) == (
+            sum(g["transaction_count"] for g in before["groups"]) + 1
+        )
+        for g in after["groups"]:
+            b = next(
+                (b for b in before["groups"] if b["base_currency"] == g["base_currency"]),
+                None,
+            )
+            assert Decimal(str(g["total_income"])) == Decimal(str(b["total_income"]) if b else 0)
+            assert Decimal(str(g["total_expense"])) == Decimal(str(b["total_expense"]) if b else 0)
 
     def test_adjustment_txn_shows_in_list_with_type_filter(self, client):
         acc = _make_account(client, "AdjTxnList")

@@ -5,9 +5,9 @@ from app.models.ledger import Ledger
 from app.models.user import User
 
 
-def _make_account(client, name: str, user_id: int, balance: str | None = None):
+def _make_account(client, name: str, user_id: int, balance: str | None = None, currency: str = "CNY"):
     """Create an account owned by ``user_id`` via the accounts API."""
-    payload = {"name": name, "type": "bank", "default_currency": "CNY"}
+    payload = {"name": name, "type": "bank", "default_currency": currency}
     if balance is not None:
         payload["balance"] = balance
     resp = client.post(
@@ -77,3 +77,54 @@ class TestReportsBalance:
         assert row["balance"] == 130.0  # 100 opening + 50 income - 20 expense
         # Labeled with the account's own currency, not the global base
         assert row["balance_currency"] == account["default_currency"] == "CNY"
+
+    def test_balance_currency_filter(self, client, db):
+        seeded_user = db.query(User).first()
+        assert seeded_user is not None
+
+        _make_account(client, "BalFilterCNY", seeded_user.id)
+        hkd = _make_account(client, "BalFilterHKD", seeded_user.id, currency="HKD")
+
+        resp = client.get(
+            "/api/v1/reports/balance",
+            params={"user_id": seeded_user.id, "currency": "hkd"},
+        )
+        assert resp.status_code == 200
+        assert {r["account_id"] for r in resp.json()} == {hkd["id"]}
+
+        resp = client.get(
+            "/api/v1/reports/balance",
+            params={"user_id": seeded_user.id, "currency": "XX"},
+        )
+        assert resp.status_code == 422
+
+    def test_balance_display_currency_converts(self, client, db, monkeypatch):
+        seeded_user = db.query(User).first()
+        assert seeded_user is not None
+
+        _make_account(client, "BalConvCNY", seeded_user.id, balance="100")
+        _make_account(client, "BalConvHKD", seeded_user.id, balance="50", currency="HKD")
+        monkeypatch.setattr(
+            "app.routers.reports.get_rate",
+            lambda frm, to: {("CNY", "JPY"): 1.1, ("HKD", "JPY"): 20.0}.get((frm, to)),
+        )
+
+        resp = client.get(
+            "/api/v1/reports/balance",
+            params={"user_id": seeded_user.id, "display_currency": "JPY"},
+        )
+        assert resp.status_code == 200
+        rows = {r["account_name"]: r for r in resp.json()}
+        # converted at the live rate; native currency preserved
+        assert rows["BalConvCNY"]["balance"] == 110.0
+        assert rows["BalConvCNY"]["balance_currency"] == "JPY"
+        assert rows["BalConvCNY"]["default_currency"] == "CNY"
+        assert rows["BalConvHKD"]["balance"] == 1000.0
+        assert rows["BalConvHKD"]["balance_currency"] == "JPY"
+
+        monkeypatch.setattr("app.routers.reports.get_rate", lambda frm, to: None)
+        resp = client.get(
+            "/api/v1/reports/balance",
+            params={"user_id": seeded_user.id, "display_currency": "JPY"},
+        )
+        assert resp.status_code == 503

@@ -145,8 +145,18 @@ class TransactionRead(BaseModel):
 
 
 class TransactionSummary(BaseModel):
+    """Totals for ONE currency (= the ledger currency the txns were booked in)."""
+
     base_currency: str
     total_income: Decimal
     total_expense: Decimal
     net: Decimal
     transaction_count: int
+
+
+class TransactionSummaryByCurrency(BaseModel):
+    """Summary grouped by transactions.base_currency. base_amount is denominated
+    in its ledger's currency, so cross-currency aggregation is not offered —
+    callers render each group separately."""
+
+    groups: list[TransactionSummary]

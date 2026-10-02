@@ -127,17 +127,17 @@ def test_summary_and_monthly_exclude_off_book(client, db, ledger_id):
     _add_txn(company, "500", ledger_id)  # off-book: excluded by default
     try:
         s_default = client.get(f"/api/v1/reports/summary?ledger_id={ledger_id}").json()
-        assert Decimal(str(s_default["total_expense"])) == Decimal("100")
+        assert Decimal(str(s_default["groups"][0]["total_expense"])) == Decimal("100")
 
         s_all = client.get(f"/api/v1/reports/summary?ledger_id={ledger_id}&include_off_book=true").json()
-        assert Decimal(str(s_all["total_expense"])) == Decimal("600")
+        assert Decimal(str(s_all["groups"][0]["total_expense"])) == Decimal("600")
 
         m_default = client.get(f"/api/v1/reports/monthly?year=2026&ledger_id={ledger_id}").json()
-        sep = next(m for m in m_default["months"] if m["month"] == 9)
+        sep = next(m for m in m_default["series"][0]["months"] if m["month"] == 9)
         assert Decimal(str(sep["expense"])) == Decimal("100")
 
         m_all = client.get(f"/api/v1/reports/monthly?year=2026&ledger_id={ledger_id}&include_off_book=true").json()
-        sep_all = next(m for m in m_all["months"] if m["month"] == 9)
+        sep_all = next(m for m in m_all["series"][0]["months"] if m["month"] == 9)
         assert Decimal(str(sep_all["expense"])) == Decimal("600")
     finally:
         _rm_acc(normal)
@@ -150,7 +150,7 @@ def test_off_book_account_keeps_own_balance(client, db, ledger_id):
     try:
         # excluded from stats…
         s = client.get(f"/api/v1/reports/summary?ledger_id={ledger_id}").json()
-        assert Decimal(str(s["total_expense"])) == Decimal("0")
+        assert s["groups"] == []  # its only txn is off-book → nothing counted
         # …but its own balance still accumulates
         balances = client.get("/api/v1/reports/balance?user_id=1").json()
         row = next(b for b in balances if b["account_id"] == company)
