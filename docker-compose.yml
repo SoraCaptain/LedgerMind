@@ -56,6 +56,9 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:-ledger}@postgres:5432/${POSTGRES_DB:-ledgerdb}
       SIGNAL_API_URL: http://signal-cli:8080
       LLM_API_URL: http://10.6.88.13:8003/v1
+      # signal-cli runs in THIS stack — keep the webhook receiver mounted (it
+      # is off by default for the public-internet cloud deployment)
+      ENABLE_SIGNAL_WEBHOOK: "1"
     ports:
       - "8000:8000"
     networks:

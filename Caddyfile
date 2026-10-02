@@ -2,5 +2,8 @@
 # DOMAIN is injected by the caddy service in docker-compose.cloud.yml.
 {$DOMAIN} {
 	encode gzip
+	# TLS-only deployment (8501 closed in the security group): force HTTPS
+	# on repeat visits so a plaintext typo/hostile redirect can't downgrade.
+	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy frontend:80
 }

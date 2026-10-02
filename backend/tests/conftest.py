@@ -9,6 +9,9 @@ import os
 
 # ── Must be set before any app imports ────────────────────────────────────────
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+# Registration requires the invite code; tests use this known value
+# (REGISTER_INVITE below).
+os.environ.setdefault("REGISTER_INVITE_CODE", "test-invite")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,7 +34,10 @@ _db_module.SessionLocal = _TestingSessionLocal
 
 from app.database import Base, get_db  # noqa: E402
 from app.core import security  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
+
+REGISTER_INVITE = settings.REGISTER_INVITE_CODE  # "test-invite" (see above)
 
 TEST_USER_ID = 1  # seeded below; all auth-dependent tests run as this user
 
@@ -110,3 +116,14 @@ def client(db):
 def token_for(user_id: int) -> str:
     """Mint a token for an arbitrary user id (ownership/isolation tests)."""
     return security.create_token(user_id)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_auth_rate_window():
+    """Start every test with an empty /auth rate-limit window — login-heavy
+    tests must not trip (or inherit) the shared per-IP sliding window."""
+    from app.routers.auth import _auth_limiter
+
+    _auth_limiter.clear()
+    yield
+    _auth_limiter.clear()

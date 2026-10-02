@@ -116,3 +116,29 @@ find data/uploads    -name "*.jpeg" | wc -l
 Then open the app, log in with the existing account, and open one transaction
 that has an image — the thumbnail proves the attachment tree landed intact.
 Delete the dump afterwards: `rm /root/ledgerdb.sql`.
+
+## 5. Public-internet security checklist
+
+The API is token-authenticated (all data endpoints reject anonymous calls;
+identity comes only from the signed Bearer token), but the deployment itself
+must be locked down:
+
+- **TLS (ledgermind.space)**: create the DNS A record `ledgermind.space →
+  server EIP`, set `DOMAIN=ledgermind.space` in `.env`, deploy with
+  `docker compose -f docker-compose.cloud.yml --profile tls up -d` (Caddy
+  fetches a Let's Encrypt cert automatically — ports 80/443 must be open for
+  the HTTP-01 challenge). **Close 8501 in the security group** once TLS is
+  up: it serves plaintext and would bypass TLS. Security group ends up as:
+  80/tcp, 443/tcp (+udp for HTTP/3), 22 for SSH (key-only).
+- `.env`: set `SECRET_KEY` (`openssl rand -hex 32`) and a strong
+  `POSTGRES_PASSWORD`. Empty `SECRET_KEY` logs in everyone again after every
+  redeploy.
+- **Registration is invite-only**: set `REGISTER_INVITE_CODE` (e.g.
+  `openssl rand -hex 6`) — strangers cannot create accounts or burn the LLM
+  API key. Empty = registration fully closed (logins keep working).
+- `ENABLE_SIGNAL_WEBHOOK` stays unset (default off) — the webhook trusts the
+  sender field and must never face the internet.
+- `ALLOWED_ORIGINS` stays empty (same-origin only) unless a separate origin
+  really needs API access.
+- `/auth/login` + `/auth/register` are rate-limited per IP
+  (`AUTH_RATE_LIMIT_PER_MIN`, default 10/min).

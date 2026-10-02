@@ -9,14 +9,17 @@ ever goes multi-tenant, replace claiming with an out-of-band verification.
 """
 
 import re
+import secrets
 import structlog
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core import security
+from app.core.config import settings
 from app.core.deps import get_current_user
+from app.core.ratelimit import SlidingWindowLimiter, client_ip
 from app.database import get_db
 from app.models.user import User
 from app.schemas.auth import AuthOut, LoginIn, RegisterIn
@@ -24,6 +27,13 @@ from app.schemas.user import UserRead
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = structlog.get_logger()
+
+# Brute-force guard shared by /auth/login and /auth/register, per client IP.
+_auth_limiter = SlidingWindowLimiter(settings.AUTH_RATE_LIMIT_PER_MIN)
+
+
+def _rate_limit(request: Request) -> None:
+    _auth_limiter.check(client_ip(request))
 
 
 def _phone_variants(phone: str) -> list[str]:
@@ -51,8 +61,12 @@ def _auth_out(user: User) -> AuthOut:
     )
 
 
-@router.post("/register", response_model=AuthOut, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=AuthOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(_rate_limit)])
 def register(body: RegisterIn, db: Session = Depends(get_db)):
+    if not settings.REGISTER_INVITE_CODE:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "注册未开放（未配置邀请码）")
+    if not secrets.compare_digest(body.invite_code, settings.REGISTER_INVITE_CODE):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "邀请码无效")
     user = _find_user(db, body.phone)
     if user is None:
         user = User(phone=body.phone, name=body.name)
@@ -76,7 +90,7 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     return _auth_out(user)
 
 
-@router.post("/login", response_model=AuthOut)
+@router.post("/login", response_model=AuthOut, dependencies=[Depends(_rate_limit)])
 def login(body: LoginIn, db: Session = Depends(get_db)):
     user = _find_user(db, body.phone)
     if user is None or not user.password_hash or not security.verify_password(body.password, user.password_hash):

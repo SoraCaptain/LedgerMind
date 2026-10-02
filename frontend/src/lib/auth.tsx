@@ -21,7 +21,7 @@ interface AuthContextValue {
   /** True until the stored token has been validated against /auth/me. */
   initializing: boolean;
   login: (phone: string, password: string) => Promise<void>;
-  register: (phone: string, password: string, name?: string) => Promise<void>;
+  register: (phone: string, password: string, inviteCode: string, name?: string) => Promise<void>;
   logout: () => void;
   /** Update the cached user (e.g. after last_ledger_id changes server-side). */
   updateUser: (u: AuthUser) => void;
@@ -83,8 +83,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const register = useCallback(
-    async (phone: string, password: string, name?: string) => {
-      const r = await api.post<AuthResponse>('/auth/register', { phone, password, name: name || undefined });
+    async (phone: string, password: string, inviteCode: string, name?: string) => {
+      const r = await api.post<AuthResponse>('/auth/register', {
+        phone,
+        password,
+        invite_code: inviteCode,
+        name: name || undefined,
+      });
       persist(r.token, r.user);
     },
     [persist],

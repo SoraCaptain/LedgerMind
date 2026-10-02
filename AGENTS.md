@@ -167,6 +167,11 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `VLM_SERVER` | `http://10.6.88.13:8002` | AIDI VLM server |
 | `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing |
 | `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
+| `SECRET_KEY` | (empty) | Auth token HMAC key；空 = 随机生成，重启后 token 全失效（生产必设） |
+| `ENABLE_SIGNAL_WEBHOOK` | false | 挂载 `/api/v1/webhook/signal`；默认关（公网部署）。Jetson compose 里显式设 1 |
+| `ALLOWED_ORIGINS` | (empty) | CORS 白名单（逗号分隔）；空 = 同源（vite proxy / nginx / caddy 均同源，无需开） |
+| `AUTH_RATE_LIMIT_PER_MIN` | 10 | `/auth/login` + `/auth/register` 每 IP 每分钟上限（进程内滑动窗口，429） |
+| `REGISTER_INVITE_CODE` | (empty) | 注册邀请码；空 = 注册完全关闭（登录不受影响） |
 
 ## Cross-module dependency note
 

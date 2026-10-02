@@ -78,7 +78,10 @@ services:
       dockerfile: frontend/Dockerfile
     restart: unless-stopped
     ports:
-      - "8501:80" # plain HTTP via server IP; HTTPS comes from caddy (--profile tls)
+      # plain HTTP via server IP. When --profile tls is active, CLOSE this
+      # port in the cloud security group — otherwise the app stays reachable
+      # in cleartext around the TLS proxy.
+      - "8501:80"
     networks:
       - ledger_net
     depends_on:

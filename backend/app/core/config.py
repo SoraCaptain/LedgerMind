@@ -22,6 +22,19 @@ class Settings(BaseSettings):
     # HMAC signing key for auth tokens (set in .env; random fallback = tokens die on restart)
     SECRET_KEY: str = ""
 
+    # Brute-force guard: max /auth/login + /auth/register requests per client
+    # IP per minute (shared sliding window, in-process).
+    AUTH_RATE_LIMIT_PER_MIN: int = 10
+
+    # Invite code required by /auth/register (public deployment). Empty =
+    # registration closed entirely — no code can match.
+    REGISTER_INVITE_CODE: str = ""
+
+    # Comma-separated extra origins allowed to call the API (CORS). Empty =
+    # same-origin only — the vite dev proxy and the nginx/caddy deployments
+    # are all same-origin, so normally leave empty.
+    ALLOWED_ORIGINS: str = ""
+
     # Root dir for txn image attachments — keep OUTSIDE the repo (git/docker
     # build would otherwise swallow the blobs). One dumb directory tree; the
     # DB holds all metadata. Backup = pg_dump + rsync this dir.

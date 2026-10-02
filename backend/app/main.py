@@ -112,13 +112,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Tighten in production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS: only when extra origins are explicitly configured. Both the vite dev
+# server (proxies /api) and the nginx/caddy deployments serve the frontend
+# same-origin, so no CORS headers are needed by default. Auth is a Bearer
+# header (not cookies), so allow_credentials stays off.
+_origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
+if _origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 from app.routers import accounts, categories, transactions, reports, users, ledgers, budgets  # noqa: E402

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
+import { AuthUser, useAuth, useUser } from '../lib/auth';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
 export function Ledgers() {

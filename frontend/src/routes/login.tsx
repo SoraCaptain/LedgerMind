@@ -18,6 +18,7 @@ export function Login() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -37,10 +38,14 @@ export function Login() {
       setError('密码至少需要 6 位');
       return;
     }
+    if (mode === 'register' && !inviteCode.trim()) {
+      setError('请输入邀请码');
+      return;
+    }
     setBusy(true);
     try {
       if (mode === 'login') await login(phone.trim(), password);
-      else await register(phone.trim(), password, name.trim() || undefined);
+      else await register(phone.trim(), password, inviteCode.trim(), name.trim() || undefined);
       // Each new login re-picks the mode from the local clock
       // (dark 18:00–08:00, light otherwise); a manual choice then applies
       // for the rest of the session and persists across reloads.
@@ -103,6 +108,17 @@ export function Login() {
               onChange={setName}
               placeholder="怎么称呼你"
               autoComplete="nickname"
+            />
+          )}
+          {mode === 'register' && (
+            <Field
+              label="邀请码"
+              type="text"
+              value={inviteCode}
+              onChange={setInviteCode}
+              placeholder="注册邀请码"
+              autoComplete="off"
+              required
             />
           )}
           <Field
