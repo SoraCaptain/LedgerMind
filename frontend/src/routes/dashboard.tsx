@@ -1,24 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { fmtDateTime, fmtAmount } from '../lib/utils';
+import { StatCard, SummaryCards } from '../components/reports/SummaryCards';
 
 export function Dashboard() {
   const { data: balances } = useQuery<any[]>({ queryKey: ['balances'], queryFn: () => api.get('/reports/balance') });
-  const { data: summary } = useQuery<any>({ queryKey: ['summary'], queryFn: () => api.get('/reports/summary') });
   const { data: txs } = useQuery<any[]>({ queryKey: ['recent-txs'], queryFn: () => api.get('/transactions/?limit=10') });
   const { data: jetson } = useQuery<any>({ queryKey: ['jetson'], queryFn: () => api.get('/metrics/jetson') });
 
   return (
     <div className="space-y-6">
       <h2 className="text-2xl font-bold">📊 Dashboard</h2>
-      {summary && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-          <StatCard label="Income" value={`${parseFloat(summary.total_income).toLocaleString()} ${summary.base_currency}`} color="text-green-400" />
-          <StatCard label="Expense" value={`${parseFloat(summary.total_expense).toLocaleString()} ${summary.base_currency}`} color="text-red-400" />
-          <StatCard label="Net" value={`${parseFloat(summary.net).toLocaleString()} ${summary.base_currency}`} color={summary.net >= 0 ? 'text-green-400' : 'text-red-400'} />
-          <StatCard label="Count" value={summary.transaction_count} color="text-blue-400" />
-        </div>
-      )}
+      <SummaryCards />
       <Section title="Account Balances">
         <InfoTable
           columns={['Account', 'Type', 'Balance', 'Currency']}
@@ -57,10 +50,6 @@ export function Dashboard() {
       )}
     </div>
   );
-}
-
-function StatCard({ label, value, color }: { label: string; value: string | number; color: string }) {
-  return <div className="bg-surface-light border border-border rounded-lg p-3 md:p-4"><p className="text-xs md:text-sm text-gray-400">{label}</p><p className={`text-lg md:text-2xl font-bold ${color}`}>{value}</p></div>;
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
