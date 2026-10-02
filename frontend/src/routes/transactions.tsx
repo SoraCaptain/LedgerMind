@@ -75,6 +75,7 @@ export function Transactions() {
 
   const accMap = Object.fromEntries((accounts || []).map((a: any) => [String(a.id), a.name]));
   const catMap = Object.fromEntries((categories || []).map((c: any) => [String(c.id), c.name]));
+  const ledgerMap = Object.fromEntries((ledgers || []).map((l: any) => [String(l.id), l.name]));
 
   const ledgerOpts = (ledgers || []).map((l: any) => ({ value: String(l.id), label: `${l.name} (${l.currency})` }));
   const yearOpts = Array.from({ length: new Date().getFullYear() - 2022 }, (_, i) => String(new Date().getFullYear() - i))
@@ -162,7 +163,7 @@ export function Transactions() {
       {/* Desktop: transaction table grouped by date */}
       <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
         <table className="w-full text-sm">
-          <thead className="bg-surface-muted"><tr>{['Type', 'Amount', 'Currency', 'Base', 'Rate', 'Account', 'Category', 'Title', 'Time', ''].map((c, i) => <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' || c === 'Rate' ? 'text-right' : 'text-left'}`}>{c}</th>)}</tr></thead>
+          <thead className="bg-surface-muted"><tr>{['Type', 'Amount', 'Currency', 'Base', 'Rate', 'Ledger', 'Account', 'Category', 'Title', 'Time', ''].map((c, i) => <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' || c === 'Rate' ? 'text-right' : 'text-left'}`}>{c}</th>)}</tr></thead>
           <tbody>
             {groups.map(([date, rows]) => {
               const open = isOpen(date);
@@ -173,18 +174,18 @@ export function Transactions() {
                     onClick={() => toggle(date)}
                     title={open ? '点击折叠' : '点击展开'}
                   >
-                    <td colSpan={10} className="px-3 py-2">{dateHeader(date, open, rows)}</td>
+                    <td colSpan={11} className="px-3 py-2">{dateHeader(date, open, rows)}</td>
                   </tr>
                   {open && rows.map((t: any) => (
                     <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
-                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
+                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
               );
             })}
             {txs && groups.length === 0 && (
-              <tr className="border-t border-border"><td colSpan={10} className="px-3 py-2 text-gray-500">No transactions.</td></tr>
+              <tr className="border-t border-border"><td colSpan={11} className="px-3 py-2 text-gray-500">No transactions.</td></tr>
             )}
           </tbody>
         </table>
@@ -226,6 +227,7 @@ export function Transactions() {
                   }
                   sub={
                     <span className="text-gray-500">
+                      {ledgerMap[t.ledger_id] && <>{ledgerMap[t.ledger_id]}{' · '}</>}
                       {catMap[t.category_id] && <><span className="text-blue-300/90">{catMap[t.category_id]}</span>{' · '}</>}
                       {accMap[t.account_id] || t.account_id}
                       {' · '}@{fmtRate(t.exchange_rate ?? 1)}
