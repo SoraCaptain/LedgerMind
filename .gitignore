@@ -227,3 +227,6 @@ backend/uv.lock
 # DB dumps from DEPLOY_CLOUD.md step 1 — real financial data, never commit
 /ledgerdb.sql
 *.sql.dump
+
+# data
+data/*
