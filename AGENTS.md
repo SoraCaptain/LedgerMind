@@ -2,7 +2,7 @@
 
 ## Architecture
 
-Two-package monorepo, Python 3.11, ARM64 (Jetson Orin), managed by **uv**:
+Two-package monorepo, Python 3.11, x86_64 (Aliyun ECS, ap-southeast-1 新加坡, EIP 47.84.52.2, Alibaba Cloud Linux 3), managed by **uv**:
 
 | Package | Path | Framework | Runs on |
 |---------|------|-----------|---------|
