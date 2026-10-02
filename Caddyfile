@@ -1,0 +1,6 @@
+# Auto-HTTPS reverse proxy → frontend nginx (which routes /api → backend).
+# DOMAIN is injected by the caddy service in docker-compose.cloud.yml.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy frontend:80
+}

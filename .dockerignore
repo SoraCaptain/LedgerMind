@@ -1,0 +1,9 @@
+# Only the frontend cloud build uses the repo root as context
+# (frontend/Dockerfile via docker-compose.cloud.yml). Keeps node_modules and
+# secrets out of the build context. The backend builds from ./backend and is
+# not affected by this file.
+.git
+.env
+.env.*
+frontend/node_modules
+frontend/dist

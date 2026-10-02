@@ -48,11 +48,11 @@ def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
         "max_tokens": 2048,
         "temperature": 0,
     }
-    # This path is defined to run on OUR vLLM (which may serve Qwen3-style
-    # thinking models) — always skip reasoning tokens (16s → ~1s). The agent
-    # chat path applies the same trick via llm_disable_thinking, which stays
-    # OFF for online APIs like DeepSeek.
-    payload["chat_template_kwargs"] = {"enable_thinking": False}
+    # chat_template_kwargs is a vLLM-only extension (skips Qwen3-style
+    # reasoning tokens, 16s → ~1s); hosted OpenAI-compatible APIs (DeepSeek
+    # etc.) reject unknown params — OCR_SKIP_THINKING=0 drops it there.
+    if agent_settings.ocr_skip_thinking:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
 
     ocr_url = agent_settings.ocr_api_url or agent_settings.llm_api_url
     url = f"{ocr_url.rstrip('/')}/chat/completions"

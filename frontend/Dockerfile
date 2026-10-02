@@ -1,35 +1,19 @@
-# ── ARM64-native base image (Jetson Orin compatible) ──────────────────────────
-FROM python:3.11-slim
-
-LABEL org.opencontainers.image.title="LedgerMind Frontend"
-LABEL org.opencontainers.image.description="Streamlit dark-mode dashboard – Jetson Edition"
-
-RUN groupadd -r ledger && useradd -r -g ledger ledger
-
+# ── Stage 1: build React bundle ──────────────────────────────────────────────
+# Build context must be the repo ROOT (docker-compose.cloud.yml sets this) so
+# that the root nginx.conf can be copied in stage 2.
+FROM node:20-alpine AS build
 WORKDIR /app
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+# ── Stage 2: serve static + proxy /api → backend ────────────────────────────
+FROM nginx:alpine
+LABEL org.opencontainers.image.title="LedgerMind Frontend"
+LABEL org.opencontainers.image.description="React dashboard – nginx static + /api reverse proxy"
 
-# Install uv (pinned for reproducibility)
-COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
 
-ENV UV_CACHE_DIR=/app/.uv-cache
-
-COPY pyproject.toml uv.lock* ./
-RUN uv sync --frozen --no-dev --no-install-project
-
-COPY . .
-RUN uv sync --frozen --no-dev
-
-RUN chown -R ledger:ledger /app
-
-USER ledger
-
-HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-    CMD curl -f http://localhost:8501/_stcore/health || exit 1
-
-EXPOSE 8501
-
-CMD ["uv", "run", "streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+EXPOSE 80

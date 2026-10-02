@@ -29,6 +29,9 @@ class AgentSettings(BaseSettings):
     ocr_api_key: str = ""      # empty → llm_api_key ("dummy" if both empty)
     ocr_model: str = ""        # empty → model_name
     ocr_timeout: int = 120
+    # vLLM-only OCR kwarg (skip Qwen3 reasoning tokens). Hosted
+    # OpenAI-compatible APIs reject unknown params → set OCR_SKIP_THINKING=0.
+    ocr_skip_thinking: bool = True
 
     # Tool execution
     tool_execution_mode: str = "hybrid"       # mcp_only | native_only | hybrid

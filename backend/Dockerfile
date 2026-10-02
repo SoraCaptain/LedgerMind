@@ -5,8 +5,9 @@ FROM python:3.11-slim
 LABEL org.opencontainers.image.title="LedgerMind Backend"
 LABEL org.opencontainers.image.description="FastAPI bookkeeping backend – Jetson Edition"
 
-# Security: run as non-root
-RUN groupadd -r ledger && useradd -r -g ledger ledger
+# Security: run as non-root. uid/gid pinned to 999 so cloud bind mounts
+# (./data/attachments, ./data/memory) can be chowned deterministically.
+RUN groupadd -r -g 999 ledger && useradd -r -u 999 -g ledger ledger
 
 WORKDIR /app
 

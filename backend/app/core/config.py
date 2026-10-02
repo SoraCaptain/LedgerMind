@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # DB holds all metadata. Backup = pg_dump + rsync this dir.
     ATTACHMENT_DIR: str = "~/gitlocal/ledgermind-data/attachments"
 
+    # Chat image uploads — empty keeps the legacy in-repo backend/uploads dir;
+    # cloud sets it to a bind mount (same pattern as ATTACHMENT_DIR)
+    UPLOAD_DIR: str = ""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

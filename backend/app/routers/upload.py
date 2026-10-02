@@ -19,11 +19,15 @@ from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel
 
+from app.core.config import settings
 from app.services.attachment_storage import normalize_image
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
-UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
+# Chat upload root. Empty UPLOAD_DIR keeps the legacy in-repo location
+# (backend/uploads, gitignored); cloud deployments point it at a bind mount,
+# same pattern as ATTACHMENT_DIR.
+UPLOAD_DIR = settings.UPLOAD_DIR or os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 THUMB_EDGE = 300

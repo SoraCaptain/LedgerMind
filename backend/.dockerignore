@@ -1,0 +1,8 @@
+# Local state must not bake into the image: a copied .env would shadow cloud
+# config for any var not explicitly overridden by compose env (silent-fallback
+# class), and data/uploads are runtime bind mounts, not image content.
+.env
+data/
+uploads/
+.venv/
+__pycache__/

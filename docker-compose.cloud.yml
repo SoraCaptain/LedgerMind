@@ -1,0 +1,110 @@
+# =============================================================================
+# LedgerMind – cloud deployment (e.g. Tencent/Aliyun HK lightweight server)
+#
+# Differences vs docker-compose.yml (Jetson local):
+#   - no signal-cli, no local LLM/CV endpoints — LLM via online token API (.env)
+#   - frontend built into an nginx image (multi-stage, no node on the server)
+#   - postgres NOT published to the host (internal network only)
+#   - optional Caddy auto-HTTPS:
+#       docker compose -f docker-compose.cloud.yml --profile tls up -d
+#     (requires DOMAIN in .env + DNS A record → server IP)
+#
+# Usage:
+#   cp .env.cloud.example .env   # fill LLM_API_KEY, POSTGRES_PASSWORD, SECRET_KEY
+#   docker compose -f docker-compose.cloud.yml up -d --build
+#   app → http://<server-ip>:8501   (with --profile tls → https://<DOMAIN>)
+#
+# All images are multi-arch (amd64 + arm64).
+# =============================================================================
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  ledger_net:
+    driver: bridge
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ledger}
+      POSTGRES_DB: ${POSTGRES_DB:-ledgerdb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - ledger_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ledger} -d ${POSTGRES_DB:-ledgerdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging: &default-logging
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  backend:
+    build: ./backend
+    # 1 worker, not the Dockerfile's 2 — target boxes are ~1GB RAM lightweight
+    # instances (measured: 896Mi with ~500Mi free); each langchain worker is
+    # ~300MB.
+    command: ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:-ledger}@postgres:5432/${POSTGRES_DB:-ledgerdb}
+    volumes:
+      # txn image attachments + chat uploads + agent memory → plain dirs,
+      # easy to back up
+      - ./data/attachments:/data/attachments
+      - ./data/uploads:/data/uploads
+      - ./data/memory:/data/memory
+    networks:
+      - ledger_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8501:80" # plain HTTP via server IP; HTTPS comes from caddy (--profile tls)
+    networks:
+      - ledger_net
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging: *default-logging
+
+  # Optional TLS terminator; enable with: --profile tls
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      # empty when --profile tls is unused; caddy itself fails at startup if
+      # the tls profile is active without a real DOMAIN
+      DOMAIN: ${DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - ledger_net
+    depends_on:
+      - frontend
+    logging: *default-logging
