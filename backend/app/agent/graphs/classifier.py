@@ -117,7 +117,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         resume_context = (
             image_note
             + f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
-            f"此前已提取的字段（合并用）：{json.dumps(hitl_data, ensure_ascii=False)}\n"
+            f"此前已提取的字段（合并用）：{json.dumps(hitl_data, ensure_ascii=False, default=str)}\n"
             "用户本条消息很可能是对该追问的回答——请结合对话历史与此前字段，输出合并后的完整 intent 和 data（保留用户此前已提供的信息，补齐新信息）。"
         )
     else:

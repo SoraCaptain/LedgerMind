@@ -125,9 +125,10 @@ class TestCurrencyMismatchGraph:
     async def test_runtime_resume_records_with_agent_rate(
         self, fake_llm, agent_rt, db, seed_user, monkeypatch
     ):
-        """Documents CURRENT runtime behavior: the ①/②/③ choice is skipped
-        (asked_count double-bump) and turn 2 records immediately using the
-        agent-fetched rate. If runtime.py is fixed, update this test."""
+        """The designed ①②③ sequence, reachable at runtime since the
+        user_choice-branching fix (the asked_count double-bump used to skip
+        the menu and record on turn 2). ② fetches the rate and asks for
+        confirmation; yes records."""
         import app.agent.graphs.nodes.transactions as node_tx
         import app.agent.tools.transactions_tools as tools_tx
 
@@ -145,8 +146,12 @@ class TestCurrencyMismatchGraph:
         assert "①" in r1["reply"]
         assert str(user.id) in rt._pending
 
-        r2 = await rt.chat(text="2", user_id=user.id)  # user asked for agent rate
-        assert "#ID" in r2["reply"]
+        r2 = await rt.chat(text="2", user_id=user.id)  # agent rate → confirm ask
+        assert "7.8" in r2["reply"] and "确认" in r2["reply"]
+        assert str(user.id) in rt._pending  # still pending confirmation
+
+        r3 = await rt.chat(text="yes", user_id=user.id)
+        assert "#ID" in r3["reply"]
 
         tx = db.query(Transaction).filter(Transaction.user_id == user.id).one()
         assert tx.currency == "USD"

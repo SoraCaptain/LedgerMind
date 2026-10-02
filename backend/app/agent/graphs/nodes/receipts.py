@@ -65,7 +65,14 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         account = None       # exact match → record without asking
         suggestion = None    # best guess highlighted in the confirmation ask
 
-        if receipt_uid:
+        if fields.get("account_confirmed"):
+            # the USER answered the ask with this account — their word is the
+            # final choice; skips the generic-cash label and currency checks
+            # entirely (「现金」 answered by the user is the 现金 account,
+            # not a payment-method label)
+            account = _resolve_account(db, acc_name, receipt_uid)[0] if acc_name else None
+
+        if account is None and receipt_uid:
             if acc_name and acc_name.upper() in _GENERIC_CASH_LABELS:
                 # payment METHOD, not the account named 现金: suggest the
                 # cash account in the receipt's own currency
