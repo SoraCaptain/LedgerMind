@@ -12,10 +12,11 @@ import re
 import structlog
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core import security
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.schemas.auth import AuthOut, LoginIn, RegisterIn
@@ -84,19 +85,5 @@ def login(body: LoginIn, db: Session = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserRead)
-def me(authorization: str = Header(default=""), db: Session = Depends(get_db)):
-    user = _user_from_bearer(authorization, db)
-    return user
-
-
-def _user_from_bearer(authorization: str, db: Session) -> User:
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "缺少认证令牌")
-    user_id = security.parse_token(token)
-    if user_id is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "令牌无效或已过期")
-    user = db.get(User, user_id)
-    if user is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户不存在")
+def me(user: User = Depends(get_current_user)):
     return user

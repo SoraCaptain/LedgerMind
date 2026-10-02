@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { useUserId, useUser, useAuth, type AuthUser } from '../../lib/auth';
 
 interface Ledger {
   id: number;
@@ -11,17 +10,16 @@ interface Ledger {
 
 export function LedgerSwitcher({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient();
-  const userId = useUserId();
   const user = useUser();
   const { updateUser } = useAuth();
-  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get<Ledger[]>(`/ledgers/?user_id=${userId}`) });
+  const { data: ledgers } = useQuery<Ledger[]>({ queryKey: ['ledgers'], queryFn: () => api.get<Ledger[]>('/ledgers/') });
 
   // Optimistic local selection; falls back to the auth-context value (refreshed after every switch).
   const [pendingId, setPendingId] = useState<number | null>(null);
   const currentId = pendingId ?? user?.last_ledger_id ?? ledgers?.[0]?.id ?? 0;
 
   const switchLedger = useMutation({
-    mutationFn: (ledgerId: number) => api.post(`/ledgers/switch?user_id=${userId}`, { ledger_id: ledgerId }),
+    mutationFn: (ledgerId: number) => api.post('/ledgers/switch', { ledger_id: ledgerId }),
     onSuccess: async () => {
       try {
         updateUser(await api.get<AuthUser>('/auth/me')); // keep context + localStorage in sync

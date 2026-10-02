@@ -30,12 +30,16 @@ _db_module.engine = _test_engine
 _db_module.SessionLocal = _TestingSessionLocal
 
 from app.database import Base, get_db  # noqa: E402
+from app.core import security  # noqa: E402
 from app.main import app  # noqa: E402
+
+TEST_USER_ID = 1  # seeded below; all auth-dependent tests run as this user
 
 
 @pytest.fixture(scope="session", autouse=True)
 def create_tables():
     """Create all tables and seed test user+ledger once for the entire test session."""
+    global TEST_USER_ID
     import app.models.user  # noqa: F401
     import app.models.ledger  # noqa: F401
     import app.models.account  # noqa: F401
@@ -56,6 +60,7 @@ def create_tables():
         test_user = User(phone="+00000000000", name="TestUser", base_currency="CNY")
         seed_session.add(test_user)
         seed_session.flush()
+        TEST_USER_ID = test_user.id  # keep module-level constant in sync
         test_ledger = Ledger(owner_id=test_user.id, name="TestLedger", currency="CNY")
         seed_session.add(test_ledger)
         seed_session.flush()
@@ -86,12 +91,22 @@ def db():
 @pytest.fixture()
 def client(db):
     """FastAPI TestClient with the DB dependency overridden.
-    Test user + ledger are seeded at session scope in create_tables."""
+    Test user + ledger are seeded at session scope in create_tables.
+
+    Auth: requests are authenticated as the seeded test user (Bearer token),
+    mirroring the token-based identity the API now enforces. Stray
+    `?user_id=` params in tests are ignored no-ops."""
 
     def override_get_db():
         yield db
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {security.create_token(TEST_USER_ID)}"
         yield c
     app.dependency_overrides.clear()
+
+
+def token_for(user_id: int) -> str:
+    """Mint a token for an arbitrary user id (ownership/isolation tests)."""
+    return security.create_token(user_id)

@@ -10,8 +10,10 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.agent.runtime import agent_runtime
+from app.core.deps import get_current_user
 from app.database import SessionLocal, get_db
 from app.models.chat_message import ChatMessage
+from app.models.user import User
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 logger = structlog.get_logger()
@@ -19,8 +21,6 @@ logger = structlog.get_logger()
 
 class ChatRequest(BaseModel):
     text: str
-    user_id: Optional[int] = None
-    sender: Optional[str] = None       # Signal phone number
     image_path: Optional[str] = None
     # JS getTimezoneOffset() convention (minutes to ADD to local to get UTC,
     # e.g. UTC+9 → -540): receipt-printed local times are stored as naive UTC
@@ -57,16 +57,12 @@ class ChatSessionOut(BaseModel):
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def agent_chat(payload: ChatRequest):
-    """
-    Send a text message to the ledger assistant agent.
-    If user_id is unknown, use sender (phone) to upsert.
-    Returns a text reply + intent metadata.
-    """
+async def agent_chat(payload: ChatRequest, user: User = Depends(get_current_user)):
+    """Send a text message to the ledger assistant agent.
+    Identity comes from the Bearer token; a user_id/sender in the body is ignored."""
     result = await agent_runtime.chat(
         text=payload.text,
-        sender=payload.sender,
-        user_id=payload.user_id,
+        user_id=user.id,
         image_path=payload.image_path,
         tz_offset=payload.tz_offset,
     )
@@ -74,13 +70,13 @@ async def agent_chat(payload: ChatRequest):
 
 
 @router.delete("/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_message(message_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
+async def delete_message(message_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Delete one chat message (scoped to the owner). Its uploaded image file
     (and thumbnail) goes with it when no other message still references the
     same URL — uploads are per-send, so an unreferenced file is an orphan.
     Transaction attachments are separate copies and are never touched."""
     row = db.query(ChatMessage).filter(
-        ChatMessage.id == message_id, ChatMessage.user_id == user_id
+        ChatMessage.id == message_id, ChatMessage.user_id == user.id
     ).first()
     if not row:
         raise HTTPException(status_code=404, detail="Message not found")
@@ -122,19 +118,19 @@ def _local_day_window_utc(date: str, tz_offset: int) -> tuple[datetime, datetime
 
 @router.get("/history", response_model=list[ChatMessageOut])
 async def agent_history(
-    user_id: int = Query(1),
+    user: User = Depends(get_current_user),
     limit: int = Query(50, ge=1, le=200),
     date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     tz_offset: int = Query(0, ge=-1440, le=1440),
 ):
-    """Chat messages for a user, oldest first.
+    """Chat messages for the current user, oldest first.
 
     With ``date``: all messages of that local calendar day (tz_offset applied).
     Without: the latest ``limit`` messages overall.
     """
     db = SessionLocal()
     try:
-        q = db.query(ChatMessage).filter(ChatMessage.user_id == user_id)
+        q = db.query(ChatMessage).filter(ChatMessage.user_id == user.id)
         if date:
             start, end = _local_day_window_utc(date, tz_offset)
             q = q.filter(ChatMessage.created_at >= start, ChatMessage.created_at < end)
@@ -153,7 +149,7 @@ async def agent_history(
 
 @router.get("/history/dates", response_model=list[ChatSessionOut])
 async def agent_history_dates(
-    user_id: int = Query(1),
+    user: User = Depends(get_current_user),
     tz_offset: int = Query(0, ge=-1440, le=1440),
 ):
     """Distinct local days that have chat messages, newest first, with counts.
@@ -164,7 +160,7 @@ async def agent_history_dates(
     try:
         rows = (
             db.query(ChatMessage.created_at)
-            .filter(ChatMessage.user_id == user_id)
+            .filter(ChatMessage.user_id == user.id)
             .order_by(ChatMessage.created_at.desc())
             .all()
         )

@@ -11,6 +11,19 @@ from app.models.account import Account
 from app.models.budget import Budget, BudgetAlert
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
+from app.models.user import User
+
+
+def _mk_foreign_ledger(db, name: str, currency: str = "CNY") -> Ledger:
+    """Seed a ledger owned by ANOTHER user (direct DB) for isolation tests."""
+    stranger = User(phone=f"+999000{name[-4:]}")
+    db.add(stranger)
+    db.flush()
+    ledger = Ledger(owner_id=stranger.id, name=name, currency=currency)
+    db.add(ledger)
+    db.commit()
+    db.refresh(ledger)
+    return ledger
 
 
 def _create_ledger(client, name: str, currency: str = "CNY") -> dict:
@@ -43,14 +56,17 @@ def test_rename_currency_change_rejected(client):
     assert resp.status_code == 422, resp.text
 
 
-def test_rename_requires_ownership(client):
-    ledger = _create_ledger(client, "APILedgerOwner")
+def test_rename_requires_ownership(client, db):
+    """Renaming another user's ledger with my token → 404 (identity is
+    token-based; a user_id query param is ignored)."""
+    ledger = _mk_foreign_ledger(db, "APILedgerOwner")
     resp = client.put(
-        f"/api/v1/ledgers/{ledger['id']}?user_id=2",
+        f"/api/v1/ledgers/{ledger.id}?user_id=2",
         json={"name": "APILedgerStolen"},
     )
     assert resp.status_code == 404, resp.text
-    assert ledger["name"] == "APILedgerOwner"
+    db.refresh(ledger)
+    assert ledger.name == "APILedgerOwner"
 
 
 def test_rename_duplicate_name_conflict(client):
@@ -75,12 +91,12 @@ def test_rename_empty_name_rejected(client):
 
 # ── DELETE /ledgers/{id} ─────────────────────────────────────────────────────
 
-def test_delete_requires_ownership(client):
-    ledger = _create_ledger(client, "APILedgerDelOwner")
-    resp = client.delete(f"/api/v1/ledgers/{ledger['id']}?user_id=2")
+def test_delete_requires_ownership(client, db):
+    ledger = _mk_foreign_ledger(db, "APILedgerDelOwner")
+    resp = client.delete(f"/api/v1/ledgers/{ledger.id}?user_id=2")
     assert resp.status_code == 404, resp.text
     listed = client.get("/api/v1/ledgers/?user_id=1").json()
-    assert any(l["id"] == ledger["id"] for l in listed)
+    assert not any(l["id"] == ledger.id for l in listed)
 
 
 def test_delete_empty_ledger(client):

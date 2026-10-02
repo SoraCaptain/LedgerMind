@@ -17,6 +17,7 @@ from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
+from app.models.user import User
 
 
 def _make_account(client, name="支付宝", acc_type="alipay", currency="CNY"):
@@ -405,16 +406,22 @@ class TestReorderAccounts:
         )
         assert resp.status_code == 404
 
-    def test_other_users_account_returns_404(self, client):
+    def test_other_users_account_returns_404(self, client, db):
         own = _make_account(client, name="OwnAcc")
-        other = client.post(
-            "/api/v1/accounts/?user_id=2",
-            json={"name": "OtherUserAcc", "type": "bank", "default_currency": "CNY"},
+        # seed another user's account directly (identity is token-based;
+        # ?user_id= on create is ignored)
+        stranger = User(phone="+9990000401")
+        db.add(stranger)
+        db.flush()
+        other_acc = Account(
+            user_id=stranger.id, name="OtherUserAcc", type="bank", default_currency="CNY"
         )
-        assert other.status_code == 201, other.text
+        db.add(other_acc)
+        db.commit()
+        db.refresh(other_acc)
         resp = client.post(
             "/api/v1/accounts/reorder",
-            json={"account_ids": [own["id"], other.json()["id"]]},
+            json={"account_ids": [own["id"], other_acc.id]},
         )
         assert resp.status_code == 404
 

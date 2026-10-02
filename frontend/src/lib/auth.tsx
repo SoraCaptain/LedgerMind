@@ -122,10 +122,3 @@ export function useAuth(): AuthContextValue {
   if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>');
   return ctx;
 }
-
-/** Current user's id — only call this inside <RequireAuth> routes. */
-export function useUserId(): number {
-  const user = useContext(AuthContext);
-  if (!user) throw new Error('useUserId called without an authenticated user');
-  return user.id;
-}

@@ -4,8 +4,10 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.currency import Currency
+from app.models.user import User
 from app.services.exchange_rate import get_rate
 from app.schemas.currency import CurrencyCreate, CurrencyRead
 
@@ -34,8 +36,8 @@ def exchange_rate(
 
 
 @router.post("/", response_model=CurrencyRead, status_code=201)
-def add_currency(payload: CurrencyCreate, db: Session = Depends(get_db)):
-    """Add a new currency. Returns 409 if the code already exists."""
+def add_currency(payload: CurrencyCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Add a new currency (authenticated). Returns 409 if the code already exists."""
     existing = db.query(Currency).filter(Currency.code == payload.code).first()
     if existing:
         raise HTTPException(status_code=409, detail=f"货币 '{payload.code}' 已存在")
@@ -48,8 +50,8 @@ def add_currency(payload: CurrencyCreate, db: Session = Depends(get_db)):
 
 
 @router.delete("/{code}", status_code=204)
-def delete_currency(code: str, db: Session = Depends(get_db)):
-    """Remove a currency by its 3-letter code."""
+def delete_currency(code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove a currency by its 3-letter code (authenticated)."""
     code = code.upper()
     obj = db.query(Currency).filter(Currency.code == code).first()
     if not obj:

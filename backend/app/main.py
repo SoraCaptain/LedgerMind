@@ -121,7 +121,7 @@ app.add_middleware(
 )
 
 # ── Routers ──────────────────────────────────────────────────────────────────
-from app.routers import accounts, categories, transactions, reports, signal_webhook, users, ledgers, budgets  # noqa: E402
+from app.routers import accounts, categories, transactions, reports, users, ledgers, budgets  # noqa: E402
 from app.routers import attachments as attachments_router  # noqa: E402
 from app.routers.auth import router as auth_router  # noqa: E402
 from app.routers.currencies import router as currencies_router  # noqa: E402
@@ -132,7 +132,15 @@ app.include_router(accounts.router, prefix="/api/v1")
 app.include_router(categories.router, prefix="/api/v1")
 app.include_router(transactions.router, prefix="/api/v1")
 app.include_router(reports.router, prefix="/api/v1")
-app.include_router(signal_webhook.router, prefix="/api/v1")
+# Signal webhook: DISABLED by default (signal-cli is decommissioned for the
+# public deployment — the endpoint trusts envelope.source and must only be
+# reachable from an internal network). Set ENABLE_SIGNAL_WEBHOOK=1 only when
+# signal-cli runs again on the internal docker network.
+if settings.ENABLE_SIGNAL_WEBHOOK:
+    from app.routers import signal_webhook  # noqa: E402
+
+    app.include_router(signal_webhook.router, prefix="/api/v1")
+    logger.info("signal_webhook_enabled")
 app.include_router(currencies_router, prefix="/api/v1")
 app.include_router(users.router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")

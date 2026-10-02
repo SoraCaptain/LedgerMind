@@ -4,8 +4,10 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.category import Category
+from app.models.user import User
 from app.schemas.category import CategoryCreate, CategoryRead, CategoryUpdate
 
 router = APIRouter(prefix="/categories", tags=["categories"])
@@ -14,14 +16,14 @@ logger = structlog.get_logger()
 
 @router.get("/", response_model=List[CategoryRead])
 def list_categories(
-    user_id: int = Query(1),
+    user: User = Depends(get_current_user),
     skip: int = 0, limit: int = 200,
     db: Session = Depends(get_db),
 ):
-    """List a user's categories."""
+    """List the current user's categories."""
     return (
         db.query(Category)
-        .filter(Category.user_id == user_id)
+        .filter(Category.user_id == user.id)
         .offset(skip)
         .limit(limit)
         .all()
@@ -29,9 +31,10 @@ def list_categories(
 
 
 @router.post("/", response_model=CategoryRead, status_code=status.HTTP_201_CREATED)
-def create_category(payload: CategoryCreate, db: Session = Depends(get_db)):
-    """Create a category. Duplicate check is per (user_id, name). Defaults to user 1."""
-    owner_id = payload.user_id or 1
+def create_category(payload: CategoryCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Create a category. Duplicate check is per (user_id, name).
+    Identity comes from the token — a user_id in the body is ignored."""
+    owner_id = user.id
     existing = (
         db.query(Category)
         .filter(
@@ -58,8 +61,8 @@ def create_category(payload: CategoryCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/{category_id}", response_model=CategoryRead)
-def get_category(category_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
-    category = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()
+def get_category(category_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    category = db.query(Category).filter(Category.id == category_id, Category.user_id == user.id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
     return category
@@ -67,9 +70,9 @@ def get_category(category_id: int, user_id: int = Query(1), db: Session = Depend
 
 @router.put("/{category_id}", response_model=CategoryRead)
 def update_category(
-    category_id: int, payload: CategoryUpdate, user_id: int = Query(1), db: Session = Depends(get_db)
+    category_id: int, payload: CategoryUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    category = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()
+    category = db.query(Category).filter(Category.id == category_id, Category.user_id == user.id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
     for field, value in payload.model_dump(exclude_unset=True).items():
@@ -81,8 +84,8 @@ def update_category(
 
 
 @router.delete("/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_category(category_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
-    category = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()
+def delete_category(category_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    category = db.query(Category).filter(Category.id == category_id, Category.user_id == user.id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
     db.delete(category)

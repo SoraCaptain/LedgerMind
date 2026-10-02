@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.agent.graphs.nodes.accounts import delete_account_node
 from app.agent.tools.accounts_tools import delete_account_tool
+from app.core import security
 from app.database import SessionLocal
 from app.main import app
 from app.models.account import Account
@@ -19,6 +20,10 @@ from app.models.transaction import Transaction, TransactionType
 from app.models.user import User
 
 client = TestClient(app)
+# REST endpoints require a Bearer token; this file's REST tests operate on
+# _UID-owned accounts seeded via direct DB, so authenticate as that user
+# (agent-tool tests pass user_id explicitly and don't use the token)
+client.headers["Authorization"] = f"Bearer {security.create_token(773)}"
 
 _UID = 773  # dedicated user; cleaned up in _cleanup
 
@@ -302,6 +307,16 @@ async def test_rest_delete_conflict_with_transactions():
 async def test_rest_delete_not_found():
     _cleanup()
     try:
+        # the token user must exist for auth to pass before the 404 check
+        from app.database import SessionLocal as _SL
+
+        _db = _SL()
+        try:
+            if not _db.query(User).filter(User.id == _UID).first():
+                _db.add(User(id=_UID, phone="+77300000000"))
+                _db.commit()
+        finally:
+            _db.close()
         resp = client.delete(f"/api/v1/accounts/999999?user_id={_UID}")
         assert resp.status_code == 404, resp.text
     finally:

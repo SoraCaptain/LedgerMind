@@ -14,7 +14,7 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useAuth, useUserId } from '../lib/auth';
+import { useAuth } from '../lib/auth';
 import { cn, toLocalDate } from '../lib/utils';
 import { useVisualViewport } from '../lib/hooks';
 
@@ -162,7 +162,6 @@ const INTENT_BADGES: Record<
 
 export function Chat() {
   // State
-  const userId = useUserId();
   const { user, updateUser } = useAuth();
   const { keyboardOpen } = useVisualViewport();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -183,7 +182,7 @@ export function Chat() {
     mutate: async (msg: Message) => {
       setDeletingMsg(true);
       try {
-        await api.del(`/agent/messages/${msg.serverId}?user_id=${userId}`);
+        await api.del(`/agent/messages/${msg.serverId}`);
         setMessages((m) => m.filter((x) => x.id !== msg.id));
       } catch (e) {
         console.warn('Failed to delete message:', e);
@@ -243,7 +242,7 @@ export function Chat() {
   const refreshDates = useCallback(async () => {
     try {
       const dates = await api.get<ChatSession[]>(
-        `/agent/history/dates?user_id=${userId}&tz_offset=${TZ_OFFSET}`,
+        `/agent/history/dates?tz_offset=${TZ_OFFSET}`,
       );
       setSessions(dates);
     } catch (e) {
@@ -251,14 +250,14 @@ export function Chat() {
     } finally {
       setDatesLoading(false);
     }
-  }, [userId]);
+  }, []);
 
   const loadDay = useCallback(
     async (date: string): Promise<Message[]> => {
       setHistoryLoading(true);
       try {
         const history = await api.get<ChatHistoryItem[]>(
-          `/agent/history?user_id=${userId}&date=${date}&tz_offset=${TZ_OFFSET}`,
+          `/agent/history?date=${date}&tz_offset=${TZ_OFFSET}`,
         );
         // Backend timestamps are naive-UTC; toLocalDate appends Z so they
         // parse as UTC instead of being mistaken for local time (-8h off).
@@ -278,7 +277,7 @@ export function Chat() {
         setHistoryLoading(false);
       }
     },
-    [userId],
+    [],
   );
 
   useEffect(() => {
@@ -390,15 +389,8 @@ export function Chat() {
       try {
         const formData = new FormData();
         formData.append('file', selectedFile);
-        const res = await fetch('/api/v1/upload/', {
-          method: 'POST',
-          body: formData,
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => 'Unknown error');
-          throw new Error(errText || `HTTP ${res.status}`);
-        }
-        const data: UploadResponse = await res.json();
+        // api.upload sends the Bearer token (the endpoint is authenticated)
+        const data = await api.upload<UploadResponse>('/upload/', formData);
         imagePath = data.path;
 
         // Update the user message with the server image path AND the
@@ -430,7 +422,6 @@ export function Chat() {
     try {
       const res = await api.post<ChatResponse>('/agent/chat', {
         text: text || '',
-        user_id: userId,
         image_path: imagePath,
         tz_offset: TZ_OFFSET, // receipt-printed local times → stored as UTC
       });

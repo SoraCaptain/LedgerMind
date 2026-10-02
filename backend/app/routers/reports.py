@@ -7,9 +7,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.account import Account
 from app.models.transaction import Transaction, TransactionType
+from app.models.user import User
 from app.schemas.transaction import TransactionSummary, TransactionSummaryByCurrency
 from app.services.account_balance import current_balance
 from app.services.exchange_rate import get_rate
@@ -31,6 +33,7 @@ def get_summary(
         max_length=3,
         description="折算到该货币显示（按 frankfurter 最新汇率）；缺省 = 按账本货币分组返回",
     ),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Income / expense / net grouped by transactions.base_currency (the ledger
@@ -39,7 +42,7 @@ def get_summary(
     live rates (display-time conversion, not the booked rates) and a single
     merged group is returned.
     Txns paying FROM off-book accounts are excluded unless include_off_book."""
-    q = db.query(Transaction)
+    q = db.query(Transaction).filter(Transaction.user_id == user.id)
     if from_date:
         q = q.filter(Transaction.txn_date >= from_date)
     if to_date:
@@ -115,7 +118,6 @@ def get_summary(
 @router.get("/reports/balance")
 def get_balance(
     ledger_id: Optional[int] = None,
-    user_id: int = Query(1),
     currency: Optional[str] = Query(
         None, min_length=3, max_length=3, description="只看该货币的账户；缺省 = 返回全部"
     ),
@@ -125,6 +127,7 @@ def get_balance(
         max_length=3,
         description="把各账户余额按 frankfurter 最新汇率折算成该货币显示（仅展示，不改记账）",
     ),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
@@ -139,7 +142,7 @@ def get_balance(
     account's currency (flows convert per txn). Cross-currency totals should
     aggregate via base_amount, not by summing these values.
     """
-    q = db.query(Account).filter(Account.user_id == user_id)
+    q = db.query(Account).filter(Account.user_id == user.id)
     if currency:
         q = q.filter(Account.default_currency == currency.upper())
     accounts = q.all()
@@ -191,6 +194,7 @@ def get_monthly(
         max_length=3,
         description="折算到该货币显示（按 frankfurter 最新汇率）；缺省 = 按账本货币各一条序列",
     ),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Monthly income and expenses for a year: one 12-month series per
@@ -199,6 +203,7 @@ def get_monthly(
     conversion) and a single series is returned.
     Off-book payer txns are excluded unless include_off_book."""
     q = db.query(Transaction).filter(
+        Transaction.user_id == user.id,
         Transaction.txn_date >= date(year, 1, 1),
         Transaction.txn_date < date(year + 1, 1, 1),
     )

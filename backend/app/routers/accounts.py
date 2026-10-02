@@ -5,10 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
+from app.models.user import User
 from app.schemas.account import AccountCreate, AccountRead, AccountReorder, AccountUpdate
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
 from app.services.account_balance import record_balance_adjustment
@@ -19,7 +21,8 @@ logger = structlog.get_logger()
 
 
 @router.get("/", response_model=List[AccountRead])
-def list_accounts(user_id: int = Query(1), skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+def list_accounts(user: User = Depends(get_current_user), skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+    user_id = user.id
     # sort_order first (manual order), NULLs last — the NULL tail keeps its
     # DB order; the frontend applies the pinyin name sort on top (PG's default
     # collation can't do pinyin).
@@ -34,7 +37,8 @@ def list_accounts(user_id: int = Query(1), skip: int = 0, limit: int = 100, db: 
 
 
 @router.post("/", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
-def create_account(payload: AccountCreate, user_id: int = Query(1), db: Session = Depends(get_db)):
+def create_account(payload: AccountCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user_id = user.id
     existing = db.query(Account).filter(
         Account.user_id == user_id, func.lower(Account.name) == payload.name.lower()
     ).first()
@@ -53,7 +57,7 @@ def create_account(payload: AccountCreate, user_id: int = Query(1), db: Session 
 
 @router.post("/reorder", response_model=List[AccountRead])
 def reorder_accounts(
-    payload: AccountReorder, user_id: int = Query(1), db: Session = Depends(get_db)
+    payload: AccountReorder, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     """Persist a manual display order for the user's accounts.
 
@@ -61,6 +65,7 @@ def reorder_accounts(
     accounts missing from the list are reset to NULL (alphabetical tail).
     An empty list resets everything to the alphabetical default.
     """
+    user_id = user.id
     account_ids = payload.account_ids
     if len(set(account_ids)) != len(account_ids):
         raise HTTPException(
@@ -90,8 +95,8 @@ def reorder_accounts(
 
 
 @router.get("/{account_id}", response_model=AccountRead)
-def get_account(account_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
-    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
+def get_account(account_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user.id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     return account
@@ -99,14 +104,14 @@ def get_account(account_id: int, user_id: int = Query(1), db: Session = Depends(
 
 @router.put("/{account_id}", response_model=AccountRead)
 def update_account(
-    account_id: int, payload: AccountUpdate, user_id: int = Query(1), db: Session = Depends(get_db)
+    account_id: int, payload: AccountUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     """Update an account. Changing ``default_currency`` re-denominates it:
     every transaction recorded in the old account currency is cascaded to the
     new one (same numerals, recomputed ledger-base conversion) — see
     ``cascade_account_currency``. A needed exchange rate that cannot be
     fetched aborts the whole update (503) with nothing written."""
-    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user.id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     updates = payload.model_dump(exclude_unset=True)
@@ -139,10 +144,10 @@ def update_account(
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_account(account_id: int, user_id: int = Query(1), db: Session = Depends(get_db)):
+def delete_account(account_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Delete an account. Transactions referencing it (payer or transfer
     destination) block deletion with 409; balance adjustments go with it."""
-    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user.id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     tx_count = db.query(Transaction).filter(
@@ -168,14 +173,14 @@ def adjust_balance(
     account_id: int,
     payload: BalanceAdjustmentCreate,
     adjusted_by: str = Query(default="manual", description="Who made this adjustment"),
-    user_id: int = Query(1),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Adjust an account's balance: records an `adjustment` transaction
     (category 「调整」, signed delta, currency = the account's default_currency,
     no conversion, ledger_id = NULL) plus an audit row. The visible balance
     changes through transaction flows; ``accounts.balance`` is not modified."""
-    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user.id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
@@ -208,13 +213,13 @@ def adjust_balance(
 @router.get("/{account_id}/adjustments", response_model=List[BalanceAdjustmentRead])
 def list_adjustments(
     account_id: int,
-    user_id: int = Query(1),
+    user: User = Depends(get_current_user),
     skip: int = 0,
     limit: int = 50,
     db: Session = Depends(get_db),
 ):
     """List balance adjustments for an account (scoped to the owner)."""
-    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user.id).first()
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     return (

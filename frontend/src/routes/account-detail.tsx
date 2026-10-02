@@ -3,7 +3,6 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2, Plus } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
-import { useUserId } from '../lib/auth';
 import { fmtDateTime } from '../lib/utils';
 import { EditTxDialog, AddTxDialog } from '../components/ui/TxDialogs';
 
@@ -66,7 +65,6 @@ export function AccountDetail() {
   const { id } = useParams<{ id: string }>();
   const accountId = Number(id);
   const qc = useQueryClient();
-  const userId = useUserId();
 
   const { data: account, error: accountError } = useQuery<Account>({
     queryKey: ['account', accountId],
@@ -90,7 +88,7 @@ export function AccountDetail() {
 
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories'],
-    queryFn: () => api.get(`/categories/?user_id=${userId}`),
+    queryFn: () => api.get('/categories/'),
   });
   const catMap = Object.fromEntries((categories ?? []).map((c: any) => [String(c.id), c.name]));
 
@@ -100,7 +98,7 @@ export function AccountDetail() {
   });
   const { data: ledgers } = useQuery<any[]>({
     queryKey: ['ledgers'],
-    queryFn: () => api.get(`/ledgers/?user_id=${userId}`),
+    queryFn: () => api.get('/ledgers/'),
   });
 
   const refreshTx = () => {
@@ -123,7 +121,7 @@ export function AccountDetail() {
 
   // 表外/普通切换 — stats membership of this account's txns flips with it
   const toggleOffBook = useMutation({
-    mutationFn: (offBook: boolean) => api.put(`/accounts/${accountId}?user_id=${userId}`, { off_book: offBook }),
+    mutationFn: (offBook: boolean) => api.put(`/accounts/${accountId}`, { off_book: offBook }),
       onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['account', accountId] });
       qc.invalidateQueries({ queryKey: ['accounts'] });

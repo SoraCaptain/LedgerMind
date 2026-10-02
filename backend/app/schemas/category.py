@@ -12,7 +12,9 @@ class CategoryBase(BaseModel):
 
 
 class CategoryCreate(CategoryBase):
-    user_id: Optional[int] = None  # per-user scope; NULL = global
+    # user_id is NOT accepted from clients — identity comes from the Bearer
+    # token; a stray user_id in the body is ignored (pydantic extra="ignore")
+    pass
 
 
 class CategoryUpdate(BaseModel):

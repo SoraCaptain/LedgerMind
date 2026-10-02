@@ -14,13 +14,15 @@ import io
 import os
 import uuid
 
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.core.deps import get_current_user
 from app.services.attachment_storage import normalize_image
+from app.models.user import User
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
@@ -59,7 +61,7 @@ def _variants(filename: str) -> tuple[str, str]:
 # points at localhost:8008 — phone browsers follow it and fail ("Load failed").
 @router.post("", response_model=UploadResponse)
 @router.post("/", response_model=UploadResponse)
-async def upload_image(file: UploadFile = File(...)):
+async def upload_image(file: UploadFile = File(...), user: User = Depends(get_current_user)):
     content = await file.read()
     try:
         img = normalize_image(Image.open(io.BytesIO(content)))
@@ -83,6 +85,10 @@ async def upload_image(file: UploadFile = File(...)):
 @router.get("/{filename}")
 def get_uploaded_image(filename: str, size: str = Query(default="display")):
     """Serve an uploaded image (chat thumbnails/viewer).
+
+    Tokenless capability URL: filenames are server-generated uuid4 hex
+    (unguessable), and browser <img> tags cannot send Authorization headers.
+    The POST side is token-checked.
 
     size=thumb → the 300px thumbnail variant when present; otherwise the file
     itself. Falls back to the named file whenever a variant is missing

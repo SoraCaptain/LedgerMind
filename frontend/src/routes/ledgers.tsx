@@ -2,25 +2,23 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
-import { useUserId, useUser, useAuth, type AuthUser } from '../lib/auth';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
 export function Ledgers() {
   const qc = useQueryClient();
   const { updateUser } = useAuth();
   const user = useUser();
-  const userId = useUserId();
-  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get(`/ledgers/?user_id=${userId}`) });
+  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/') });
   const [form, setForm] = useState({ name: '', currency: 'HKD' });
 
   // ── delete flow: click → confirm dialog (with budget count) → request ──
   const [pendingDel, setPendingDel] = useState<{ ledger: any; budgetCount: number } | null>(null);
   const [delError, setDelError] = useState('');
 
-  const create = useMutation({ mutationFn: (b: any) => api.post(`/ledgers/?user_id=${userId}`, b), onSuccess: () => { qc.invalidateQueries({ queryKey: ['ledgers'] }); setForm({ name: '', currency: 'HKD' }); } });
+  const create = useMutation({ mutationFn: (b: any) => api.post('/ledgers/', b), onSuccess: () => { qc.invalidateQueries({ queryKey: ['ledgers'] }); setForm({ name: '', currency: 'HKD' }); } });
 
   const del = useMutation({
-    mutationFn: (id: number) => api.del(`/ledgers/${id}?user_id=${userId}`),
+    mutationFn: (id: number) => api.del(`/ledgers/${id}`),
     onSuccess: async () => {
       setPendingDel(null);
       setDelError('');
@@ -35,7 +33,7 @@ export function Ledgers() {
   });
 
   const switchLedger = useMutation({
-    mutationFn: (id: number) => api.post(`/ledgers/switch?user_id=${userId}`, { ledger_id: id }),
+    mutationFn: (id: number) => api.post('/ledgers/switch', { ledger_id: id }),
     onSuccess: async () => {
       try {
         updateUser(await api.get<AuthUser>('/auth/me')); // refresh last_ledger_id in context + localStorage
@@ -52,7 +50,7 @@ export function Ledgers() {
     setDelError('');
     let budgetCount = 0;
     try {
-      const budgets = await api.get<any[]>(`/budgets/?user_id=${userId}&ledger_id=${ledger.id}`);
+      const budgets = await api.get<any[]>(`/budgets/?ledger_id=${ledger.id}`);
       budgetCount = Array.isArray(budgets) ? budgets.length : 0;
     } catch {
       /* count fetch failure must not block deletion — dialog just omits the count */

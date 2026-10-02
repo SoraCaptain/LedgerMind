@@ -5,6 +5,7 @@ import os
 import app.routers.upload as upload_mod
 from app.database import SessionLocal
 from app.models.chat_message import ChatMessage
+from app.models.user import User
 
 
 def _mk_msg(user_id: int, image_url: str | None) -> int:
@@ -53,6 +54,10 @@ def test_delete_message_without_image(client, db):
 
 
 def test_delete_message_wrong_user_404(client, db):
-    mid = _mk_msg(1, None)
-    resp = client.delete(f"/api/v1/agent/messages/{mid}?user_id=2")
+    """A message owned by another user cannot be deleted with my token."""
+    stranger = User(phone="+77711200003")
+    db.add(stranger)
+    db.flush()
+    mid = _mk_msg(stranger.id, None)
+    resp = client.delete(f"/api/v1/agent/messages/{mid}?user_id=1")
     assert resp.status_code == 404

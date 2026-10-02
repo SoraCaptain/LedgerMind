@@ -121,19 +121,28 @@ class TestMultiUserIsolation:
         u1, l1 = seed_user("+8523000021", currency="CNY")
         u2, l2 = seed_user("+8523000022", currency="HKD")
 
+        # act as each user in turn (token identity; ?user_id is ignored)
+        client.impersonate(u1.id)
         acc1 = _make_account(client, u1.id, name="Alipay1", currency="CNY")
+        client.impersonate(u2.id)
         acc2 = _make_account(client, u2.id, name="Cash2", currency="HKD")
 
+        client.impersonate(u1.id)
         _make_txn(client, u1.id, l1.id, acc1["id"], amount="30.00", currency="CNY")
+        client.impersonate(u2.id)
         _make_txn(client, u2.id, l2.id, acc2["id"], amount="40.00", currency="HKD")
 
+        client.impersonate(u1.id)
         txs1 = client.get("/api/v1/transactions/", params={"ledger_id": l1.id}).json()
+        client.impersonate(u2.id)
         txs2 = client.get("/api/v1/transactions/", params={"ledger_id": l2.id}).json()
         assert len(txs1) == 1 and float(txs1[0]["original_amount"]) == 30.0
         assert len(txs2) == 1 and float(txs2[0]["original_amount"]) == 40.0
 
         # active ledger auto-set on first ledger, per user
+        client.impersonate(u1.id)
         active1 = client.get("/api/v1/ledgers/active", params={"user_id": u1.id}).json()
+        client.impersonate(u2.id)
         active2 = client.get("/api/v1/ledgers/active", params={"user_id": u2.id}).json()
         assert active1["id"] == l1.id
         assert active2["id"] == l2.id

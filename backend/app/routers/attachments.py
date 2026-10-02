@@ -17,9 +17,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.transaction import Transaction
 from app.models.txn_attachment import TxnAttachment
+from app.models.user import User
 from app.services import attachment_storage
 
 router = APIRouter(tags=["attachments"])
@@ -33,6 +35,7 @@ class AttachmentRead(BaseModel):
     id: int
     txn_id: int
     sort_order: int
+    storage_key: str
     orig_filename: str | None = None
     mime: str
     size: int
@@ -42,18 +45,19 @@ class AttachmentRead(BaseModel):
     model_config = {"from_attributes": True}
 
 
-def _get_txn(db: Session, tx_id: int) -> Transaction:
+def _get_txn(db: Session, tx_id: int, user: User) -> Transaction:
+    """Fetch a txn the user owns — 404 for other users' txns."""
     tx = db.get(Transaction, tx_id)
-    if not tx:
+    if not tx or tx.user_id != user.id:
         raise HTTPException(status_code=404, detail="Transaction not found")
     return tx
 
 
 @router.post("/transactions/{tx_id}/attachments", response_model=List[AttachmentRead], status_code=status.HTTP_201_CREATED)
-def add_attachments(tx_id: int, files: List[UploadFile] = File(...), db: Session = Depends(get_db)):
+def add_attachments(tx_id: int, files: List[UploadFile] = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Attach 1-3 images to a txn (hard cap: 3 per txn overall). Uploads are
     re-compressed server-side (1600px JPEG + 300px thumb); HEIC accepted."""
-    tx = _get_txn(db, tx_id)
+    tx = _get_txn(db, tx_id, user)
     existing = db.query(TxnAttachment).filter(TxnAttachment.txn_id == tx_id).count()
     if existing + len(files) > MAX_ATTACHMENTS:
         raise HTTPException(
@@ -112,8 +116,8 @@ def add_attachments(tx_id: int, files: List[UploadFile] = File(...), db: Session
 
 
 @router.get("/transactions/{tx_id}/attachments", response_model=List[AttachmentRead])
-def list_attachments(tx_id: int, db: Session = Depends(get_db)):
-    _get_txn(db, tx_id)
+def list_attachments(tx_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _get_txn(db, tx_id, user)
     return (
         db.query(TxnAttachment)
         .filter(TxnAttachment.txn_id == tx_id)
@@ -122,9 +126,19 @@ def list_attachments(tx_id: int, db: Session = Depends(get_db)):
     )
 
 
-@router.get("/attachments/{att_id}")
-def get_attachment(att_id: int, size: str = Query(default="orig"), db: Session = Depends(get_db)):
-    att = db.get(TxnAttachment, att_id)
+@router.get("/attachments/key/{storage_key}")
+def get_attachment_by_key(storage_key: str, size: str = Query(default="orig"), db: Session = Depends(get_db)):
+    """Serve image bytes by unguessable storage key (capability URL).
+
+    Tokenless on purpose: browser <img>/window.open cannot send Authorization
+    headers. The key is a server-generated random identifier, unlike the old
+    numeric-id endpoint which was enumerable. Mutations (delete) stay
+    token-checked."""
+    att = (
+        db.query(TxnAttachment)
+        .filter(TxnAttachment.storage_key == storage_key)
+        .first()
+    )
     if not att:
         raise HTTPException(status_code=404, detail="Attachment not found")
     thumb = size == "thumb"
@@ -140,10 +154,11 @@ def get_attachment(att_id: int, size: str = Query(default="orig"), db: Session =
 
 
 @router.delete("/attachments/{att_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_attachment(att_id: int, db: Session = Depends(get_db)):
-    """Remove one attachment: DB row first, then best-effort file cleanup."""
+def delete_attachment(att_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove one attachment: DB row first, then best-effort file cleanup.
+    Scoped to the owner."""
     att = db.get(TxnAttachment, att_id)
-    if not att:
+    if not att or att.user_id != user.id:
         raise HTTPException(status_code=404, detail="Attachment not found")
     txn_id, key = att.txn_id, att.storage_key
     db.delete(att)

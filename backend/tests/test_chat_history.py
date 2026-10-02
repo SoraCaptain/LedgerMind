@@ -2,6 +2,10 @@
 
 from datetime import datetime, timedelta
 
+from app.models.user import User
+
+from tests.conftest import TEST_USER_ID, token_for
+
 HISTORY_URL = "/api/v1/agent/history"
 
 
@@ -29,7 +33,7 @@ def test_history_endpoint_returns_rows_ascending(client, db):
     """Latest N messages returned oldest-first, only `limit` rows, all fields present."""
     from app.models.chat_message import ChatMessage
 
-    uid = 777001
+    uid = TEST_USER_ID
     base = datetime(2026, 9, 9, 12, 0, 0)
     db.add_all([
         ChatMessage(user_id=uid, session_id=f"user:{uid}", role="user",
@@ -41,7 +45,7 @@ def test_history_endpoint_returns_rows_ascending(client, db):
     ])
     db.commit()
 
-    resp = client.get(f"{HISTORY_URL}?user_id={uid}&limit=2")
+    resp = client.get(f"{HISTORY_URL}?limit=2")
     assert resp.status_code == 200
     rows = resp.json()
     assert len(rows) == 2
@@ -54,9 +58,15 @@ def test_history_endpoint_returns_rows_ascending(client, db):
         assert r["created_at"]
 
 
-def test_history_endpoint_empty(client):
-    """Unknown user_id → 200 with an empty list."""
-    resp = client.get(f"{HISTORY_URL}?user_id=987654321&limit=50")
+def test_history_endpoint_empty(client, db):
+    """A user with no messages → 200 with an empty list (own token only)."""
+    stranger = User(phone="+77711100001")
+    db.add(stranger)
+    db.flush()
+    resp = client.get(
+        f"{HISTORY_URL}?limit=50",
+        headers={"Authorization": f"Bearer {token_for(stranger.id)}"},
+    )
     assert resp.status_code == 200
     assert resp.json() == []
 
@@ -65,7 +75,7 @@ def test_history_endpoint_filters_by_local_date(client, db):
     """?date=&tz_offset= returns only that local calendar day's messages."""
     from app.models.chat_message import ChatMessage
 
-    uid = 777002
+    uid = TEST_USER_ID
     # tz_offset=-480 → UTC+8 (local = UTC + 8h)
     # Local day 2026-09-09 spans UTC [2026-09-08T16:00, 2026-09-09T16:00)
     db.add_all([
@@ -81,7 +91,7 @@ def test_history_endpoint_filters_by_local_date(client, db):
     ])
     db.commit()
 
-    resp = client.get(f"{HISTORY_URL}?user_id={uid}&date=2026-09-09&tz_offset=-480")
+    resp = client.get(f"{HISTORY_URL}?date=2026-09-09&tz_offset=-480")
     assert resp.status_code == 200
     rows = resp.json()
     assert [r["content"] for r in rows] == [
@@ -94,7 +104,7 @@ def test_history_dates_endpoint_groups_by_local_day(client, db):
     """Distinct local days with counts, newest first; days without chats absent."""
     from app.models.chat_message import ChatMessage
 
-    uid = 777003
+    uid = TEST_USER_ID
     base = datetime(2026, 9, 9, 18, 0, 0)  # UTC 18:00 → local (UTC+8) 9/10 02:00
     db.add_all([
         ChatMessage(user_id=uid, session_id=f"user:{uid}", role="user",
@@ -106,7 +116,7 @@ def test_history_dates_endpoint_groups_by_local_day(client, db):
     ])
     db.commit()
 
-    resp = client.get(f"{HISTORY_URL}/dates?user_id={uid}&tz_offset=-480")
+    resp = client.get(f"{HISTORY_URL}/dates?tz_offset=-480")
     assert resp.status_code == 200
     sessions = resp.json()
     assert sessions == [
@@ -115,9 +125,15 @@ def test_history_dates_endpoint_groups_by_local_day(client, db):
     ]
 
 
-def test_history_dates_endpoint_empty(client):
-    """Unknown user_id → 200 with an empty list (no sessions)."""
-    resp = client.get(f"{HISTORY_URL}/dates?user_id=987654321")
+def test_history_dates_endpoint_empty(client, db):
+    """A user with no messages → 200 with an empty list (no sessions)."""
+    stranger = User(phone="+77711100002")
+    db.add(stranger)
+    db.flush()
+    resp = client.get(
+        f"{HISTORY_URL}/dates",
+        headers={"Authorization": f"Bearer {token_for(stranger.id)}"},
+    )
     assert resp.status_code == 200
     assert resp.json() == []
 

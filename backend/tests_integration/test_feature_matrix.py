@@ -266,9 +266,9 @@ class TestAttachmentRules:
         att = r.json()[0]
         assert (att["width"], att["height"]) == (2048, 1024)  # shortest edge = 1024
 
-        orig = Image.open(io.BytesIO(client.get("/api/v1/attachments/%d" % att["id"]).content))
+        orig = Image.open(io.BytesIO(client.get("/api/v1/attachments/key/%s" % att["storage_key"]).content))
         assert min(orig.size) == 1024
-        thumb = Image.open(io.BytesIO(client.get("/api/v1/attachments/%d?size=thumb" % att["id"]).content))
+        thumb = Image.open(io.BytesIO(client.get("/api/v1/attachments/key/%s?size=thumb" % att["storage_key"]).content))
         assert max(thumb.size) == 300
 
 

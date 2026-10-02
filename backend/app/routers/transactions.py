@@ -7,11 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.account import Account
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
 from app.models.txn_attachment import TxnAttachment
+from app.models.user import User
 from app.services import attachment_storage
 from app.schemas.transaction import (
     TransactionCreate,
@@ -56,7 +58,8 @@ def _compute_base_amount(
 
 
 @router.post("/", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
-def create_transaction(payload: TransactionCreate, user_id: int = Query(1), db: Session = Depends(get_db)):
+def create_transaction(payload: TransactionCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user_id = user.id
     # Validate account exists
     if not db.get(Account, payload.account_id):
         raise HTTPException(status_code=404, detail="Account not found")
@@ -137,9 +140,10 @@ def list_transactions(
     tx_type: Optional[str] = None,
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Transaction)
+    q = db.query(Transaction).filter(Transaction.user_id == user.id)
     if ledger_id:
         q = q.filter(Transaction.ledger_id == ledger_id)
     if account_id:
@@ -169,19 +173,22 @@ def list_transactions(
 
 
 @router.get("/{tx_id}", response_model=TransactionRead)
-def get_transaction(tx_id: int, db: Session = Depends(get_db)):
+def get_transaction(tx_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     tx = db.get(Transaction, tx_id)
-    if not tx:
+    if not tx or tx.user_id != user.id:
         raise HTTPException(status_code=404, detail="Transaction not found")
     return tx
 
 
 @router.put("/{tx_id}", response_model=TransactionRead)
 def update_transaction(
-    tx_id: int, payload: TransactionUpdate, db: Session = Depends(get_db)
+    tx_id: int,
+    payload: TransactionUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     tx = db.get(Transaction, tx_id)
-    if not tx:
+    if not tx or tx.user_id != user.id:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
     updates = payload.model_dump(exclude_unset=True)
@@ -250,9 +257,9 @@ def update_transaction(
 
 
 @router.delete("/{tx_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_transaction(tx_id: int, db: Session = Depends(get_db)):
+def delete_transaction(tx_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     tx = db.get(Transaction, tx_id)
-    if not tx:
+    if not tx or tx.user_id != user.id:
         raise HTTPException(status_code=404, detail="Transaction not found")
     # attachments: rows go with the txn (plain FK, no DB cascade), files after
     keys = [

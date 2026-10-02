@@ -42,6 +42,9 @@ else:
     os.environ["DATABASE_URL"] = INTEGRATION_DB_URL
     os.environ["SIGNAL_PHONE_NUMBER"] = ""  # _send_signal_reply becomes a no-op log
     os.environ.setdefault("LLM_DISABLE_THINKING", "1")  # fast classifier turns
+    # webhook router is disabled by default now; the integration suite
+    # covers it, so opt in for the test app instance
+    os.environ.setdefault("ENABLE_SIGNAL_WEBHOOK", "1")
     _MEM_DIR = tempfile.mkdtemp(prefix="ledgermind_it_mem_")
     os.environ.setdefault("MEMORY_DB_PATH", os.path.join(_MEM_DIR, "memory.sqlite3"))
 
@@ -152,8 +155,12 @@ else:
             s.close()
 
     @pytest.fixture()
-    def seed_user(db):
-        """Create user + active ledger + cash account; returns (user, ledger)."""
+    def seed_user(db, client):
+        """Create user + active ledger + cash account; returns (user, ledger).
+
+        Also switches the REST client's token to the new user (identity is
+        token-based now; ?user_id= params in tests are ignored no-ops). Use
+        ``client.impersonate(uid)`` to act as a different user afterwards."""
 
         def _seed(phone: str, *, name: str = "ITUser", currency: str = "HKD",
                   accounts: tuple[str, ...] = ("现金",)):
@@ -174,6 +181,7 @@ else:
             db.commit()
             db.refresh(user)
             db.refresh(ledger)
+            client.impersonate(user.id)
             return user, ledger
 
         return _seed
@@ -184,9 +192,17 @@ else:
     def client(integration_engine):
         from fastapi.testclient import TestClient
 
+        from app.core import security
         from app.main import app as fastapi_app
 
         with TestClient(fastapi_app) as c:
+            # lifespan seeds the passwordless default user (id 1 after TRUNCATE
+            # RESTART IDENTITY) — authenticate as it by default; seed_user/
+            # impersonate switch identities per test.
+            c.impersonate = lambda uid: c.headers.__setitem__(
+                "Authorization", f"Bearer {security.create_token(uid)}"
+            )
+            c.impersonate(1)
             yield c
 
     # ── Fake LLM for the classifier node ──────────────────────────────────────

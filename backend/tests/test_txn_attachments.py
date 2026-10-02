@@ -65,34 +65,35 @@ def test_upload_compresses_and_caps_at_three(client, db):
 def test_fetch_original_and_thumb(client, db):
     tx_id = _mk_txn(db, name="ATT钱包2")
     resp = _upload(client, tx_id, [_jpeg(1200, 900)])
-    att_id = resp.json()[0]["id"]
+    att = resp.json()[0]
 
-    orig = client.get(f"/api/v1/attachments/{att_id}")
+    orig = client.get(f"/api/v1/attachments/key/{att['storage_key']}")
     assert orig.status_code == 200
     assert orig.headers["content-type"] == "image/jpeg"
     assert orig.headers.get("etag")
     w, h = Image.open(io.BytesIO(orig.content)).size
     assert (w, h) == (1200, 900)
 
-    thumb = client.get(f"/api/v1/attachments/{att_id}?size=thumb")
+    thumb = client.get(f"/api/v1/attachments/key/{att['storage_key']}?size=thumb")
     tw, th = Image.open(io.BytesIO(thumb.content)).size
     assert max(tw, th) == 300  # thumbnail shrunk to ≤300px
     assert len(thumb.content) < len(orig.content)
 
-    assert client.get("/api/v1/attachments/99999").status_code == 404
+    # unknown keys 404; the old enumerable numeric-id GET is gone (405)
+    assert client.get("/api/v1/attachments/key/nonexistent").status_code == 404
+    assert client.get(f"/api/v1/attachments/{att['id']}").status_code == 405
 
 
 def test_delete_removes_row_and_files(client, db, tmp_path):
     tx_id = _mk_txn(db, name="ATT钱包3")
     resp = _upload(client, tx_id, [_jpeg(400, 300)])
     att = resp.json()[0]
-    key = att["id"]
 
     listing = client.get(f"/api/v1/transactions/{tx_id}/attachments").json()
     assert len(listing) == 1
 
-    assert client.delete(f"/api/v1/attachments/{key}").status_code == 204
-    assert client.get(f"/api/v1/attachments/{key}").status_code == 404
+    assert client.delete(f"/api/v1/attachments/{att['id']}").status_code == 204
+    assert client.get(f"/api/v1/attachments/key/{att['storage_key']}").status_code == 404
     assert client.get(f"/api/v1/transactions/{tx_id}/attachments").json() == []
     # both files and the bucket dir are gone
     left = list((tmp_path / "atts").rglob("*"))
@@ -120,7 +121,7 @@ def test_delete_txn_cascades_attachments(client, db):
 
     assert client.delete(f"/api/v1/transactions/{tx_id}").status_code == 204
     for aid in att_ids:
-        assert client.get(f"/api/v1/attachments/{aid}").status_code == 404
+        assert client.get(f"/api/v1/attachments/{aid}").status_code == 405  # numeric GET removed
 
 
 def test_upload_missing_txn_404(client, db):

@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2, SlidersHorizontal } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
-import { useUserId } from '../lib/auth';
 import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
 import { MobileRow, TypeBadge } from './dashboard';
 import { Input, Select, EditTxDialog } from '../components/ui/TxDialogs';
@@ -17,7 +16,6 @@ const fmtRate = (v: unknown) => {
 
 export function Transactions() {
   const qc = useQueryClient();
-  const userId = useUserId();
   const now = new Date();
   const [filters, setFilters] = useState({
     ledger_id: '',
@@ -46,8 +44,8 @@ export function Transactions() {
 
   const [form, setForm] = useState({ type: 'expense', ledger_id: '', account_id: '', category_id: '', original_amount: '', currency: 'HKD', title: '', merchant: '', notes: '', txn_date: new Date().toISOString().slice(0, 10) });
   const { data: accounts } = useQuery<any[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
-  const { data: categories } = useQuery<any[]>({ queryKey: ['categories'], queryFn: () => api.get(`/categories/?user_id=${userId}`) });
-  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get(`/ledgers/?user_id=${userId}`) });
+  const { data: categories } = useQuery<any[]>({ queryKey: ['categories'], queryFn: () => api.get('/categories/') });
+  const { data: ledgers } = useQuery<any[]>({ queryKey: ['ledgers'], queryFn: () => api.get('/ledgers/') });
 
   // Default the add-form ledger to the first ledger once loaded (was hardcoded '1')
   useEffect(() => {

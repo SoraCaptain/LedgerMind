@@ -11,7 +11,9 @@ class BudgetBase(BaseModel):
 
 
 class BudgetCreate(BudgetBase):
-    user_id: int
+    # user_id is NOT accepted from clients — identity comes from the Bearer
+    # token (a stray user_id in the body is ignored by pydantic's default
+    # extra="ignore" behavior)
     ledger_id: int
 
 

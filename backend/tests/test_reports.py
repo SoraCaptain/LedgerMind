@@ -1,18 +1,19 @@
 """Tests for the reports endpoints — user scoping and unified balance."""
 
 from app.core.config import settings
+from app.models.account import Account
 from app.models.ledger import Ledger
 from app.models.user import User
 
 
-def _make_account(client, name: str, user_id: int, balance: str | None = None, currency: str = "CNY"):
-    """Create an account owned by ``user_id`` via the accounts API."""
+def _make_account(client, name: str, balance: str | None = None, currency: str = "CNY"):
+    """Create an account for the token (seeded test) user via the accounts API.
+    A user_id param is ignored — identity comes from the Bearer token."""
     payload = {"name": name, "type": "bank", "default_currency": currency}
     if balance is not None:
         payload["balance"] = balance
     resp = client.post(
         "/api/v1/accounts/",
-        params={"user_id": user_id},
         json=payload,
     )
     assert resp.status_code == 201, resp.text
@@ -28,23 +29,21 @@ class TestReportsBalance:
         other_user = User(phone="+11111111111", name="OtherUser", base_currency="CNY")
         db.add(other_user)
         db.flush()
+        theirs = Account(
+            user_id=other_user.id, name="BalanceTheirs", type="bank", default_currency="CNY"
+        )
+        db.add(theirs)
+        db.commit()
 
-        mine = _make_account(client, "BalanceMine", seeded_user.id)
-        theirs = _make_account(client, "BalanceTheirs", other_user.id)
+        mine = _make_account(client, "BalanceMine")
 
-        # Default request must only return the seeded user's accounts
+        # The token user's balance must not include another user's accounts
         resp = client.get("/api/v1/reports/balance")
         assert resp.status_code == 200
         rows = resp.json()
         account_ids = {row["account_id"] for row in rows}
         assert mine["id"] in account_ids
-        assert theirs["id"] not in account_ids
-
-        # Explicit user_id must return only the other user's accounts
-        resp = client.get(f"/api/v1/reports/balance?user_id={other_user.id}")
-        assert resp.status_code == 200
-        rows = resp.json()
-        assert {row["account_id"] for row in rows} == {theirs["id"]}
+        assert theirs.id not in account_ids
 
     def test_balance_is_opening_plus_transaction_flows(self, client, db):
         # Resolve the session-seeded user/ledger rather than hardcoding ids
@@ -53,14 +52,13 @@ class TestReportsBalance:
         assert seeded_user is not None and seeded_ledger is not None
 
         # Opening/manual balance of 100 on the stored column
-        account = _make_account(client, "UnifiedBalanceAcc", seeded_user.id, balance="100")
+        account = _make_account(client, "UnifiedBalanceAcc", balance="100")
 
         # Use the ledger's currency so _compute_base_amount does not hit the network
         base_currency = seeded_ledger.currency
         for tx_type, amount in (("income", "50"), ("expense", "20")):
             resp = client.post(
                 "/api/v1/transactions/",
-                params={"user_id": seeded_user.id},
                 json={
                     "type": tx_type,
                     "ledger_id": seeded_ledger.id,
@@ -71,7 +69,7 @@ class TestReportsBalance:
             )
             assert resp.status_code == 201, resp.text
 
-        resp = client.get("/api/v1/reports/balance", params={"user_id": seeded_user.id})
+        resp = client.get("/api/v1/reports/balance")
         assert resp.status_code == 200
         row = next(r for r in resp.json() if r["account_id"] == account["id"])
         assert row["balance"] == 130.0  # 100 opening + 50 income - 20 expense
@@ -82,19 +80,19 @@ class TestReportsBalance:
         seeded_user = db.query(User).first()
         assert seeded_user is not None
 
-        _make_account(client, "BalFilterCNY", seeded_user.id)
-        hkd = _make_account(client, "BalFilterHKD", seeded_user.id, currency="HKD")
+        _make_account(client, "BalFilterCNY")
+        hkd = _make_account(client, "BalFilterHKD", currency="HKD")
 
         resp = client.get(
             "/api/v1/reports/balance",
-            params={"user_id": seeded_user.id, "currency": "hkd"},
+            params={"currency": "hkd"},
         )
         assert resp.status_code == 200
         assert {r["account_id"] for r in resp.json()} == {hkd["id"]}
 
         resp = client.get(
             "/api/v1/reports/balance",
-            params={"user_id": seeded_user.id, "currency": "XX"},
+            params={"currency": "XX"},
         )
         assert resp.status_code == 422
 
@@ -102,8 +100,8 @@ class TestReportsBalance:
         seeded_user = db.query(User).first()
         assert seeded_user is not None
 
-        _make_account(client, "BalConvCNY", seeded_user.id, balance="100")
-        _make_account(client, "BalConvHKD", seeded_user.id, balance="50", currency="HKD")
+        _make_account(client, "BalConvCNY", balance="100")
+        _make_account(client, "BalConvHKD", balance="50", currency="HKD")
         monkeypatch.setattr(
             "app.routers.reports.get_rate",
             lambda frm, to: {("CNY", "JPY"): 1.1, ("HKD", "JPY"): 20.0}.get((frm, to)),
@@ -111,7 +109,7 @@ class TestReportsBalance:
 
         resp = client.get(
             "/api/v1/reports/balance",
-            params={"user_id": seeded_user.id, "display_currency": "JPY"},
+            params={"display_currency": "JPY"},
         )
         assert resp.status_code == 200
         rows = {r["account_name"]: r for r in resp.json()}
@@ -125,6 +123,6 @@ class TestReportsBalance:
         monkeypatch.setattr("app.routers.reports.get_rate", lambda frm, to: None)
         resp = client.get(
             "/api/v1/reports/balance",
-            params={"user_id": seeded_user.id, "display_currency": "JPY"},
+            params={"display_currency": "JPY"},
         )
         assert resp.status_code == 503
