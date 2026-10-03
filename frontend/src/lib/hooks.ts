@@ -35,9 +35,9 @@ export function useVisualViewport() {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         const keyboardOpen = vv.height < window.innerHeight - 120;
-        // The shell already matches the visual viewport; any document scroll
-        // iOS made to reveal the input would double-offset it — normalize it.
-        if (keyboardOpen && window.scrollY !== 0) window.scrollTo(0, 0);
+        // The shell is fixed to the layout viewport; any document scroll
+        // (e.g. iOS revealing a focused input) offsets it — normalize it.
+        if (window.scrollY !== 0) window.scrollTo(0, 0);
         setState({ height: vv.height, offsetTop: vv.offsetTop, keyboardOpen });
       });
     };

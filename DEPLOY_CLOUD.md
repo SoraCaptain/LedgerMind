@@ -117,27 +117,119 @@ Then open the app, log in with the existing account, and open one transaction
 that has an image — the thumbnail proves the attachment tree landed intact.
 Delete the dump afterwards: `rm /root/ledgerdb.sql`.
 
-## 5. Public-internet security checklist
+## 5. Go live with TLS (ledgermind.space)
 
-The API is token-authenticated (all data endpoints reject anonymous calls;
-identity comes only from the signed Bearer token), but the deployment itself
-must be locked down:
+Assumes §0–4 are done (the stack already runs on `http://<server-ip>:8501`;
+on a fresh box do §0 — and §1–4 when migrating data — first). The API is
+token-authenticated; this section turns the running plaintext deployment
+into the TLS-only public one.
 
-- **TLS (ledgermind.space)**: create the DNS A record `ledgermind.space →
-  server EIP`, set `DOMAIN=ledgermind.space` in `.env`, deploy with
-  `docker compose -f docker-compose.cloud.yml --profile tls up -d` (Caddy
-  fetches a Let's Encrypt cert automatically — ports 80/443 must be open for
-  the HTTP-01 challenge). **Close 8501 in the security group** once TLS is
-  up: it serves plaintext and would bypass TLS. Security group ends up as:
-  80/tcp, 443/tcp (+udp for HTTP/3), 22 for SSH (key-only).
-- `.env`: set `SECRET_KEY` (`openssl rand -hex 32`) and a strong
-  `POSTGRES_PASSWORD`. Empty `SECRET_KEY` logs in everyone again after every
-  redeploy.
-- **Registration is invite-only**: set `REGISTER_INVITE_CODE` (e.g.
-  `openssl rand -hex 6`) — strangers cannot create accounts or burn the LLM
-  API key. Empty = registration fully closed (logins keep working).
-- `ENABLE_SIGNAL_WEBHOOK` stays unset (default off) — the webhook trusts the
-  sender field and must never face the internet.
+### 5.1 DNS (at your domain registrar, ~5 min)
+
+Add one A record pointing the apex at the server EIP:
+
+```
+Type: A    Host: @    Value: 47.84.52.2    TTL: default
+```
+
+Verify propagation from your laptop before continuing — Let's Encrypt will
+not issue a certificate for a name that does not resolve to this server:
+
+```bash
+dig +short ledgermind.space        # must print 47.84.52.2
+```
+
+### 5.2 Open 80/443 in the cloud firewall (BEFORE first boot)
+
+Aliyun console → 轻量应用服务器 → your server → 防火墙 → 添加规则:
+
+| 应用类型 | 协议 | 端口 | 备注 |
+|---|---|---|---|
+| HTTP | TCP | 80 | Let's Encrypt HTTP-01 challenge + HTTPS redirect |
+| HTTPS | TCP | 443 | the app |
+| 自定义 | UDP | 443 | HTTP/3 |
+
+(On an ECS box the same rules live in 安全组 → 配置规则.)
+
+8501 gets closed in §5.5; leave it open for now.
+
+### 5.3 Fill `.env` on the server
+
+```bash
+ssh -i ~/access_key.pem root@47.84.52.2
+cd /home/admin/gitlocal/LedgerMind
+sudo -u admin git pull                     # bring in the hardening commits
+nano .env
+```
+
+Set three keys (generate the two random ones on the server, paste into
+`.env`; `DOMAIN` already exists from the example — REPLACE it, don't append):
+
+```bash
+openssl rand -hex 32    # → SECRET_KEY          (token signing key, 256-bit)
+openssl rand -hex 6     # → REGISTER_INVITE_CODE (typed on phones — keep short)
+```
+
+```
+SECRET_KEY=<64 hex chars>
+REGISTER_INVITE_CODE=<12 hex chars>
+DOMAIN=ledgermind.space
+```
+
+Save (`Ctrl-O`, `Enter`, `Ctrl-X` in nano), then `chmod 600 .env` if not
+already. `SECRET_KEY` is set-and-forget: rotating it later logs out every
+device (tokens live 30 days).
+
+### 5.4 Deploy
+
+Still on the server, from the repo dir:
+
+```bash
+docker compose -f docker-compose.cloud.yml --profile tls up -d --build
+```
+
+What this does: rebuilds the backend + frontend images (new code), starts
+the Caddy TLS proxy (profile `tls`), and Caddy obtains a Let's Encrypt cert
+for `ledgermind.space` on startup (a minute or two).
+
+Verify:
+
+```bash
+docker compose -f docker-compose.cloud.yml ps        # everything Up
+docker compose -f docker-compose.cloud.yml logs caddy | grep -iE 'certificate|error'
+```
+
+Then open `https://ledgermind.space` in a browser — the login page should
+load with a padlock; log in, and try 注册 with the invite code once.
+
+If the cert fails: 95% of the time DNS hasn't propagated (§5.1) or 80/443
+aren't open (§5.2) — fix, then `docker compose -f docker-compose.cloud.yml
+restart caddy`.
+
+### 5.5 Close the plaintext port
+
+Aliyun console → 防火墙: **delete the 8501 rule** (it serves plaintext and
+would bypass TLS). Keep 80/TCP, 443/TCP+UDP, 22 (SSH, key-only). Done — the
+app is now at `https://ledgermind.space` only.
+
+### 5.6 Updating later
+
+From the Jetson: commit + push. On the server:
+
+```bash
+cd /home/admin/gitlocal/LedgerMind && sudo -u admin git pull
+docker compose -f docker-compose.cloud.yml --profile tls up -d --build
+```
+
+Always pass `--profile tls` once TLS is on, so Caddy is redeployed with the
+rest.
+
+### 5.7 Remaining knobs (defaults are safe)
+
+- `REGISTER_INVITE_CODE` empty = registration fully closed; logins keep
+  working.
+- `ENABLE_SIGNAL_WEBHOOK` stays unset — the webhook trusts the sender field
+  and must never face the internet.
 - `ALLOWED_ORIGINS` stays empty (same-origin only) unless a separate origin
   really needs API access.
 - `/auth/login` + `/auth/register` are rate-limited per IP

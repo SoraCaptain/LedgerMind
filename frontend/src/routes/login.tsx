@@ -61,7 +61,7 @@ export function Login() {
   const ThemeIcon = themeMode === 'light' ? Sun : Moon;
 
   return (
-    <div className="h-dvh flex flex-col items-center justify-center bg-surface px-4 pt-safe pb-safe relative">
+    <div className="fixed inset-0 flex flex-col items-center justify-center bg-surface px-4 pt-safe pb-safe relative">
       {/* Theme toggle (available pre-login) */}
       <button
         onClick={toggleTheme}
