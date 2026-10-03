@@ -42,7 +42,11 @@ export function BottomNav() {
     <>
       {moreOpen && <MoreSheet onClose={() => setMoreOpen(false)} />}
 
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface/95 backdrop-blur border-t border-border pb-safe">
+      {/* In-flow bar (rendered as the last child of the shell's column): the
+          shell is fixed inset-0, so this sits flush on the physical bottom
+          edge in iOS standalone — fixed bottom-0 could land short of it.
+          pb-safe keeps taps above the home-indicator zone. */}
+      <nav className="md:hidden flex-none w-full bg-surface/95 backdrop-blur border-t border-border pb-safe">
         <div className="grid grid-cols-5 h-14">
           {tabs.map((t) => {
             const Icon = t.icon;
