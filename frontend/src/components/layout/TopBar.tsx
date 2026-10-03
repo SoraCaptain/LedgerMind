@@ -24,42 +24,46 @@ export function TopBar() {
   const ThemeIcon = mode === 'light' ? Sun : Moon;
 
   return (
-    <header className="h-12 md:h-14 border-b border-border flex items-center justify-between px-4 md:px-6 bg-surface flex-shrink-0">
-      <h1 className="text-base md:text-lg font-semibold">LedgerMind</h1>
-      <div className="flex items-center gap-2 md:gap-4 min-w-0">
-        <LedgerSwitcher />
-        <button
-          onClick={toggle}
-          title={THEME_LABELS[mode]}
-          aria-label={THEME_LABELS[mode]}
-          className="p-1.5 rounded-md text-gray-400 hover:text-gray-100
-                     hover:bg-surface-light transition-colors"
-        >
-          <ThemeIcon className="w-4 h-4" />
-        </button>
-        {user && (
-          <div className="flex items-center gap-2 pl-2 border-l border-border">
-            <span
-              className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-semibold
-                            flex items-center justify-center flex-shrink-0"
-              title={user.phone}
-            >
-              {(user.name || user.phone).slice(0, 1).toUpperCase()}
-            </span>
-            <span className="hidden md:inline text-sm text-gray-400 max-w-24 truncate">
-              {user.name || user.phone}
-            </span>
-            <button
-              onClick={onLogout}
-              title="退出登录"
-              aria-label="退出登录"
-              className="p-1.5 rounded-md text-gray-400 hover:text-red-400
-                         hover:bg-surface-light transition-colors"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+    // pt-safe: in a home-screen PWA (viewport-fit=cover) the app draws under
+    // the status bar — without this the top-bar controls sit behind it.
+    <header className="pt-safe border-b border-border bg-surface flex-shrink-0">
+      <div className="h-12 md:h-14 flex items-center justify-between px-4 md:px-6">
+        <h1 className="text-base md:text-lg font-semibold">LedgerMind</h1>
+        <div className="flex items-center gap-2 md:gap-4 min-w-0">
+          <LedgerSwitcher />
+          <button
+            onClick={toggle}
+            title={THEME_LABELS[mode]}
+            aria-label={THEME_LABELS[mode]}
+            className="p-1.5 rounded-md text-gray-400 hover:text-gray-100
+                       hover:bg-surface-light transition-colors"
+          >
+            <ThemeIcon className="w-4 h-4" />
+          </button>
+          {user && (
+            <div className="flex items-center gap-2 pl-2 border-l border-border">
+              <span
+                className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-semibold
+                              flex items-center justify-center flex-shrink-0"
+                title={user.phone}
+              >
+                {(user.name || user.phone).slice(0, 1).toUpperCase()}
+              </span>
+              <span className="hidden md:inline text-sm text-gray-400 max-w-24 truncate">
+                {user.name || user.phone}
+              </span>
+              <button
+                onClick={onLogout}
+                title="退出登录"
+                aria-label="退出登录"
+                className="p-1.5 rounded-md text-gray-400 hover:text-red-400
+                           hover:bg-surface-light transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

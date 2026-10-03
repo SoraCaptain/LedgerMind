@@ -21,7 +21,7 @@ const links = [
 
 export function Sidebar() {
   return (
-    <aside className="hidden md:flex w-56 h-dvh bg-surface border-r border-border flex-col fixed left-0 top-0">
+    <aside className="hidden md:flex w-56 inset-y-0 bg-surface border-r border-border flex-col fixed left-0">
       <div className="p-4 text-xl font-bold border-b border-border">💰 LedgerMind</div>
       <nav className="flex-1 p-2 space-y-1">
         {links.map((l) => {
