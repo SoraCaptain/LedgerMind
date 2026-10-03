@@ -19,15 +19,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Deploy to Aliyun ECS
-        uses: appleby/ssh-action@v1
-        with:
-          host: ${{ secrets.ECS_HOST }}
-          username: root
-          key: ${{ secrets.ECS_SSH_KEY }}
-          script: |
-            set -e
-            cd /home/admin/gitlocal/LedgerMind
-            sudo -u admin git pull --ff-only
-            docker compose -f docker-compose.cloud.yml up -d --build --wait
-            docker compose -f docker-compose.cloud.yml ps
-            docker image prune -f
+        env:
+          SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          SSH_HOST: ${{ secrets.ECS_HOST }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 root@"$SSH_HOST" \
+            "cd /home/admin/gitlocal/LedgerMind \
+             && sudo -u admin git pull --ff-only \
+             && docker compose -f docker-compose.cloud.yml up -d --build --wait \
+             && docker compose -f docker-compose.cloud.yml ps \
+             && docker image prune -f"
