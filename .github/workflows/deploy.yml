@@ -1,20 +1,61 @@
-# Cloud deploy: push to develop → SSH to Aliyun ECS → git pull + rebuild.
+# CI + cloud deploy: backend tests & frontend build gate the deploy.
+# push to develop → checks → (all green) SSH to Aliyun ECS → server-side
+# git pull + rebuild. pull_request to develop runs the checks without deploying.
 # Server layout (see DEPLOY_CLOUD.md): repo at /home/admin/gitlocal/LedgerMind,
 # owned by `admin` — git must run as admin (its id_rsa auths to GitHub),
 # docker runs as root.
-name: deploy-cloud
+name: ci-deploy
 
 on:
   push:
     branches: [develop]
+  pull_request:
+    branches: [develop]
   workflow_dispatch: {}
 
+# Per-ref serialization: two pushes to develop must not deploy concurrently
+# (server-side git pull + rebuild is not atomic); PR checks get their own slot.
 concurrency:
-  group: deploy-cloud
+  group: ci-deploy-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"  # match backend/Dockerfile
+          enable-cache: true
+      # same frozen sync as the Docker build — fails here when uv.lock is stale
+      - run: uv sync --frozen
+      # SQLite in-memory, no PostgreSQL service needed (see AGENTS.md)
+      - run: uv run pytest
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20  # match frontend/Dockerfile
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build  # tsc && vite build
+
   deploy:
+    if: github.event_name != 'pull_request'
+    needs: [backend-tests, frontend-build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
