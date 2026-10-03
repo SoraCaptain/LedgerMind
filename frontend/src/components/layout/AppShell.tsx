@@ -15,27 +15,23 @@ export function AppShell() {
     mainRef.current?.scrollTo({ top: 0 });
   }, [location.pathname]);
 
-  // iOS standalone-PWA bug: with black-translucent + viewport-fit=cover the
-  // web view spans the FULL screen, but innerHeight/100dvh/vv height report
-  // screen-minus-status-bar (812 vs 874) — sizing the shell from them leaves
-  // a dead strip at the physical bottom. outerHeight reports the truth.
-  const restHeight =
-    typeof window !== 'undefined'
-      ? Math.max(window.innerHeight, window.outerHeight || 0)
-      : 0;
+  // iOS standalone-PWA quirk (measured via the debug overlay): the layout
+  // viewport / ICB is innerHeight (812) even though the physical screen is
+  // 874. Content laid out beyond the ICB gets CLIPPED (nav labels vanished
+  // when the shell was sized 874), while the strip itself only paints the
+  // body background — which matches the nav, so it reads as part of the bar.
+  // Keep the shell at ICB size; keyboard-open pins to the visual viewport.
 
   return (
     <div
-      // Keyboard open: shrink to the visual viewport and follow it within the
-      // layout viewport. At rest: pin to the physical screen (see above).
-      className="fixed top-0 left-0 right-0 flex"
+      className="fixed inset-0 flex"
       style={
         keyboardOpen && vvHeight
           ? {
               height: `${vvHeight}px`,
               transform: offsetTop ? `translateY(${offsetTop}px)` : undefined,
             }
-          : { height: `${restHeight}px` }
+          : undefined
       }
     >
       <Sidebar />
@@ -52,8 +48,9 @@ export function AppShell() {
           <Outlet />
         </main>
         {/* In-flow bottom nav (was fixed bottom-0): as the last child of the
-            shell column it ends exactly where the shell ends — the physical
-            bottom edge. pb-safe keeps taps above the home indicator. */}
+            shell column it ends exactly where the shell (ICB) ends. The
+            unpaintable dead strip below shows the body background, which
+            matches the nav surface — visually seamless. */}
         {!keyboardOpen && <BottomNav />}
       </div>
     </div>
