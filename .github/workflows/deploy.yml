@@ -26,9 +26,6 @@ jobs:
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 root@"$SSH_HOST" \
-            "cd /home/admin/gitlocal/LedgerMind \
-             && sudo -u admin git pull --ff-only \
-             && docker compose -f docker-compose.cloud.yml up -d --build --wait \
-             && docker compose -f docker-compose.cloud.yml ps \
-             && docker image prune -f"
+          # 远端命令由服务器侧 forced command 接管 (/usr/local/bin/ledgermind-deploy，
+          # 绑定在 authorized_keys 的 ledgermind-gha-deploy 公钥上)，客户端发的任何命令都会被忽略
+          ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 root@"$SSH_HOST"
