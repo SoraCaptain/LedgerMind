@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { ImageViewer } from '../components/ui/ImageViewer';
 import { cn, toLocalDate } from '../lib/utils';
 import { useVisualViewport } from '../lib/hooks';
 
@@ -175,8 +176,6 @@ export function Chat() {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   // full-size image viewer (click a thumbnail to open, click anywhere to close)
   const [viewingImage, setViewingImage] = useState<string | null>(null);
-  // true once the full-size image has finished loading in the viewer
-  const [fullLoaded, setFullLoaded] = useState(false);
 
   // delete a single chat message (server row + local bubble); plain async —
   // this route manages state manually, no react-query
@@ -961,59 +960,10 @@ export function Chat() {
       </div>
       </div>
 
-      {/* Full-size image viewer — click backdrop or image to close.
-          Long-press the image for the iOS save sheet, or tap the download
-          button (same-origin + attachment header → saves the file).
-          The thumbnail (already cached from the bubble) shows instantly as a
-          placeholder; the full image fades in when loaded — over slow links
-          (tailscale relay) the 175KB original can take a while.
-          Buttons sit BELOW the status-bar touch dead zone (safe-area top). */}
-      {viewingImage && (() => {
-        const sep = viewingImage.includes('?') ? '&' : '?';
-        const thumbSrc = `${viewingImage}${sep}size=thumb`;
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-            onClick={() => { setViewingImage(null); setFullLoaded(false); }}
-          >
-            <div className="relative max-w-full max-h-full" onClick={(e) => e.stopPropagation()}>
-              <img
-                src={thumbSrc}
-                alt=""
-                className={`max-w-full max-h-full object-contain rounded-lg shadow-2xl ${fullLoaded ? 'invisible' : 'visible opacity-60'}`}
-              />
-              <img
-                src={viewingImage}
-                alt="Receipt full view"
-                className={`absolute inset-0 w-full h-full object-contain rounded-lg shadow-2xl transition-opacity duration-300 ${fullLoaded ? 'opacity-100' : 'opacity-0'}`}
-                onLoad={() => setFullLoaded(true)}
-              />
-            </div>
-            <div
-              className="absolute right-3 flex items-center gap-2"
-              style={{ top: 'calc(env(safe-area-inset-top) + 8px)', right: 'calc(env(safe-area-inset-right) + 12px)' }}
-            >
-              <a
-                href={`${viewingImage}${sep}download=1`}
-                download
-                className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-                aria-label="Download image"
-                title="下载图片"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <Download className="w-5 h-5" />
-              </a>
-              <button
-                className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-                aria-label="Close image"
-                onClick={() => { setViewingImage(null); setFullLoaded(false); }}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+      {/* Full-size image viewer — click backdrop or image to close */}
+      {viewingImage && (
+        <ImageViewer url={viewingImage} onClose={() => setViewingImage(null)} />
+      )}
     </div>
   );
 }
