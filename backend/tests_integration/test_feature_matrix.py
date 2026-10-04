@@ -111,12 +111,20 @@ def _classifier(fake_llm, intent: str, data: dict | None = None, **kw):
     fake_llm({"intent": intent, "confidence": 0.95, "data": data or {}, **kw})
 
 
+def _seed_as(client, seed_user, phone, **kw):
+    """Seed a user and immediately impersonate it — every authenticated call
+    below then acts as that user (identity comes from the token)."""
+    user, ledger = seed_user(phone, **kw)
+    client.impersonate(user.id)
+    return user, ledger
+
+
 # ══ 1. REST CRUD ══════════════════════════════════════════════════════════════
 
 
 class TestAccountCrud:
     def test_create_with_aliases_and_off_book(self, client, seed_user):
-        user, _ = seed_user("+8529000001")
+        user, _ = _seed_as(client, seed_user, "+8529000001")
         r = client.post("/api/v1/accounts/?user_id=%d" % user.id, json={
             "name": "公司卡", "type": "credit_card", "default_currency": "HKD",
             "aliases": ["Corp", " corp ", ""], "off_book": True,
@@ -127,7 +135,7 @@ class TestAccountCrud:
         assert body["off_book"] is True
 
     def test_create_duplicate_ci_409(self, client, seed_user):
-        user, _ = seed_user("+8529000002", accounts=())
+        user, _ = _seed_as(client, seed_user, "+8529000002", accounts=())
         client.post("/api/v1/accounts/?user_id=%d" % user.id,
                     json={"name": "Cash", "type": "cash", "default_currency": "HKD"})
         r = client.post("/api/v1/accounts/?user_id=%d" % user.id,
@@ -135,7 +143,7 @@ class TestAccountCrud:
         assert r.status_code == 409
 
     def test_update_rename_aliases_off_book(self, client, seed_user, db):
-        user, _ = seed_user("+8529000003")
+        user, _ = _seed_as(client, seed_user, "+8529000003")
         acc = client.post("/api/v1/accounts/?user_id=%d" % user.id,
                           json={"name": "旧名", "type": "cash", "default_currency": "HKD"}).json()
         r = client.put("/api/v1/accounts/%d?user_id=%d" % (acc["id"], user.id),
@@ -147,7 +155,7 @@ class TestAccountCrud:
     def test_delete_blocked_by_txn_then_ok(self, client, seed_user, db):
         from app.models.transaction import Transaction, TransactionType
 
-        user, ledger = seed_user("+8529000004")
+        user, ledger = _seed_as(client, seed_user, "+8529000004")
         from app.models.account import Account
         acc = db.query(Account).filter(Account.user_id == user.id).first()
         db.add(Transaction(type=TransactionType.expense, ledger_id=ledger.id, user_id=user.id,
@@ -175,7 +183,7 @@ class TestTransactionCrud:
         from app.models.category import Category, CategoryType
         from app.models.ledger import Ledger
 
-        user, ledger = seed_user("+8529000011", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000011", currency="CNY")
         acc2 = Account(user_id=user.id, name="编辑卡", type=AccountType.bank, default_currency="CNY")
         cat = Category(user_id=user.id, name="购物", type=CategoryType.expense)
         led2 = Ledger(owner_id=user.id, name="编辑账本", currency="CNY")
@@ -205,7 +213,7 @@ class TestTransactionCrud:
     def test_transfer_and_adjustment_shapes(self, client, seed_user, db):
         from app.models.account import Account, AccountType
 
-        user, ledger = seed_user("+8529000012", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000012", currency="CNY")
         db.add(Account(user_id=user.id, name="卡B", type=AccountType.bank, default_currency="CNY"))
         db.commit()
         accs = {a.name: a.id for a in db.query(Account).filter(Account.user_id == user.id)}
@@ -222,7 +230,7 @@ class TestTransactionCrud:
         assert adj["ledger_id"] is None and adj["base_currency"] == "CNY"
 
     def test_delete_txn_cascades_attachments(self, client, seed_user, store_dirs):
-        user, ledger = seed_user("+8529000013", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000013", currency="CNY")
         tx = client.post("/api/v1/transactions/", json={
             "type": "expense", "ledger_id": ledger.id, "account_id": 1,
             "original_amount": "10", "currency": "CNY"}).json()
@@ -240,7 +248,7 @@ class TestTransactionCrud:
 
 class TestAttachmentRules:
     def test_cap_of_three_and_422_on_fourth(self, client, seed_user):
-        user, ledger = seed_user("+8529000021", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000021", currency="CNY")
         tx = client.post("/api/v1/transactions/", json={
             "type": "expense", "ledger_id": ledger.id, "account_id": 1,
             "original_amount": "10", "currency": "CNY"}).json()
@@ -255,7 +263,7 @@ class TestAttachmentRules:
         assert r4.status_code == 422
 
     def test_shortest_edge_1024_and_thumb(self, client, seed_user):
-        user, ledger = seed_user("+8529000022", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000022", currency="CNY")
         tx = client.post("/api/v1/transactions/", json={
             "type": "expense", "ledger_id": ledger.id, "account_id": 1,
             "original_amount": "10", "currency": "CNY"}).json()
@@ -274,7 +282,7 @@ class TestAttachmentRules:
 
 class TestChatMessageApi:
     async def test_delete_message_removes_image(self, client, seed_user, store_dirs):
-        user, _ = seed_user("+8529000031")
+        user, _ = _seed_as(client, seed_user, "+8529000031")  # delete is scoped to the token user
         buf = io.BytesIO()
         Image.new("RGB", (500, 400), "red").save(buf, "JPEG")
         up = client.post("/api/v1/upload/", files={"file": ("x.jpg", buf.getvalue(), "image/jpeg")}).json()
@@ -310,7 +318,7 @@ class TestFx:
         assert client.get("/api/v1/currencies/rate?from_currency=xxx&to_currency=yyy").status_code == 503
 
     def test_foreign_txn_manual_rate_and_edit_recompute(self, client, seed_user, rates):
-        user, ledger = seed_user("+8529000041", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000041", currency="CNY")
         tx = client.post("/api/v1/transactions/", json={
             "type": "expense", "ledger_id": ledger.id, "account_id": 1,
             "original_amount": "1000", "currency": "JPY", "exchange_rate": "0.05",
@@ -339,7 +347,7 @@ class TestFx:
     def test_cross_currency_ledger_move_recomputes(self, client, seed_user, db, rates):
         from app.models.ledger import Ledger
 
-        user, ledger = seed_user("+8529000042", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000042", currency="CNY")
         hkd = Ledger(owner_id=user.id, name="港账", currency="HKD")
         db.add(hkd)
         db.commit()
@@ -357,23 +365,29 @@ class TestFx:
     def test_off_book_stats_exclusion_and_toggle(self, client, seed_user, db, rates):
         from app.models.account import Account, AccountType
 
-        user, ledger = seed_user("+8529000043", currency="CNY")
+        user, ledger = _seed_as(client, seed_user, "+8529000043", currency="CNY")
         corp = Account(user_id=user.id, name="公司卡", type=AccountType.credit_card,
                        default_currency="CNY", off_book=True)
         db.add(corp)
         db.commit()
-        client.post("/api/v1/transactions/", json={
+        post = client.post("/api/v1/transactions/", json={
             "type": "expense", "ledger_id": ledger.id, "account_id": corp.id,
             "original_amount": "500", "currency": "CNY"})
+        assert post.status_code == 201, post.text
+
+        def _expense(summary: dict) -> Decimal:
+            # a missing CNY group means "no in-book expense" — same as 0
+            g = next((g for g in summary["groups"] if g["base_currency"] == "CNY"), None)
+            return Decimal(str(g["total_expense"])) if g else Decimal("0")
 
         s = client.get("/api/v1/reports/summary").json()
-        assert all(Decimal(str(g["total_expense"])) == 0 for g in s["groups"])  # excluded by default
+        assert _expense(s) == 0  # excluded by default
         s_all = client.get("/api/v1/reports/summary?include_off_book=true").json()
-        assert sum(Decimal(str(g["total_expense"])) for g in s_all["groups"]) == 500
+        assert _expense(s_all) == 500
 
         client.put("/api/v1/accounts/%d?user_id=%d" % (corp.id, user.id), json={"off_book": False})
         s2 = client.get("/api/v1/reports/summary").json()
-        assert sum(Decimal(str(g["total_expense"])) for g in s2["groups"]) == 500  # toggled back in
+        assert _expense(s2) == 500  # toggled back in
 
 
 # ══ 3. Name resolution ════════════════════════════════════════════════════════
@@ -384,7 +398,7 @@ class TestNameResolution:
         from app.agent.graphs.resolvers import _resolve_account
         from app.models.account import Account, AccountType
 
-        user, _ = seed_user("+8529000051")
+        user, _ = _seed_as(client, seed_user, "+8529000051")
         db.add_all([
             Account(user_id=user.id, name="招商银行", type=AccountType.bank,
                     default_currency="CNY", aliases=["CMB"]),
@@ -402,7 +416,7 @@ class TestNameResolution:
         from app.agent.graphs.resolvers import _resolve_category
         from app.models.category import Category, CategoryType
 
-        user, _ = seed_user("+8529000052")
+        user, _ = _seed_as(client, seed_user, "+8529000052")
         db.add(Category(user_id=user.id, name="旅行", type=CategoryType.expense))
         db.commit()
         assert _resolve_category(db, "旅游", user.id).name == "旅行"

@@ -12,6 +12,7 @@ import {
   Wallet,
   Image,
   CalendarDays,
+  Download,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -163,6 +164,7 @@ const INTENT_BADGES: Record<
 export function Chat() {
   // State
   const { user, updateUser } = useAuth();
+  const userId = user?.id ?? 0;
   const { keyboardOpen } = useVisualViewport();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -182,7 +184,7 @@ export function Chat() {
     mutate: async (msg: Message) => {
       setDeletingMsg(true);
       try {
-        await api.del(`/agent/messages/${msg.serverId}`);
+        await api.del(`/agent/messages/${msg.serverId}?user_id=${userId}`);
         setMessages((m) => m.filter((x) => x.id !== msg.id));
       } catch (e) {
         console.warn('Failed to delete message:', e);
@@ -242,7 +244,7 @@ export function Chat() {
   const refreshDates = useCallback(async () => {
     try {
       const dates = await api.get<ChatSession[]>(
-        `/agent/history/dates?tz_offset=${TZ_OFFSET}`,
+        `/agent/history/dates?user_id=${userId}&tz_offset=${TZ_OFFSET}`,
       );
       setSessions(dates);
     } catch (e) {
@@ -250,14 +252,14 @@ export function Chat() {
     } finally {
       setDatesLoading(false);
     }
-  }, []);
+  }, [userId]);
 
   const loadDay = useCallback(
     async (date: string): Promise<Message[]> => {
       setHistoryLoading(true);
       try {
         const history = await api.get<ChatHistoryItem[]>(
-          `/agent/history?date=${date}&tz_offset=${TZ_OFFSET}`,
+          `/agent/history?user_id=${userId}&date=${date}&tz_offset=${TZ_OFFSET}`,
         );
         // Backend timestamps are naive-UTC; toLocalDate appends Z so they
         // parse as UTC instead of being mistaken for local time (-8h off).
@@ -277,7 +279,7 @@ export function Chat() {
         setHistoryLoading(false);
       }
     },
-    [],
+    [userId],
   );
 
   useEffect(() => {
@@ -389,8 +391,15 @@ export function Chat() {
       try {
         const formData = new FormData();
         formData.append('file', selectedFile);
-        // api.upload sends the Bearer token (the endpoint is authenticated)
-        const data = await api.upload<UploadResponse>('/upload/', formData);
+        const res = await fetch('/api/v1/upload/', {
+          method: 'POST',
+          body: formData,
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => 'Unknown error');
+          throw new Error(errText || `HTTP ${res.status}`);
+        }
+        const data: UploadResponse = await res.json();
         imagePath = data.path;
 
         // Update the user message with the server image path AND the
@@ -422,6 +431,7 @@ export function Chat() {
     try {
       const res = await api.post<ChatResponse>('/agent/chat', {
         text: text || '',
+        user_id: userId,
         image_path: imagePath,
         tz_offset: TZ_OFFSET, // receipt-printed local times → stored as UTC
       });
@@ -434,7 +444,7 @@ export function Chat() {
       // the agent may have switched the ACTIVE ledger (e.g. the currency-
       // mismatch ③ flow) — follow it so the top bar / ledgers page update
       if (res.ledger_id && user && res.ledger_id !== user.last_ledger_id) {
-        updateUser({ ...user, last_ledger_id: res.ledger_id });
+        if (user) updateUser({ ...user, last_ledger_id: res.ledger_id });
       }
 
       const assistantMessage: Message = {
@@ -949,7 +959,9 @@ export function Chat() {
       </div>
       </div>
 
-      {/* Full-size image viewer — click backdrop or image to close */}
+      {/* Full-size image viewer — click backdrop or image to close.
+          Long-press the image for the iOS save sheet, or tap the download
+          button (same-origin + attachment header → saves the file). */}
       {viewingImage && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
@@ -961,13 +973,25 @@ export function Chat() {
             className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           />
-          <button
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-            aria-label="Close image"
-            onClick={() => setViewingImage(null)}
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="absolute top-4 right-4 flex items-center gap-2">
+            <a
+              href={`${viewingImage}${viewingImage.includes('?') ? '&' : '?'}download=1`}
+              download
+              className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
+              aria-label="Download image"
+              title="下载图片"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Download className="w-5 h-5" />
+            </a>
+            <button
+              className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
+              aria-label="Close image"
+              onClick={() => setViewingImage(null)}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
       )}
     </div>

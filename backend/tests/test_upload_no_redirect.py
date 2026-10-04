@@ -56,6 +56,13 @@ def test_upload_compresses_into_display_and_thumb(client, db):
     assert max(Image.open(io.BytesIO(got_t.content)).size) == 300
     assert len(got_t.content) < len(got.content)
 
+    # download=1 → attachment disposition with the stored filename
+    got_d = client.get(f"{body['url']}?download=1")
+    assert got_d.status_code == 200
+    assert got_d.headers["content-type"] == "image/jpeg"
+    assert 'attachment; filename="' in got_d.headers["content-disposition"]
+    assert got_d.headers["content-disposition"].endswith('.jpeg"')
+
     # small images pass through untouched (never upscaled)
     small = client.post("/api/v1/upload/", files={"file": ("s.jpg", _jpeg(600, 400), "image/jpeg")})
     assert small.status_code == 200

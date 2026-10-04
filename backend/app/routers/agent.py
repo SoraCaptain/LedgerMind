@@ -21,6 +21,8 @@ logger = structlog.get_logger()
 
 class ChatRequest(BaseModel):
     text: str
+    user_id: Optional[int] = None
+    sender: Optional[str] = None       # Signal phone number
     image_path: Optional[str] = None
     # JS getTimezoneOffset() convention (minutes to ADD to local to get UTC,
     # e.g. UTC+9 → -540): receipt-printed local times are stored as naive UTC
@@ -58,11 +60,15 @@ class ChatSessionOut(BaseModel):
 
 @router.post("/chat", response_model=ChatResponse)
 async def agent_chat(payload: ChatRequest, user: User = Depends(get_current_user)):
-    """Send a text message to the ledger assistant agent.
-    Identity comes from the Bearer token; a user_id/sender in the body is ignored."""
+    """
+    Send a text message to the ledger assistant agent.
+    Identity comes from the Bearer token — the payload user_id is ignored.
+    Returns a text reply + intent metadata.
+    """
     result = await agent_runtime.chat(
         text=payload.text,
-        user_id=user.id,
+        sender=payload.sender,
+        user_id=user.id,  # identity from the token, never the payload
         image_path=payload.image_path,
         tz_offset=payload.tz_offset,
     )
@@ -70,11 +76,16 @@ async def agent_chat(payload: ChatRequest, user: User = Depends(get_current_user
 
 
 @router.delete("/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_message(message_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Delete one chat message (scoped to the owner). Its uploaded image file
-    (and thumbnail) goes with it when no other message still references the
-    same URL — uploads are per-send, so an unreferenced file is an orphan.
-    Transaction attachments are separate copies and are never touched."""
+async def delete_message(
+    message_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete one chat message (scoped to the token's user). Its uploaded
+    image file (and thumbnail) goes with it when no other message still
+    references the same URL — uploads are per-send, so an unreferenced file
+    is an orphan. Transaction attachments are separate copies and are never
+    touched."""
     row = db.query(ChatMessage).filter(
         ChatMessage.id == message_id, ChatMessage.user_id == user.id
     ).first()
@@ -123,7 +134,7 @@ async def agent_history(
     date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     tz_offset: int = Query(0, ge=-1440, le=1440),
 ):
-    """Chat messages for the current user, oldest first.
+    """Chat messages for a user, oldest first.
 
     With ``date``: all messages of that local calendar day (tz_offset applied).
     Without: the latest ``limit`` messages overall.

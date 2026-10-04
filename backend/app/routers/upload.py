@@ -19,17 +19,13 @@ from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel
 
-from app.core.config import settings
 from app.core.deps import get_current_user
-from app.services.attachment_storage import normalize_image
 from app.models.user import User
+from app.services.attachment_storage import normalize_image
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
-# Chat upload root. Empty UPLOAD_DIR keeps the legacy in-repo location
-# (backend/uploads, gitignored); cloud deployments point it at a bind mount,
-# same pattern as ATTACHMENT_DIR.
-UPLOAD_DIR = settings.UPLOAD_DIR or os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
+UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 THUMB_EDGE = 300
@@ -83,16 +79,14 @@ async def upload_image(file: UploadFile = File(...), user: User = Depends(get_cu
 
 
 @router.get("/{filename}")
-def get_uploaded_image(filename: str, size: str = Query(default="display")):
+def get_uploaded_image(filename: str, size: str = Query(default="display"), download: int = Query(default=0)):
     """Serve an uploaded image (chat thumbnails/viewer).
-
-    Tokenless capability URL: filenames are server-generated uuid4 hex
-    (unguessable), and browser <img> tags cannot send Authorization headers.
-    The POST side is token-checked.
 
     size=thumb → the 300px thumbnail variant when present; otherwise the file
     itself. Falls back to the named file whenever a variant is missing
     (legacy uploads from before compression existed).
+    download=1 → Content-Disposition: attachment, so the browser saves the
+    file instead of displaying it (chat lightbox download button).
     """
     # uuid filenames only — reject anything resembling a traversal attempt
     if "/" in filename or "\\" in filename or ".." in filename or filename.startswith("."):
@@ -105,5 +99,8 @@ def get_uploaded_image(filename: str, size: str = Query(default="display")):
         path = os.path.join(UPLOAD_DIR, name)
         if os.path.isfile(path):
             mime = _MIME_BY_EXT.get(os.path.splitext(name)[1].lower(), "application/octet-stream")
-            return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+            headers = {"Cache-Control": "public, max-age=86400"}
+            if download:
+                headers["Content-Disposition"] = f'attachment; filename="{name}"'
+            return FileResponse(path, media_type=mime, headers=headers)
     raise HTTPException(status_code=404, detail="File not found")
