@@ -100,12 +100,12 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id]);
 
   // ── image attachments (0-3, saved immediately — not tied to 保存) ──
-  const [atts, setAtts] = useState<{ id: number }[]>([]);
+  const [atts, setAtts] = useState<{ id: number; storage_key: string }[]>([]);
   const [attErr, setAttErr] = useState<string | null>(null);
   const [attBusy, setAttBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    api.get<{ id: number }[]>(`/transactions/${tx.id}/attachments`).then(setAtts).catch(() => setAtts([]));
+    api.get<{ id: number; storage_key: string }[]>(`/transactions/${tx.id}/attachments`).then(setAtts).catch(() => setAtts([]));
   }, [tx.id]);
 
   const onPickFiles = async (fl: FileList | null) => {
@@ -118,7 +118,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     files.forEach(f => fd.append('files', f));
     setAttBusy(true); setAttErr(null);
     try {
-      const created = await api.upload<{ id: number }[]>(`/transactions/${tx.id}/attachments`, fd);
+      const created = await api.upload<{ id: number; storage_key: string }[]>(`/transactions/${tx.id}/attachments`, fd);
       setAtts(prev => [...prev, ...created]);
     } catch (e) {
       setAttErr(parseApiError(e));
@@ -254,10 +254,10 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
             {atts.map(a => (
               <div key={a.id} className="relative">
                 <img
-                  src={`/api/v1/attachments/${a.id}?size=thumb`}
+                  src={`/api/v1/attachments/key/${a.storage_key}?size=thumb`}
                   className="w-16 h-16 object-cover rounded border border-border cursor-zoom-in"
                   title="点击查看原图"
-                  onClick={() => window.open(`/api/v1/attachments/${a.id}`, '_blank')}
+                  onClick={() => window.open(`/api/v1/attachments/key/${a.storage_key}`, '_blank')}
                 />
                 <button
                   className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white text-xs leading-none shadow"
