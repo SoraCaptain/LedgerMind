@@ -32,6 +32,42 @@ logger = structlog.get_logger()
 _GENERIC_CASH_LABELS = {"现金", "現金", "CASH"}
 
 
+# Lines-vs-total noise below this (JPY integer rounding, cent dust) is not
+# a dropped-discount signal.
+_LINE_SUM_TOLERANCE = 1
+
+
+def _reconcile_item_lines(fields: dict) -> None:
+    """Keep item_lines summing to amount.
+
+    Discount-heavy receipts (coupons, まとめ値引き…) print reductions as
+    standalone negative lines, which extraction tends to drop — leaving
+    sum(lines) > amount (regression: Don Quijote ¥19,457 recorded with lines
+    summing ¥20,680). Fold the overshoot back as a 折扣 line. The reverse
+    (lines < amount) means extraction missed items or tax is extra: never
+    fabricate, just warn.
+    """
+    try:
+        amount = float(fields.get("amount") or 0)
+    except (TypeError, ValueError):
+        return
+    lines = fields.get("item_lines") or []
+    if amount <= 0 or not lines:
+        return
+    try:
+        lines_total = sum(float(line.get("total") or 0) for line in lines)
+    except (TypeError, ValueError):
+        return  # unparseable line totals — leave untouched rather than corrupt
+    diff = round(lines_total - amount, 2)
+    if diff > _LINE_SUM_TOLERANCE:
+        fields["item_lines"] = [*lines, {"name": "折扣", "total": -diff}]
+    elif diff < -_LINE_SUM_TOLERANCE:
+        logger.warning(
+            "receipt_lines_undershoot_total", amount=amount,
+            lines_total=lines_total, lines=len(lines),
+        )
+
+
 def _fields_complete(fields: dict) -> bool:
     """Enough to record WITHOUT a clarify round: a positive amount. The
     account, when the receipt doesn't name a usable one, falls back to the
@@ -327,6 +363,10 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
                 m = re.search(r"\d+(?:\.\d+)?", user_note.replace(",", ""))
                 if m and (len(m.group().split(".")[0]) >= 2 or "." in m.group()):
                     fields["amount"] = Decimal(m.group())
+
+        # Fold dropped discount lines back in AFTER the amount is final
+        # (receipt total, or a user-note amount override above).
+        _reconcile_item_lines(fields)
 
         # Check if OCR was too vague
         if not fields.get("amount") or float(fields.get("amount", 0)) <= 0:

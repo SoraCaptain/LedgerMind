@@ -10,6 +10,8 @@ NOTE: durable SessionLocal() commits (handler nodes open their own
 engine-bound sessions) — same pattern as tests/test_update_account.py.
 """
 
+import json
+
 from app.agent.graphs.ledger_graph import parse_receipt_node, record_transaction_node
 from app.database import SessionLocal
 from app.models.account import Account, AccountType
@@ -308,3 +310,100 @@ async def test_receipt_ambiguous_account_asks(monkeypatch, tmp_path):
         assert "RCP卡A(CNY)" in question and "RCP卡B(CNY)" in question
     finally:
         _cleanup(acc_ids=[a, b])
+
+
+# ── parse_receipt: item_lines must sum to the recorded amount ────────────────
+
+
+def test_reconcile_overshoot_appends_discount_line():
+    """Dropped discount lines (coupons, まとめ値引き) leave lines summing
+    ABOVE the amount — the overshoot folds back as a 折扣 line
+    (regression: Don Quijote ¥19,457 recorded with lines summing ¥20,680)."""
+    from app.agent.graphs.nodes.receipts import _reconcile_item_lines
+
+    fields = {"amount": 7137, "item_lines": [
+        {"name": "ムヒS", "qty": 2, "unit_price": 580, "total": 1160},
+        {"name": "サロンパス", "qty": 1, "unit_price": 7200, "total": 7200},
+    ]}  # 8360 − 7137 = 1223: the dropped 5% coupon + bundle discount
+
+    _reconcile_item_lines(fields)
+
+    assert fields["item_lines"][-1] == {"name": "折扣", "total": -1223}
+    assert sum(l["total"] for l in fields["item_lines"]) == 7137
+
+
+def test_reconcile_undershoot_leaves_lines_untouched():
+    """Lines BELOW the amount mean missed items / extra tax — never fabricate."""
+    from app.agent.graphs.nodes.receipts import _reconcile_item_lines
+
+    fields = {"amount": 100, "item_lines": [{"name": "a", "total": 60}]}
+
+    _reconcile_item_lines(fields)
+
+    assert fields["item_lines"] == [{"name": "a", "total": 60}]
+
+
+def test_reconcile_noop_without_lines_or_amount():
+    from app.agent.graphs.nodes.receipts import _reconcile_item_lines
+
+    for fields in ({"amount": 100, "item_lines": []},
+                   {"amount": 0, "item_lines": [{"total": 5}]}):
+        before = json.dumps(fields, sort_keys=True)
+        _reconcile_item_lines(fields)
+        assert json.dumps(fields, sort_keys=True) == before
+
+
+class _StubOcr:
+    """OCR tool stub: canned transcription, no network."""
+
+    def __init__(self, text: str):
+        self._text = text
+
+    def invoke(self, args):
+        return json.dumps({"text": self._text, "source": "ocr"}, ensure_ascii=False)
+
+
+class _FixedLLM:
+    """Extraction LLM stub: returns a canned JSON as content."""
+
+    def __init__(self, content: str):
+        self._resp = type("_Resp", (), {"content": content})()
+
+    async def ainvoke(self, messages):
+        return self._resp
+
+
+async def test_receipt_dropped_discounts_folded_on_record(monkeypatch, tmp_path):
+    """End-to-end fresh path: extraction drops the coupon/bundle discount
+    lines (the real Don Quijote failure) — the recorded txn's item_lines
+    still sum to the amount via an appended 折扣 line."""
+    import app.agent.graphs.nodes.receipts as receipts_mod
+
+    extraction = {
+        "type": "expense", "amount": 7137, "currency": "CNY", "category": "购物",
+        "account": "RCP折扣账户", "merchant": "ドン・キホーテ", "title": "唐吉诃德",
+        "notes": None, "date": "2026-09-29 20:03",
+        "item_lines": [
+            {"name": "ムヒS", "qty": 2, "unit_price": 580, "total": 1160},
+            {"name": "サロンパス", "qty": 1, "unit_price": 7200, "total": 7200},
+        ],
+    }
+    monkeypatch.setattr(
+        receipts_mod, "get_text_llm",
+        lambda temperature=0.0: _FixedLLM(json.dumps(extraction, ensure_ascii=False)))
+    monkeypatch.setattr(receipts_mod, "ocr_image_tool", _StubOcr("クーポン割引 5% -1025"))
+
+    acc = _mk_account("RCP折扣账户")
+    try:
+        result = await parse_receipt_node(
+            _state({}, image_path=_fake_image(tmp_path), text=""))
+        assert "已从小票识别并记录" in result["reply"], result
+
+        tx = _tx_for_account(acc)
+        assert tx is not None
+        lines = tx.item_lines
+        assert lines[-1]["name"] == "折扣"
+        assert lines[-1]["total"] == -1223
+        assert sum(l["total"] for l in lines) == 7137
+    finally:
+        _cleanup(acc_ids=[acc])
