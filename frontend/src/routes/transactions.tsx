@@ -50,9 +50,18 @@ export function Transactions() {
   // Default the add-form ledger to the first ledger once loaded (was hardcoded '1')
   useEffect(() => {
     if (ledgers?.length && !form.ledger_id) {
-      setForm(f => ({ ...f, ledger_id: String(ledgers[0].id) }));
+      setForm(f => ({ ...f, ledger_id: String(ledgers[0].id), currency: ledgers[0].currency?.toUpperCase() ?? f.currency }));
     }
   }, [ledgers]);
+
+  // Selectable currencies from the maintained list; keep the current pick as
+  // an option even when missing from the list
+  const [currencyCodes, setCurrencyCodes] = useState<string[]>([]);
+  useEffect(() => {
+    api.get<{ code: string }[]>('/currencies/').then(l => setCurrencyCodes(l.map(c => c.code.toUpperCase()))).catch(() => {});
+  }, []);
+  const currencyOpts = Array.from(new Set([form.currency, ...currencyCodes])).map(c => ({ value: c, label: c }));
+  const ledgerCurrencyById = Object.fromEntries((ledgers || []).map((l: any) => [String(l.id), String(l.currency || '').toUpperCase()]));
 
   const createTx = useMutation({
     mutationFn: (body: any) => api.post('/transactions/', body),
@@ -261,9 +270,9 @@ export function Transactions() {
         <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
-          <Select label="Ledger" value={form.ledger_id} onChange={(v) => setForm(f => ({ ...f, ledger_id: v }))} options={ledgerOpts} />
+          <Select label="Ledger" value={form.ledger_id} onChange={(v) => setForm(f => ({ ...f, ledger_id: v, currency: ledgerCurrencyById[v] ?? f.currency }))} options={ledgerOpts} />
           <Input label="Amount" value={form.original_amount} onChange={(v) => setForm(f => ({ ...f, original_amount: v }))} type="number" />
-          <Input label="Currency" value={form.currency} onChange={(v) => setForm(f => ({ ...f, currency: v }))} />
+          <Select label="Currency" value={form.currency} onChange={(v) => setForm(f => ({ ...f, currency: v }))} options={currencyOpts} />
           <Select label="Account" value={form.account_id} onChange={(v) => setForm(f => ({ ...f, account_id: v }))} options={[{ value: '', label: '--' }, ...(accounts || []).map((a: any) => ({ value: String(a.id), label: a.name }))]} />
           <Select label="Category" value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
           <Input label="Title" value={form.title} onChange={(v) => setForm(f => ({ ...f, title: v }))} />

@@ -100,12 +100,12 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id]);
 
   // ── image attachments (0-3, saved immediately — not tied to 保存) ──
-  const [atts, setAtts] = useState<{ id: number; storage_key: string }[]>([]);
+  const [atts, setAtts] = useState<{ id: number }[]>([]);
   const [attErr, setAttErr] = useState<string | null>(null);
   const [attBusy, setAttBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    api.get<{ id: number; storage_key: string }[]>(`/transactions/${tx.id}/attachments`).then(setAtts).catch(() => setAtts([]));
+    api.get<{ id: number }[]>(`/transactions/${tx.id}/attachments`).then(setAtts).catch(() => setAtts([]));
   }, [tx.id]);
 
   const onPickFiles = async (fl: FileList | null) => {
@@ -118,7 +118,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     files.forEach(f => fd.append('files', f));
     setAttBusy(true); setAttErr(null);
     try {
-      const created = await api.upload<{ id: number; storage_key: string }[]>(`/transactions/${tx.id}/attachments`, fd);
+      const created = await api.upload<{ id: number }[]>(`/transactions/${tx.id}/attachments`, fd);
       setAtts(prev => [...prev, ...created]);
     } catch (e) {
       setAttErr(parseApiError(e));
@@ -254,10 +254,10 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
             {atts.map(a => (
               <div key={a.id} className="relative">
                 <img
-                  src={`/api/v1/attachments/key/${a.storage_key}?size=thumb`}
+                  src={`/api/v1/attachments/${a.id}?size=thumb`}
                   className="w-16 h-16 object-cover rounded border border-border cursor-zoom-in"
                   title="点击查看原图"
-                  onClick={() => window.open(`/api/v1/attachments/key/${a.storage_key}`, '_blank')}
+                  onClick={() => window.open(`/api/v1/attachments/${a.id}`, '_blank')}
                 />
                 <button
                   className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white text-xs leading-none shadow"
@@ -318,13 +318,26 @@ export function AddTxDialog({
     account_id: defaultAccountId ?? '',
     category_id: '',
     original_amount: '',
-    currency: defaultCurrency ?? 'HKD',
+    currency: defaultCurrency ?? ledgers[0]?.currency ?? 'HKD',
     title: '',
     merchant: '',
     notes: '',
     txn_date: new Date().toISOString().slice(0, 10),
   });
   const set = (patch: Partial<typeof form>) => setForm(f => ({ ...f, ...patch }));
+
+  // Selectable currencies from the maintained list; keep the current pick as
+  // an option even when missing from the list
+  const [currencyCodes, setCurrencyCodes] = useState<string[]>([]);
+  useEffect(() => {
+    api.get<{ code: string }[]>('/currencies/').then(l => setCurrencyCodes(l.map(c => c.code.toUpperCase()))).catch(() => {});
+  }, []);
+  const currencyOpts = Array.from(new Set([form.currency, ...currencyCodes])).map(c => ({ value: c, label: c }));
+  // picking a ledger defaults the currency to that ledger's own
+  const onLedgerChange = (v: string) => {
+    const cur = ledgers.find(l => String(l.id) === v)?.currency;
+    set({ ledger_id: v, currency: cur ? cur.toUpperCase() : form.currency });
+  };
 
   const amountOk = form.original_amount.trim() !== '' && Number.isFinite(Number(form.original_amount)) && Number(form.original_amount) > 0;
   const valid = amountOk && form.ledger_id !== '' && form.account_id !== '' && form.currency.length === 3;
@@ -338,9 +351,9 @@ export function AddTxDialog({
       <div className="grid grid-cols-2 gap-3">
         <Select label="Type" value={form.type} onChange={(v) => set({ type: v })} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
         <Input label={`Amount (${form.currency})`} value={form.original_amount} onChange={(v) => set({ original_amount: v })} type="number" />
-        <Select label="Ledger" value={form.ledger_id} onChange={(v) => set({ ledger_id: v })} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
+        <Select label="Ledger" value={form.ledger_id} onChange={onLedgerChange} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
         <Select label="Account" value={form.account_id} onChange={(v) => set({ account_id: v })} options={accounts.map(a => ({ value: String(a.id), label: a.name }))} />
-        <Input label="Currency" value={form.currency} onChange={(v) => set({ currency: v.toUpperCase() })} />
+        <Select label="Currency" value={form.currency} onChange={(v) => set({ currency: v })} options={currencyOpts} />
         <Select label="Category" value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.map(c => ({ value: String(c.id), label: c.name }))]} />
         <Input label="Title" value={form.title} onChange={(v) => set({ title: v })} />
         <Input label="Merchant" value={form.merchant} onChange={(v) => set({ merchant: v })} />
