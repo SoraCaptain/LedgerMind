@@ -36,6 +36,29 @@ _GENERIC_CASH_LABELS = {"现金", "現金", "CASH"}
 # a dropped-discount signal.
 _LINE_SUM_TOLERANCE = 1
 
+# Tax labels receipts print (消費税/税額/GST…); the bare 税/稅 chars also
+# appear inside compounds (税抜/税率) — safe, the amount must match too.
+_TAX_KEYWORD_RE = re.compile(r"税|稅|GST|VAT|TAX")
+
+
+def _ocr_prints_tax(ocr_text: str, tax: float) -> bool:
+    """True when the receipt itself prints a tax line with this amount.
+
+    An undershoot can mean dropped tax OR missed product lines — only fold
+    the residual back as tax when the receipt shows a tax label next to that
+    exact amount. Rate digits (税率 8%) don't count: %-suffixed numbers are
+    excluded.
+    """
+    if not ocr_text:
+        return False
+    text = ocr_text.replace(",", "").replace(",", "")
+    for kw in _TAX_KEYWORD_RE.finditer(text):
+        window = text[max(0, kw.start() - 20): kw.end() + 30]
+        for num in re.finditer(r"\d+(?:\.\d+)?(?!\s*[%％])", window):
+            if abs(float(num.group()) - tax) < 0.01:
+                return True
+    return False
+
 
 def _reconcile_item_lines(fields: dict) -> None:
     """Keep item_lines summing to amount.
@@ -44,8 +67,10 @@ def _reconcile_item_lines(fields: dict) -> None:
     standalone negative lines, which extraction tends to drop — leaving
     sum(lines) > amount (regression: Don Quijote ¥19,457 recorded with lines
     summing ¥20,680). Fold the overshoot back as a 折扣 line. The reverse
-    (lines < amount) means extraction missed items or tax is extra: never
-    fabricate, just warn.
+    (lines < amount) is most often the dropped tax line (regression: 7-11
+    ¥1,959 recorded with pre-tax lines summing ¥1,814) — fold it back as a
+    消费税 line, but only when the receipt itself prints a tax of that
+    amount; otherwise it may be missed items: never fabricate, just warn.
     """
     try:
         amount = float(fields.get("amount") or 0)
@@ -62,10 +87,14 @@ def _reconcile_item_lines(fields: dict) -> None:
     if diff > _LINE_SUM_TOLERANCE:
         fields["item_lines"] = [*lines, {"name": "折扣", "total": -diff}]
     elif diff < -_LINE_SUM_TOLERANCE:
-        logger.warning(
-            "receipt_lines_undershoot_total", amount=amount,
-            lines_total=lines_total, lines=len(lines),
-        )
+        tax = round(amount - lines_total, 2)
+        if _ocr_prints_tax(fields.get("ocr_text") or "", tax):
+            fields["item_lines"] = [*lines, {"name": "消费税", "total": tax}]
+        else:
+            logger.warning(
+                "receipt_lines_undershoot_total", amount=amount,
+                lines_total=lines_total, lines=len(lines),
+            )
 
 
 def _fields_complete(fields: dict) -> bool:
@@ -440,5 +469,9 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             "pending_interrupt_reason": "我仍然无法确定消费金额。请直接告诉我这笔消费的金额（如 145 HKD）：",
         }
 
-    # Step 5: Record the transaction
+    # Step 5: Record the transaction. The LLM field rewrite above can drift
+    # (drop the folded 折扣/消费税 line again); ocr_text doesn't survive the
+    # rewrite, so carry it over for the reconcile.
+    fields.setdefault("ocr_text", data.get("ocr_text"))
+    _reconcile_item_lines(fields)
     return _record_receipt_txn(fields, state, ledger_id, ledger_currency)

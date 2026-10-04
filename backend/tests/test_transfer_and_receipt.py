@@ -343,6 +343,64 @@ def test_reconcile_undershoot_leaves_lines_untouched():
     assert fields["item_lines"] == [{"name": "a", "total": 60}]
 
 
+def test_reconcile_undershoot_folds_printed_tax():
+    """Dropped tax line (regression: 7-11 上野 txn #153, ¥1,959 total, six
+    pre-tax lines summing ¥1,814) folds back as a 消费税 line when the
+    receipt itself prints 消費税 ¥145."""
+    from app.agent.graphs.nodes.receipts import _reconcile_item_lines
+
+    ocr_text = (
+        "小 計（税抜 8%） ¥1,814\n"
+        "消費税等（ 8%） ¥145\n"
+        "合 計 ¥1,959\n"
+        "（税率 8%対象 ¥1,959）\n"
+        "（内消費税等 8% ¥145）"
+    )
+    fields = {"amount": 1959, "ocr_text": ocr_text, "item_lines": [
+        {"name": "ロッテ あんづつみ", "qty": 2, "unit_price": 139, "total": 278},
+        {"name": "7PFシャインマスカット大", "qty": 1, "unit_price": 880, "total": 880},
+        {"name": "手巻 炭火焼銀しゃけ", "qty": 1, "unit_price": 198, "total": 198},
+        {"name": "明治ブルガリアYGジュージー苺", "qty": 1, "unit_price": 168, "total": 168},
+        {"name": "7P のむヨーグルトブルーベリー", "qty": 1, "unit_price": 165, "total": 165},
+        {"name": "カゴメ 野菜生活100 200ml", "qty": 1, "unit_price": 125, "total": 125},
+    ]}
+
+    _reconcile_item_lines(fields)
+
+    assert fields["item_lines"][-1] == {"name": "消费税", "total": 145}
+    assert sum(l["total"] for l in fields["item_lines"]) == 1959
+
+
+def test_reconcile_undershoot_no_matching_tax_amount():
+    """Receipt prints a tax, but not the residual's amount (residual is
+    missed items) — leave the lines untouched."""
+    from app.agent.graphs.nodes.receipts import _reconcile_item_lines
+
+    fields = {
+        "amount": 100, "ocr_text": "消費税等（ 8%） ¥145\n合 計 ¥245",
+        "item_lines": [{"name": "a", "total": 60}],  # residual 40 ≠ 145
+    }
+
+    _reconcile_item_lines(fields)
+
+    assert fields["item_lines"] == [{"name": "a", "total": 60}]
+
+
+def test_reconcile_undershoot_ignores_tax_rate_digit():
+    """A residual that only matches a tax RATE (税率 8%, %-suffixed) must
+    not be folded as tax — it's a coincidence, likely missed items."""
+    from app.agent.graphs.nodes.receipts import _reconcile_item_lines
+
+    fields = {
+        "amount": 100, "ocr_text": "（税率 8%対象）\n合 計 ¥100",
+        "item_lines": [{"name": "a", "total": 92}],  # residual 8 == the rate
+    }
+
+    _reconcile_item_lines(fields)
+
+    assert fields["item_lines"] == [{"name": "a", "total": 92}]
+
+
 def test_reconcile_noop_without_lines_or_amount():
     from app.agent.graphs.nodes.receipts import _reconcile_item_lines
 
