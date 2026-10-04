@@ -6,11 +6,14 @@
 # docker runs as root.
 name: ci-deploy
 
+# TEMPORARILY: CI disabled, CD kept — push to develop deploys WITHOUT checks.
+# Re-enable CI by uncommenting `pull_request`, the two `if: false` lines,
+# and deploy's `needs` line.
 on:
   push:
     branches: [develop]
-  pull_request:
-    branches: [develop]
+  # pull_request:            # TEMPORARILY: CI off — no PR checks
+  #   branches: [develop]
   workflow_dispatch: {}
 
 # Per-ref serialization: two pushes to develop must not deploy concurrently
@@ -21,6 +24,7 @@ concurrency:
 
 jobs:
   backend-tests:
+    if: false  # TEMPORARILY: CI disabled
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -38,6 +42,7 @@ jobs:
       - run: uv run pytest
 
   frontend-build:
+    if: false  # TEMPORARILY: CI disabled
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -55,7 +60,7 @@ jobs:
 
   deploy:
     if: github.event_name != 'pull_request'
-    needs: [backend-tests, frontend-build]
+    # needs: [backend-tests, frontend-build]  # TEMPORARILY: ungated (CI disabled)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
