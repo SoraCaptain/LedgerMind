@@ -392,15 +392,9 @@ export function Chat() {
       try {
         const formData = new FormData();
         formData.append('file', selectedFile);
-        const res = await fetch('/api/v1/upload/', {
-          method: 'POST',
-          body: formData,
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => 'Unknown error');
-          throw new Error(errText || `HTTP ${res.status}`);
-        }
-        const data: UploadResponse = await res.json();
+        // api.upload attaches the Bearer token — a bare fetch here 401'd
+        // ("缺少认证令牌") once uploads became auth-gated
+        const data = await api.upload<UploadResponse>('/upload/', formData);
         imagePath = data.path;
 
         // Update the user message with the server image path AND the
