@@ -35,6 +35,8 @@ interface Message {
   intent?: string;
   confidence?: number;
   ledger_id?: number;
+  /** ephemeral clarify options for the LAST assistant message — not persisted */
+  options?: ClarifyOption[];
   /** persisted chat_message row id (once known) — enables deleting
       just-sent messages without a history reload */
   serverId?: number;
@@ -46,8 +48,16 @@ interface ChatResponse {
   confidence?: number;
   ledger_id?: number;
   needs_ledger?: boolean;
+  /** HITL clarify quick options (top-N by habit) — buttons are additive */
+  options?: ClarifyOption[];
   user_msg_id?: number;
   assistant_msg_id?: number;
+}
+
+/** One HITL clarify quick option; click sends `value` as a normal message. */
+interface ClarifyOption {
+  label: string;
+  value: string;
 }
 
 interface UploadResponse {
@@ -503,6 +513,7 @@ export function Chat() {
         intent: res.intent,
         confidence: res.confidence,
         ledger_id: res.ledger_id,
+        options: res.options?.length ? res.options : undefined,
         serverId: res.assistant_msg_id,
       };
       if (stillToday()) setMessages((m) => [...m, assistantMessage]);
@@ -833,6 +844,26 @@ export function Chat() {
                         )}
                         {msg.content}
                       </div>
+
+                      {/* ── HITL clarify quick options (last message only) ── */}
+                      {msg.role === 'assistant' &&
+                        msg.options &&
+                        msg.options.length > 0 &&
+                        idx === messages.length - 1 &&
+                        !isBusy &&
+                        !isPastSession && (
+                          <div className="flex flex-wrap gap-1.5 ml-11 mt-1">
+                            {msg.options.map((opt) => (
+                              <button
+                                key={opt.value}
+                                onClick={() => handleSuggestion(opt.value)}
+                                className="px-3 py-1.5 rounded-lg text-xs border border-blue-500/40 bg-blue-600/15 text-blue-300 hover:bg-blue-600/30 hover:border-blue-500/60 transition-colors"
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                       {/* ── Delete this message ── */}
                       {msg.serverId != null && !isPastSession && (

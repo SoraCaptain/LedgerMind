@@ -30,12 +30,22 @@ class ChatRequest(BaseModel):
     tz_offset: Optional[int] = None
 
 
+class ClarifyOptionOut(BaseModel):
+    """One HITL clarify quick option — buttons are additive; free-typing an
+    answer stays fully supported."""
+
+    label: str
+    value: str
+
+
 class ChatResponse(BaseModel):
     reply: str
     intent: Optional[str] = None
     confidence: Optional[float] = None
     ledger_id: Optional[int] = None
     needs_ledger: Optional[bool] = False
+    # quick options attached to a clarify question (top-N by habit), if any
+    options: Optional[list[ClarifyOptionOut]] = None
     # persisted chat_message row ids — lets the client delete a just-sent
     # message without reloading history first
     user_msg_id: Optional[int] = None

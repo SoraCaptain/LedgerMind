@@ -20,6 +20,7 @@ from decimal import Decimal
 from statistics import median
 from typing import NamedTuple
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.agent.config import settings as agent_settings
@@ -175,6 +176,25 @@ def build_habit_context(db: Session, user: User) -> str:
         if len(parts) >= 6:
             break
     return " · ".join(parts)
+
+
+def top_account_options(
+    db: Session, user_id: int, category_name: str | None = None, n: int = 3
+) -> list[dict]:
+    """Top-N account quick options for the missing-account HITL clarify,
+    ranked by usage frequency (scoped to the category when the pending txn
+    has one). Accounts never used don't qualify — those stay a type-in."""
+    q = (
+        db.query(Account.name, func.count(Transaction.id).label("c"))
+        .join(Transaction, Transaction.account_id == Account.id)
+        .filter(Transaction.user_id == user_id, Account.user_id == user_id)
+    )
+    if category_name:
+        q = q.join(Category, Transaction.category_id == Category.id).filter(
+            Category.user_id == user_id, Category.name == category_name
+        )
+    rows = q.group_by(Account.name).order_by(func.count(Transaction.id).desc()).limit(n).all()
+    return [{"label": name, "value": name} for name, _ in rows]
 
 
 def build_entities(db: Session, user: User) -> list[dict]:

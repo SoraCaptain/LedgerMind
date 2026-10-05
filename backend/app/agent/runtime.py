@@ -167,6 +167,7 @@ class LedgerGraphRuntime:
             saved["hitl_data"] = saved.get("preliminary_data") or {}
 
             # Re-run graph with saved state for all interrupt types (including create_ledger)
+            options = None
             try:
                 result = await self.app.ainvoke(saved)
                 if result.get("pending_interrupt_reason"):
@@ -190,12 +191,13 @@ class LedgerGraphRuntime:
                         "tz_offset": saved.get("tz_offset"),
                     }
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                    options = (result.get("interrupt_payload") or {}).get("options")
                     self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
                 else:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
                 _persist("assistant", reply, intent=result.get("intent"))
-                return {"reply": reply, "intent": result.get("intent"), "ledger_id": result.get("current_ledger_id") or saved.get("current_ledger_id"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
+                return {"reply": reply, "intent": result.get("intent"), "ledger_id": result.get("current_ledger_id") or saved.get("current_ledger_id"), "options": options, "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
             except Exception as e:
                 _persist("assistant", f"处理失败: {e}")
                 return {"reply": f"处理失败: {e}", "user_msg_id": ids.get("user_id")}
@@ -247,7 +249,7 @@ class LedgerGraphRuntime:
                 self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger", "question": reply}
                 mem.add_assistant_message(reply)
                 _persist("assistant", reply, intent=intent)
-                return {"reply": reply, "pending": True, "intent": intent, "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
+                return {"reply": reply, "pending": True, "intent": intent, "options": (result.get("interrupt_payload") or {}).get("options"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
 
             if intent == "create_ledger":
                 # Graph handled it and returned a reply (no interrupt needed)
@@ -318,6 +320,7 @@ class LedgerGraphRuntime:
             return {"reply": reply, "intent": result.get("intent"),
                     "confidence": result.get("intent_confidence"),
                     "pending": uid in self._pending,
+                    "options": (result.get("interrupt_payload") or {}).get("options") if uid in self._pending else None,
                     "ledger_id": result.get("current_ledger_id") or initial_state.get("current_ledger_id"),
                     "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
         except Exception as e:

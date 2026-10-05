@@ -19,6 +19,7 @@ function installFetchStub(
   suggestions: unknown[] = [],
   entities: unknown[] = [],
   hints: unknown[] = [],
+  chatResponse: Record<string, unknown> = { reply: '已记录', user_msg_id: 1, assistant_msg_id: 2 },
 ): RecordedCall[] {
   const calls: RecordedCall[] = [];
   const route = (url: string): unknown => {
@@ -31,7 +32,7 @@ function installFetchStub(
     if (url.includes('/upload')) {
       return { path: '/srv/uploads/abc.jpeg', filename: 'abc.jpeg', url: '/api/v1/upload/abc.jpeg' };
     }
-    if (url.includes('/agent/chat')) return { reply: '已记录', user_msg_id: 1, assistant_msg_id: 2 };
+    if (url.includes('/agent/chat')) return chatResponse;
     throw new Error(`unmocked url: ${url}`);
   };
   vi.stubGlobal(
@@ -217,5 +218,83 @@ describe('Chat input assist + time hints', () => {
     await waitFor(() =>
       expect(screen.queryByText('午餐 · 32 HKD · 支付宝')).toBeNull(),
     );
+  });
+});
+
+describe('Chat HITL clarify options', () => {
+  const OPTIONS = [
+    { label: '支付宝', value: '支付宝' },
+    { label: '八达通', value: '八达通' },
+  ];
+
+  it('renders clarify buttons under the last assistant message; click sends the value', async () => {
+    const calls = installFetchStub(
+      [],
+      [],
+      [],
+      { reply: '用哪个账户付款？（或直接输入其他账户）', options: OPTIONS, user_msg_id: 1, assistant_msg_id: 2 },
+    );
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('How can I help you today?');
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: '记个午餐 50' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    const btn = await screen.findByText('支付宝');
+    expect(screen.getByText('八达通')).toBeTruthy();
+    fireEvent.click(btn);
+
+    const chats = calls.filter((c) => c.url.includes('/agent/chat') && c.init.method === 'POST');
+    expect(chats).toHaveLength(2); // original + button click
+    expect(JSON.parse(chats[1].init.body as string).text).toBe('支付宝');
+  });
+
+  it('hides options once a new reply lands without them (typing path unaffected)', async () => {
+    // First response carries options; the stub then switches to a plain reply
+    let withOptions = true;
+    const calls: RecordedCall[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, init });
+        let body: unknown;
+        if (url.includes('/auth/me')) body = authUser;
+        else if (url.includes('/agent/history/dates') || url.includes('/agent/history?')) body = [];
+        else if (url.includes('/agent/suggestions')) body = [];
+        else if (url.includes('/agent/chat')) {
+          body = withOptions
+            ? { reply: '用哪个账户付款？', options: OPTIONS, user_msg_id: 1, assistant_msg_id: 2 }
+            : { reply: '✅ 已记录', user_msg_id: 3, assistant_msg_id: 4 };
+          withOptions = false;
+        } else throw new Error(`unmocked url: ${url}`);
+        return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+      }),
+    );
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('How can I help you today?');
+    const ta = container.querySelector('textarea')!;
+    fireEvent.change(ta, { target: { value: '记个午餐 50' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    // buttons visible after the clarify reply…
+    expect(await screen.findByText('八达通')).toBeTruthy();
+
+    // …but typing a custom account (not in options) still works
+    fireEvent.change(ta, { target: { value: '汇丰银行' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    await screen.findByText('✅ 已记录');
+    expect(screen.queryByText('八达通')).toBeNull(); // options row gone on the new last message
+    const chats = calls.filter((c) => c.url.includes('/agent/chat') && c.init.method === 'POST');
+    expect(JSON.parse(chats[1].init.body as string).text).toBe('汇丰银行');
   });
 });

@@ -25,6 +25,7 @@ from app.models.user import User
 from app.schemas.transaction import normalize_txn_date
 from app.services import attachment_storage
 from app.services.exchange_rate import get_rate
+from app.services.suggestions import top_account_options
 
 
 def _user_ledgers(uid) -> list[dict]:
@@ -63,6 +64,29 @@ def _switch_active_ledger(uid, target: dict) -> None:
         db.close()
 
 
+def _account_options(state: LedgerGraphState, data: dict) -> list[dict]:
+    """Top-N account quick options for the missing-account clarify; ranked by
+    the user's usage (category-scoped). Failure degrades to no options —
+    typing an account name always remains available."""
+    db = _get_session()
+    try:
+        return top_account_options(db, state.get("user_id"), data.get("category"))
+    except Exception:
+        return []
+    finally:
+        db.close()
+
+
+def _ledger_options(state: LedgerGraphState, ledgers: list[dict]) -> list[dict]:
+    """Ledger quick options (the current one excluded — switching to it is
+    what triggered the question)."""
+    return [
+        {"label": f"{l['name']}（{l['currency']}）", "value": l["name"]}
+        for l in ledgers
+        if l["id"] != state.get("current_ledger_id")
+    ]
+
+
 async def record_transaction_node(state: LedgerGraphState) -> dict:
     """Record a transaction. If missing fields or currency mismatch, trigger HITL."""
     data = merge_resume_fields(state)
@@ -83,14 +107,16 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     account = data.get("account")
     if not account:
         return {
-            "pending_interrupt_reason": "用哪个账户付款？",
+            "pending_interrupt_reason": "用哪个账户付款？（或直接输入其他账户）",
+            "interrupt_payload": {"options": _account_options(state, data)},
             "intent": "record_transaction",
             "preliminary_data": data,
         }
 
     if (data.get("type") or "expense") == "transfer" and not data.get("to_account"):
         return {
-            "pending_interrupt_reason": "转入哪个账户？",
+            "pending_interrupt_reason": "转入哪个账户？（或直接输入其他账户）",
+            "interrupt_payload": {"options": _account_options(state, data)},
             "intent": "record_transaction",
             "preliminary_data": data,
         }
@@ -111,6 +137,11 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     f"③ 切到其他账本\n"
                     f"回复 ①/②/③"
                 ),
+                "interrupt_payload": {"options": [
+                    {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
+                    {"label": "② 查实时汇率确认", "value": "2"},
+                    {"label": "③ 切到其他账本", "value": "3"},
+                ]},
                 "intent": "record_transaction",
                 "preliminary_data": data,
                 "asked_count": 1,
@@ -127,6 +158,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers)
                 return {
                     "pending_interrupt_reason": f"没找到账本「{user_answer}」。切到哪本？\n{lines}\n回复账本名即可。",
+                    "interrupt_payload": {"options": _ledger_options(state, ledgers)},
                     "intent": "record_transaction",
                     "preliminary_data": data,
                     "asked_count": 2,
@@ -161,6 +193,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     return {"reply": f"无法获取 {currency}→{ledger_currency} 汇率", "intent": "record_transaction"}
                 return {
                     "pending_interrupt_reason": f"{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
+                    "interrupt_payload": {"options": [
+                        {"label": "确认入账", "value": "yes"},
+                        {"label": "取消", "value": "no"},
+                    ]},
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
                     "asked_count": 2,
@@ -170,6 +206,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers) or "·（无其他账本）"
                 return {
                     "pending_interrupt_reason": f"切到哪本账本？切好后这笔会自动记入该账本：\n{lines}\n回复账本名即可。",
+                    "interrupt_payload": {"options": _ledger_options(state, ledgers)},
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "user_choice": "switch_ledger"},
                     "asked_count": 2,
@@ -179,6 +216,11 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 # instead of silently recording
                 return {
                     "pending_interrupt_reason": f"请回复 ①/②/③：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本",
+                    "interrupt_payload": {"options": [
+                        {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
+                        {"label": "② 查实时汇率确认", "value": "2"},
+                        {"label": "③ 切到其他账本", "value": "3"},
+                    ]},
                     "intent": "record_transaction",
                     "preliminary_data": data,
                     "asked_count": 2,

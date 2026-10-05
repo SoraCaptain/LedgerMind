@@ -45,6 +45,7 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 - `Runtime._pending[user_id]` stores partial state + step marker
 - Next message from same sender: runtime detects pending → merges answer → re-invokes graph
 - Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm), `create_ledger`/`create_account` missing name/currency
+- Clarify questions can carry quick options (`interrupt_payload.options` → `ChatResponse.options` → 前端按钮)：账户选项按分类内使用频次 Top-3，按钮点击 = 把 value 当普通文本发送，打字路径不变
 
 ### Multi-user + ledger model
 
