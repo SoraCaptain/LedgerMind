@@ -297,3 +297,22 @@ def test_hint_monthly_due(client, db):
 def test_hint_requires_auth(client):
     resp = client.get(f"{URL}/hints?tz_offset=0", headers={"Authorization": ""})
     assert resp.status_code == 401
+
+
+def test_hints_scoped_to_active_ledger(client, db):
+    """A weekly pattern living in a NON-active ledger must not produce hints
+    (shared _fetch_groups filters by last_ledger_id)."""
+    uid = TEST_USER_ID
+    cat = Category(user_id=uid, name="交通", type="expense")
+    acct = Account(user_id=uid, name="八达通", type="debit_card", default_currency="CNY", balance=Decimal("0"))
+    db.add_all([cat, acct])
+    db.flush()
+    active = Ledger(owner_id=uid, name="HintActive", currency="CNY")
+    inactive = Ledger(owner_id=uid, name="HintOther", currency="CNY")
+    db.add_all([active, inactive])
+    db.flush()
+    _set_active_ledger(db, uid, active.id)
+
+    _seed_weekly_pattern(db, uid, inactive.id, acct.id, cat.id, weeks=(1, 2, 3))
+
+    assert client.get(f"{URL}/hints?tz_offset=0").json() == []
