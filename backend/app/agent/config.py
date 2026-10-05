@@ -41,7 +41,6 @@ class AgentSettings(BaseSettings):
     md_skills_dir: str = "app/agent/skills/md_skills"
 
     # Memory
-    memory_db_path: str = "data/memory/ledger_memory.sqlite3"
     habit_lookback_days: int = 90
     habit_cache_ttl_sec: int = 300
 

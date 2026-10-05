@@ -14,6 +14,7 @@ from app.core.deps import get_current_user
 from app.database import SessionLocal, get_db
 from app.models.chat_message import ChatMessage
 from app.models.user import User
+from app.services.suggestions import build_entities, build_suggestions, build_time_hints
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 logger = structlog.get_logger()
@@ -125,6 +126,57 @@ def _local_day_window_utc(date: str, tz_offset: int) -> tuple[datetime, datetime
     day = datetime.strptime(date, "%Y-%m-%d")
     start = day + timedelta(minutes=tz_offset)  # UTC = local + offset
     return start, start + timedelta(days=1)
+
+
+class SuggestionOut(BaseModel):
+    """One quick-entry chip: label renders, text is what gets sent."""
+
+    label: str
+    text: str
+
+
+class SuggestionCompletionOut(BaseModel):
+    """One insertable token of an input-assist chip."""
+
+    label: str
+    insert: str
+    kind: str  # "category" | "amount"
+
+
+class SuggestionEntityOut(BaseModel):
+    """Trigger word → completions the frontend matches against locally."""
+
+    trigger: str
+    kind: str  # "account" | "title"
+    completions: list[SuggestionCompletionOut]
+
+
+@router.get("/suggestions", response_model=list[SuggestionOut])
+async def agent_suggestions(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Recurring-expense quick entries derived from the user's own history."""
+    return build_suggestions(db, user)
+
+
+@router.get("/suggestions/entities", response_model=list[SuggestionEntityOut])
+async def agent_suggestion_entities(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Input-assist trigger entities — typed locally, zero per-keystroke cost."""
+    return build_entities(db, user)
+
+
+@router.get("/suggestions/hints", response_model=list[SuggestionOut])
+async def agent_suggestion_hints(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    tz_offset: int = Query(0, ge=-1440, le=1440),
+):
+    """Patterns historically due around now (JS getTimezoneOffset convention)."""
+    return build_time_hints(db, user, tz_offset)
 
 
 @router.get("/history", response_model=list[ChatMessageOut])

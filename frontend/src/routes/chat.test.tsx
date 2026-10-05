@@ -15,12 +15,19 @@ interface RecordedCall {
   init: RequestInit;
 }
 
-function installFetchStub(): RecordedCall[] {
+function installFetchStub(
+  suggestions: unknown[] = [],
+  entities: unknown[] = [],
+  hints: unknown[] = [],
+): RecordedCall[] {
   const calls: RecordedCall[] = [];
   const route = (url: string): unknown => {
     if (url.includes('/auth/me')) return authUser;
     if (url.includes('/agent/history/dates')) return [];
     if (url.includes('/agent/history?')) return [];
+    if (url.includes('/agent/suggestions/entities')) return entities;
+    if (url.includes('/agent/suggestions/hints')) return hints;
+    if (url.includes('/agent/suggestions')) return suggestions;
     if (url.includes('/upload')) {
       return { path: '/srv/uploads/abc.jpeg', filename: 'abc.jpeg', url: '/api/v1/upload/abc.jpeg' };
     }
@@ -95,5 +102,120 @@ describe('Chat image upload', () => {
     // multipart: the browser sets the boundary, the app must not override Content-Type
     expect(headers['Content-Type']).toBeUndefined();
     expect(headers['content-type']).toBeUndefined();
+  });
+});
+
+describe('Chat suggestion chips', () => {
+  it('renders personalized suggestions from the backend and sends their text on click', async () => {
+    const suggestions = [
+      { label: '午餐 · 30 CNY · 支付宝', text: '支出 午餐 30 CNY 支付宝' },
+      { label: '地铁 · 8 CNY · 八达通', text: '支出 地铁 8 CNY 八达通' },
+    ];
+    const calls = installFetchStub(suggestions);
+    render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/agent/suggestions'))).toBe(true));
+
+    // personalized chips replace the static ones
+    const chip = await screen.findByText('午餐 · 30 CNY · 支付宝');
+    expect(screen.getByText('地铁 · 8 CNY · 八达通')).toBeTruthy();
+    expect(screen.queryByText('本月汇总')).toBeNull();
+
+    fireEvent.click(chip);
+    const chat = await waitFor(() => {
+      const c = calls.find((c) => c.url.includes('/agent/chat') && c.init.method === 'POST');
+      expect(c).toBeDefined();
+      return c!;
+    });
+    expect(JSON.parse(chat.init.body as string).text).toBe('支出 午餐 30 CNY 支付宝');
+  });
+
+  it('falls back to the static suggestions when history is empty', async () => {
+    const calls = installFetchStub([]);
+    render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/agent/suggestions'))).toBe(true));
+
+    expect(await screen.findByText('本月汇总')).toBeTruthy();
+    expect(screen.queryByText('午餐 · 30 CNY · 支付宝')).toBeNull();
+  });
+});
+
+describe('Chat input assist + time hints', () => {
+  const ENTITIES = [
+    {
+      trigger: '八达通',
+      kind: 'account',
+      completions: [
+        { label: '交通', insert: '交通', kind: 'category' },
+        { label: '8 HKD', insert: '8 HKD', kind: 'amount' },
+      ],
+    },
+  ];
+  const HINTS = [{ label: '午餐 · 32 HKD · 支付宝', text: '支出 午餐 32 HKD 支付宝' }];
+
+  function getTextarea(container: HTMLElement): HTMLTextAreaElement {
+    return container.querySelector('textarea')!;
+  }
+
+  it('typing a trigger surfaces completion chips; click appends to the input', async () => {
+    installFetchStub([], ENTITIES, []);
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('How can I help you today?');
+
+    fireEvent.change(getTextarea(container), { target: { value: '八达通' } });
+
+    const chip = await screen.findByText('+ 交通');
+    expect(screen.getByText('+ 8 HKD')).toBeTruthy();
+    fireEvent.click(chip);
+
+    expect(getTextarea(container).value).toBe('八达通 交通');
+  });
+
+  it('shows time hints when idle; clicking fills the input WITHOUT sending', async () => {
+    const calls = installFetchStub([], [], HINTS);
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    const hint = await screen.findByText('午餐 · 32 HKD · 支付宝');
+    expect(screen.getByLabelText('Dismiss time hints')).toBeTruthy();
+
+    fireEvent.click(hint);
+    expect(getTextarea(container).value).toBe('支出 午餐 32 HKD 支付宝');
+
+    // fill-only: no chat POST happened
+    expect(calls.some((c) => c.url.includes('/agent/chat'))).toBe(false);
+  });
+
+  it('hints row can be dismissed', async () => {
+    installFetchStub([], [], HINTS);
+    render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('午餐 · 32 HKD · 支付宝');
+    fireEvent.click(screen.getByLabelText('Dismiss time hints'));
+
+    await waitFor(() =>
+      expect(screen.queryByText('午餐 · 32 HKD · 支付宝')).toBeNull(),
+    );
   });
 });

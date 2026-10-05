@@ -22,6 +22,11 @@ class SessionMemory:
         self.messages.append({"role": role, "content": content})
         self.messages = self.messages[-self.max_turns :]
 
+    def load_messages(self, messages: list[dict]):
+        """Bulk-load history (oldest first) and trim to the rolling window."""
+        self.messages.extend(messages)
+        self.messages = self.messages[-self.max_turns :]
+
     def get_messages(self) -> list[dict]:
         return self.messages
 

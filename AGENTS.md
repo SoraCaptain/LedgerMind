@@ -29,7 +29,7 @@ app/agent/
 │   ├── currencies_tools.py
 │   ├── habit_tools.py
 │   └── tool_registry.py
-├── memory/                 # SessionMemory + PersistentMemory (SQLite)
+├── memory/                 # SessionMemory (进程内 20 轮窗口；冷启动自 chat_messages 回灌)
 ├── skills/                 # BaseSkill + SkillRegistry
 ├── mcp_clients/            # Vision MCP bridge (stub)
 ├── mcp_servers/            # Vision bridge FastMCP server (stub)

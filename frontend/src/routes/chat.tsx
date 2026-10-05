@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Bot,
   Send,
@@ -12,6 +12,7 @@ import {
   Wallet,
   Image,
   CalendarDays,
+  Clock,
   Download,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -71,6 +72,26 @@ interface ChatSession {
   count: number;
 }
 
+/** Item shape of GET /api/v1/agent/suggestions — label renders, text sends. */
+interface ChatSuggestion {
+  label: string;
+  text: string;
+}
+
+/** One insertable token of an input-assist chip. */
+interface SuggestionCompletion {
+  label: string;
+  insert: string;
+  kind: 'category' | 'amount';
+}
+
+/** Item shape of GET /api/v1/agent/suggestions/entities — matched locally. */
+interface SuggestionEntity {
+  trigger: string;
+  kind: 'account' | 'title';
+  completions: SuggestionCompletion[];
+}
+
 /** Minutes to add to local time to get UTC (JS getTimezoneOffset convention). */
 const TZ_OFFSET = new Date().getTimezoneOffset();
 
@@ -127,12 +148,15 @@ function generateId(): string {
 // ─── Constants ───────────────────────────────────────────────────────
 
 const SUGGESTIONS = [
-  { label: '支出 饮食 50 HKD 支付宝', icon: Wallet },
-  { label: '本月汇总', icon: BarChart3 },
-  { label: '我的账户', icon: Search },
-  { label: '最近的交易', icon: Image },
-  { label: '支出 交通 100 HKD 八达通', icon: Wallet },
+  { label: '支出 饮食 50 HKD 支付宝', text: '支出 饮食 50 HKD 支付宝', icon: Wallet },
+  { label: '本月汇总', text: '本月汇总', icon: BarChart3 },
+  { label: '我的账户', text: '我的账户', icon: Search },
+  { label: '最近的交易', text: '最近的交易', icon: Image },
+  { label: '支出 交通 100 HKD 八达通', text: '支出 交通 100 HKD 八达通', icon: Wallet },
 ];
+
+/** Icons cycled over personalized suggestion chips. */
+const CHIP_ICONS = [Wallet, BarChart3, Search, Image];
 
 const INTENT_BADGES: Record<
   string,
@@ -200,6 +224,13 @@ export function Chat() {
   const [datesLoading, setDatesLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [activeDate, setActiveDate] = useState<string>(() => localDateKey(new Date()));
+  // personalized quick-entry chips from own txn history; empty until loaded
+  const [suggestions, setSuggestions] = useState<ChatSuggestion[]>([]);
+  // input-assist trigger entities (matched locally while typing)
+  const [entities, setEntities] = useState<SuggestionEntity[]>([]);
+  // time-of-day habit hints (passive, dismissable, fill-only)
+  const [hints, setHints] = useState<ChatSuggestion[]>([]);
+  const [hintsDismissed, setHintsDismissed] = useState(false);
   const activeDateRef = useRef(activeDate);
 
   // Refs
@@ -287,6 +318,28 @@ export function Chat() {
     let cancelled = false;
 
     refreshDates();
+
+    // Personalized chips — best-effort; the static fallback stays on failure
+    api
+      .get<ChatSuggestion[]>('/agent/suggestions')
+      .then((rows) => {
+        if (!cancelled) setSuggestions(rows);
+      })
+      .catch((e) => console.warn('Failed to load suggestions:', e));
+
+    // Input-assist entities + time hints — same best-effort contract
+    api
+      .get<SuggestionEntity[]>('/agent/suggestions/entities')
+      .then((rows) => {
+        if (!cancelled) setEntities(rows);
+      })
+      .catch((e) => console.warn('Failed to load suggestion entities:', e));
+    api
+      .get<ChatSuggestion[]>(`/agent/suggestions/hints?tz_offset=${TZ_OFFSET}`)
+      .then((rows) => {
+        if (!cancelled) setHints(rows);
+      })
+      .catch((e) => console.warn('Failed to load time hints:', e));
 
     (async () => {
       const today = localDateKey(new Date());
@@ -501,6 +554,35 @@ export function Chat() {
     send(text);
   }
 
+  // ─── Input assist (local entity matching) + time hints ──────
+
+  // Bidirectional match: the input contains a trigger (user typed it fully —
+  // suggest the MISSING dimensions) or a trigger completes a ≥2-char input
+  // (autocomplete direction). Pure local matching — zero per-keystroke cost.
+  const assistChips = useMemo(() => {
+    const q = input.trim().toLowerCase();
+    if (q.length === 0 || entities.length === 0) return [];
+    const chips: SuggestionCompletion[] = [];
+    const seen = new Set<string>();
+    for (const e of entities) {
+      const t = e.trigger.toLowerCase();
+      const hit = q.includes(t) || (q.length >= 2 && t.includes(q));
+      if (!hit) continue;
+      for (const c of e.completions) {
+        if (!seen.has(c.label)) {
+          seen.add(c.label);
+          chips.push(c);
+        }
+      }
+      if (chips.length >= 3) break;
+    }
+    return chips;
+  }, [input, entities]);
+
+  function insertCompletion(insert: string) {
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${insert}` : insert));
+  }
+
   // ─── Render ────────────────────────────────────────────────────
 
   const canSend = input.trim().length > 0 || selectedFile !== null;
@@ -645,12 +727,15 @@ export function Chat() {
               you're chatting with your bookkeeper.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-lg">
-              {SUGGESTIONS.map((s) => {
+              {(suggestions.length > 0
+                ? suggestions.map((s, i) => ({ ...s, icon: CHIP_ICONS[i % CHIP_ICONS.length] }))
+                : SUGGESTIONS
+              ).map((s) => {
                 const Icon = s.icon;
                 return (
                   <button
                     key={s.label}
-                    onClick={() => handleSuggestion(s.label)}
+                    onClick={() => handleSuggestion(s.text)}
                     className="flex items-center gap-2.5 px-4 py-3 bg-surface-light border border-border rounded-xl text-sm text-gray-300 hover:bg-surface-muted hover:text-gray-100 hover:border-gray-600 transition-all text-left group"
                   >
                     <Icon className="w-4 h-4 text-gray-500 group-hover:text-blue-400 transition-colors flex-shrink-0" />
@@ -814,6 +899,42 @@ export function Chat() {
 
       {/* ── Input area ─────────────────────────────────────────── */}
       <div className="mt-4 flex-shrink-0 space-y-2">
+        {/* Assist chips (while typing) / time hints (idle) */}
+        {(assistChips.length > 0 || (hints.length > 0 && !hintsDismissed && input.trim().length === 0)) && (
+          <div className="flex items-center gap-1.5 flex-wrap px-1">
+            {assistChips.length > 0
+              ? assistChips.map((c) => (
+                  <button
+                    key={`assist-${c.label}`}
+                    onClick={() => insertCompletion(c.insert)}
+                    className="px-2.5 py-1 rounded-full text-xs border border-border bg-surface-light text-gray-400 hover:text-blue-300 hover:border-blue-500/40 transition-colors"
+                  >
+                    + {c.label}
+                  </button>
+                ))
+              : hints.map((h) => (
+                  <button
+                    key={`hint-${h.label}`}
+                    onClick={() => setInput(h.text)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border border-amber-500/30 bg-amber-500/10 text-amber-300/90 hover:border-amber-500/50 hover:text-amber-300 transition-colors"
+                  >
+                    <Clock className="w-3 h-3 flex-shrink-0" />
+                    <span className="truncate max-w-[220px]">{h.label}</span>
+                  </button>
+                ))}
+            {assistChips.length === 0 && (
+              <button
+                onClick={() => setHintsDismissed(true)}
+                className="p-1 text-gray-600 hover:text-gray-400 transition-colors"
+                aria-label="Dismiss time hints"
+                title="本次会话不再提示"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Image preview bar */}
         {imagePreview && (
           <div className="flex items-center gap-2.5 bg-surface-light border border-border rounded-lg p-2 animate-in fade-in">

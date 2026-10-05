@@ -62,6 +62,36 @@ class LedgerGraphRuntime:
         finally:
             db.close()
 
+    def _get_memory(self, user_id: int) -> MemoryManager:
+        """Get (or cold-start) the user's session memory.
+
+        Cold start backfills the rolling window from persisted chat_messages so
+        a process restart doesn't wipe the classifier's conversation context.
+        Runs once per user per process lifetime.
+        """
+        session_id = f"user:{user_id}"
+        mem = self.memory_managers.get(session_id)
+        if mem is not None:
+            return mem
+        mem = MemoryManager(session_id)
+        db = SessionLocal()
+        try:
+            rows = (
+                db.query(ChatMessage.role, ChatMessage.content)
+                .filter(ChatMessage.user_id == user_id)
+                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                .limit(mem.session.max_turns)
+                .all()
+            )
+            rows.reverse()
+            mem.session.load_messages([{"role": r.role, "content": r.content} for r in rows])
+        except Exception as exc:
+            logger.warning("memory_backfill_failed", user_id=user_id, error=str(exc))
+        finally:
+            db.close()
+        self.memory_managers[session_id] = mem
+        return mem
+
     async def chat(
         self,
         text: str,
@@ -98,10 +128,7 @@ class LedgerGraphRuntime:
         finally:
             db.close()
 
-        session_id = f"user:{user_id}"
-        if session_id not in self.memory_managers:
-            self.memory_managers[session_id] = MemoryManager(session_id)
-        mem = self.memory_managers[session_id]
+        mem = self._get_memory(user_id)
         mem.set_current_image(image_path)
         mem.add_user_message(text)
         # image → browser-servable URL so history can re-render the thumbnail

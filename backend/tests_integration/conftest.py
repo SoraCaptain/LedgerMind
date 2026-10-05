@@ -20,8 +20,6 @@ Environment knobs:
 
 import json
 import os
-import shutil
-import tempfile
 
 import pytest
 
@@ -45,8 +43,6 @@ else:
     # webhook router is disabled by default now; the integration suite
     # covers it, so opt in for the test app instance
     os.environ.setdefault("ENABLE_SIGNAL_WEBHOOK", "1")
-    _MEM_DIR = tempfile.mkdtemp(prefix="ledgermind_it_mem_")
-    os.environ.setdefault("MEMORY_DB_PATH", os.path.join(_MEM_DIR, "memory.sqlite3"))
 
     from sqlalchemy import create_engine, inspect, text  # noqa: E402
     from sqlalchemy.engine.url import make_url  # noqa: E402
@@ -120,7 +116,6 @@ else:
                 _drop_test_db()
             except Exception:
                 pass
-        shutil.rmtree(_MEM_DIR, ignore_errors=True)
 
     # ── Per-test: reset runtime singletons, then TRUNCATE everything ─────────
 

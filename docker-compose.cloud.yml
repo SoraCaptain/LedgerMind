@@ -60,11 +60,9 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ledger}:${POSTGRES_PASSWORD:-ledger}@postgres:5432/${POSTGRES_DB:-ledgerdb}
     volumes:
-      # txn image attachments + chat uploads + agent memory → plain dirs,
-      # easy to back up
+      # txn image attachments + chat uploads → plain dirs, easy to back up
       - ./data/attachments:/data/attachments
       - ./data/uploads:/data/uploads
-      - ./data/memory:/data/memory
     networks:
       - ledger_net
     depends_on:
