@@ -19,10 +19,11 @@ export function AppShell() {
     <div
       className="flex h-dvh"
       style={
-        vvHeight
+        // Only while the keyboard is open: a persistent translate/height forces
+        // a composited layer that iOS rasterizes below device scale (soft top bar).
+        keyboardOpen && vvHeight
           ? {
-              height: `${vvHeight}px`,
-              // Follow the visual viewport when iOS scrolls it within the layout viewport
+              height: `${Math.round(vvHeight)}px`,
               transform: offsetTop ? `translateY(${offsetTop}px)` : undefined,
             }
           : undefined

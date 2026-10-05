@@ -1,5 +1,11 @@
 import '@testing-library/jest-dom/vitest';
 
+// jsdom lacks scroll APIs; components that programmatically scroll in
+// effects (AppShell route change) would otherwise throw during tests.
+if (!Element.prototype.scrollTo) {
+  Element.prototype.scrollTo = () => {};
+}
+
 // Node ≥22 defines an inactive `localStorage` global (needs
 // --localstorage-file) that shadows jsdom's — give tests a working one.
 if (!globalThis.localStorage) {

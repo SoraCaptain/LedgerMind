@@ -53,6 +53,13 @@ describe('TopBar', () => {
     expect(cls).not.toContain('bg-surface/');
   });
 
+  it('pads below the status-bar glass bleed (iOS-26 white fade regression)', () => {
+    renderTopBar();
+    const cls = (document.querySelector('header') as HTMLElement).className;
+    expect(cls).toContain('env(safe-area-inset-top)_+_24pt');
+    expect(cls).toContain('md:pt-0');
+  });
+
   it('carries no forced-compositing hacks (iOS raster-blur regression)', () => {
     renderTopBar();
     const cls = (document.querySelector('header') as HTMLElement).className;

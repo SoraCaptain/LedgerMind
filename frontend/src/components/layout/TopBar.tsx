@@ -14,7 +14,7 @@ const THEME_LABELS = {
 // legible in screenshots — settles "is the phone running the new bundle?"
 // disputes instantly (cached PWA/Safari/WeChat webview all look identical).
 // Bump this whenever a phone-side rendering fix needs verification.
-const BUILD = 'b2';
+const BUILD = 'b7';
 
 export function TopBar() {
   const { logout } = useAuth();
@@ -30,14 +30,10 @@ export function TopBar() {
   const ThemeIcon = mode === 'light' ? Sun : Moon;
 
   return (
-    // pt-safe is a no-op today (viewport-fit=cover was removed from index.html,
-    // so env(safe-area-inset-top) = 0) but keeps the controls below the status
-    // bar if cover ever comes back for a full-bleed design.
-    // No translateZ/antialiased compositing hacks: on iOS a forced layer here
-    // can rasterize at the wrong scale and CAUSE blurry text (the opposite of
-    // the intended fix). Solid bg-surface, no backdrop-blur, no transform —
-    // that's what keeps this bar crisp.
-    <header className="pt-safe border-b border-border bg-surface flex-shrink-0">
+    // Pad chrome below the iOS-26 status-bar glass bleed (~25pt past the
+    // inset; md:pt-0 on desktop). Never force transforms/layers here — an
+    // iOS layer rasterized at the wrong scale blurs this bar.
+    <header className="pt-[calc(env(safe-area-inset-top)_+_24pt)] md:pt-0 border-b border-border bg-surface flex-shrink-0">
       <div className="h-12 md:h-14 flex items-center justify-between px-4 md:px-6">
         <h1 className="text-base md:text-lg font-semibold text-gray-100">
           LedgerMind
