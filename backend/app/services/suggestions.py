@@ -157,6 +157,26 @@ def build_suggestions(db: Session, user: User) -> list[dict]:
     return [_chip(g) for g in ranked[:MAX_SUGGESTIONS]]
 
 
+def build_habit_context(db: Session, user: User) -> str:
+    """One-line habit summary for the classifier prompt, e.g.
+    `午餐→饮食/支付宝/约32 CNY · 地铁→交通/八达通/约8 HKD`.
+
+    Lets the LLM default account/category for unstated fields, cutting HITL
+    rounds. Only groups with an account can default-fill; the median amount
+    is a hint — never auto-filled.
+    """
+    groups = _get_groups_cached(db, user)
+    parts = []
+    for g in sorted(groups, key=lambda g: len(g.amounts), reverse=True):
+        if g.account_name is None:
+            continue
+        target = "/".join(x for x in (g.category_name, g.account_name) if x)
+        parts.append(f"{g.subject}→{target}/约{_fmt_amount(median(g.amounts))} {g.currency}")
+        if len(parts) >= 6:
+            break
+    return " · ".join(parts)
+
+
 def build_entities(db: Session, user: User) -> list[dict]:
     """Input-assist entities: trigger words mapping to missing-dimension chips.
 

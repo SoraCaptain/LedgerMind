@@ -13,6 +13,7 @@ from app.database import SessionLocal
 from app.models.user import User
 from app.models.ledger import Ledger
 from app.models.chat_message import ChatMessage
+from app.services.suggestions import build_habit_context
 
 logger = structlog.get_logger()
 
@@ -125,6 +126,12 @@ class LedgerGraphRuntime:
             current_ledger_id = user.last_ledger_id if user else None
             current_ledger = db.get(Ledger, current_ledger_id) if current_ledger_id else None
             has_ledger = db.query(Ledger).filter(Ledger.owner_id == user_id).first() is not None
+            try:
+                habit_context = build_habit_context(db, user) if user else ""
+            except Exception as exc:
+                # habit hints must never break the chat flow — degrade to none
+                logger.warning("habit_context_build_failed", user_id=user_id, error=str(exc))
+                habit_context = ""
         finally:
             db.close()
 
@@ -173,6 +180,7 @@ class LedgerGraphRuntime:
                         "current_ledger_name": saved.get("current_ledger_name"),
                         "conversation_history": mem.get_conversation_history(),
                         "has_any_ledger": saved.get("has_any_ledger", False),
+                        "habit_context": saved.get("habit_context"),
                         "retry_count": 0,
                         "max_retries": 2,
                         "asked_count": result.get("asked_count", 0) + 1,
@@ -200,6 +208,7 @@ class LedgerGraphRuntime:
             "current_ledger_currency": current_ledger.currency if current_ledger else None,
             "current_ledger_name": current_ledger.name if current_ledger else None,
             "has_any_ledger": has_ledger, "conversation_history": mem.get_conversation_history(),
+            "habit_context": habit_context,
             "retry_count": 0, "max_retries": 2, "asked_count": 0,
         }
 
@@ -227,6 +236,7 @@ class LedgerGraphRuntime:
                     "current_ledger_name": result.get("current_ledger_name"),
                     "conversation_history": mem.get_conversation_history(),
                     "has_any_ledger": has_ledger,
+                    "habit_context": habit_context,
                     "retry_count": 0,
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
@@ -291,6 +301,7 @@ class LedgerGraphRuntime:
                     "current_ledger_name": initial_state.get("current_ledger_name"),
                     "conversation_history": mem.get_conversation_history(),
                     "has_any_ledger": has_ledger,
+                    "habit_context": habit_context,
                     "retry_count": 0,
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,

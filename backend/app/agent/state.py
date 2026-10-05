@@ -35,6 +35,9 @@ class LedgerGraphState(TypedDict, total=False):
     conversation_history: list[dict[str, Any]]
     last_result: Optional[str]
     memory_context: dict[str, Any]
+    # one-line habit summary (services/suggestions.build_habit_context) fed
+    # to the classifier so unstated account/category can default from history
+    habit_context: Optional[str]
 
     # ── record / query paths ──
     transaction_data: dict[str, Any]        # fields extracted for recording
