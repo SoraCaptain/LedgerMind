@@ -117,6 +117,172 @@ class TestTransactionCRUD:
         )
         assert resp.status_code == 422
 
+    def test_create_transfer_with_to_amount(self, client):
+        """Cross-currency transfer records the exact received amount;
+        to_currency is derived from the destination account, not the client."""
+        src = _make_account(client, "TxToAmtSrc")
+        dst = _make_account(client, "TxToAmtDst", currency="USD")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "ledger_id": 1,
+                "account_id": src["id"],
+                "to_account_id": dst["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+                "to_amount": "12.8",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert Decimal(data["to_amount"]) == Decimal("12.8")
+        assert data["to_currency"] == "USD"
+
+    def test_create_transfer_to_amount_same_currency_rejected(self, client):
+        """to_amount is meaningless when the destination currency matches
+        the transfer currency — reject instead of silently ignoring."""
+        src = _make_account(client, "TxToAmtSameSrc")
+        dst = _make_account(client, "TxToAmtSameDst")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "ledger_id": 1,
+                "account_id": src["id"],
+                "to_account_id": dst["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+                "to_amount": "100",
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_create_to_amount_on_income_rejected(self, client):
+        acc = _make_account(client, "TxToAmtIncome")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "income",
+                "ledger_id": 1,
+                "account_id": acc["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+                "to_amount": "12.8",
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_create_transfer_to_amount_must_be_positive(self, client):
+        src = _make_account(client, "TxToAmtZeroSrc")
+        dst = _make_account(client, "TxToAmtZeroDst", currency="USD")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "ledger_id": 1,
+                "account_id": src["id"],
+                "to_account_id": dst["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+                "to_amount": "0",
+            },
+        )
+        assert resp.status_code == 422
+
+    def _make_cross_transfer(self, client):
+        src = _make_account(client, "TxToAmtUpdSrc")
+        dst = _make_account(client, "TxToAmtUpdDst", currency="USD")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "ledger_id": 1,
+                "account_id": src["id"],
+                "to_account_id": dst["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+                "to_amount": "12.8",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        return resp.json(), src, dst
+
+    def test_update_transfer_noop_keeps_to_amount(self, client):
+        tx, _, _ = self._make_cross_transfer(client)
+        resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"title": "renamed"})
+        assert resp.status_code == 200
+        assert Decimal(resp.json()["to_amount"]) == Decimal("12.8")
+        assert resp.json()["to_currency"] == "USD"
+
+    def test_update_transfer_amount_change_clears_stale_to_amount(self, client):
+        """The recorded destination amount is only valid for the amount it
+        was recorded against — a changed basis without a new to_amount falls
+        back to conversion (NULL)."""
+        tx, _, _ = self._make_cross_transfer(client)
+        resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"original_amount": "200"})
+        assert resp.status_code == 200
+        assert resp.json()["to_amount"] is None
+        assert resp.json()["to_currency"] is None
+
+    def test_update_transfer_to_account_change_clears_stale_to_amount(self, client):
+        tx, _, _ = self._make_cross_transfer(client)
+        new_dst = _make_account(client, "TxToAmtUpdDst2", currency="USD")
+        resp = client.put(
+            f"/api/v1/transactions/{tx['id']}", json={"to_account_id": new_dst["id"]}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["to_amount"] is None
+
+    def test_update_transfer_sets_to_amount_with_derived_currency(self, client):
+        tx, _, _ = self._make_cross_transfer(client)
+        resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"to_amount": "13.1"})
+        assert resp.status_code == 200
+        assert Decimal(resp.json()["to_amount"]) == Decimal("13.1")
+        assert resp.json()["to_currency"] == "USD"
+
+    def test_update_transfer_to_amount_same_currency_rejected(self, client):
+        tx, _, _ = self._make_cross_transfer(client)
+        cny_dst = _make_account(client, "TxToAmtUpdCny")
+        resp = client.put(
+            f"/api/v1/transactions/{tx['id']}",
+            json={"to_account_id": cny_dst["id"], "to_amount": "5"},
+        )
+        assert resp.status_code == 422
+
+    def test_update_transfer_to_amount_must_be_positive(self, client):
+        """Create rejects to_amount ≤ 0 (schema); the update path must too —
+        a negative value would corrupt the destination balance."""
+        tx, _, _ = self._make_cross_transfer(client)
+        for bad in ("0", "-5"):
+            resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"to_amount": bad})
+            assert resp.status_code == 422, bad
+
+    def test_update_type_change_clears_to_amount(self, client):
+        """to_amount is transfer-only; retyping the txn drops the residue."""
+        tx, _, _ = self._make_cross_transfer(client)
+        resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"type": "expense"})
+        assert resp.status_code == 200
+        assert resp.json()["to_amount"] is None
+        assert resp.json()["to_currency"] is None
+
+    def test_update_currency_case_noop_keeps_to_amount(self, client):
+        """The basis compare is case-safe: the schema validator upper-cases
+        currency before the compare, so re-sending 'cny' for a CNY row is a
+        no-op that must not clear the recorded destination amount."""
+        tx, _, _ = self._make_cross_transfer(client)
+        resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"currency": "cny"})
+        assert resp.status_code == 200
+        assert Decimal(resp.json()["to_amount"]) == Decimal("12.8")
+        assert resp.json()["currency"] == "CNY"
+
+    def test_update_unknown_to_account_rejected(self, client):
+        tx, _, _ = self._make_cross_transfer(client)
+        resp = client.put(
+            f"/api/v1/transactions/{tx['id']}", json={"to_account_id": 999999}
+        )
+        assert resp.status_code == 404
+
     def test_foreign_currency_with_manual_rate(self, client):
         acc = _make_account(client, "TxUSD_acc")
         resp = client.post(

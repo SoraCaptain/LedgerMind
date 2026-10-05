@@ -45,6 +45,10 @@ class Transaction(Base):
     to_account_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=True
     )
+    # Actual amount received by to_account for a cross-currency transfer, in
+    # to_currency (snapshot); NULL otherwise — flows derives the inbound side.
+    to_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 4), nullable=True)
+    to_currency: Mapped[Optional[str]] = mapped_column(String(3), nullable=True)
     # ── money ──
     original_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)

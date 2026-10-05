@@ -172,11 +172,14 @@ def transaction_flows(db: Session, account: Account, ledger_id: int | None = Non
 
     flows = Decimal("0")
     for txn in q.all():
-        amount = _in_account_currency(txn)
+        # conversion is computed per side: a pure inbound transfer with a
+        # recorded to_amount must not fetch a rate its branch never uses
         if txn.account_id == account.id:
+            amount = _in_account_currency(txn)
             flows += amount if txn.type in (TransactionType.income, TransactionType.adjustment) else -amount
         if txn.to_account_id == account.id and txn.type == TransactionType.transfer:
-            flows += amount
+            # exact recorded destination amount when present, else converted
+            flows += txn.to_amount if txn.to_amount is not None else _in_account_currency(txn)
     return flows
 
 

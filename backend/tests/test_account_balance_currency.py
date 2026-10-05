@@ -188,3 +188,37 @@ async def test_ledger_filter_keeps_adjustments_in_account_currency():
         db.close()
     finally:
         _cleanup()
+
+
+async def test_transfer_to_amount_needs_no_rate_fetch():
+    """A recorded destination amount (to_amount) is exact: the inbound side
+    must use it directly instead of converting via a (possibly unavailable)
+    live rate."""
+    acc, led = _setup("JPY", "8000")
+    db = SessionLocal()
+    try:
+        usd_acc = Account(user_id=_UID, name="美元钱包", type="cash",
+                          default_currency="USD", balance=Decimal("0"))
+        db.add(usd_acc)
+        db.commit()
+        db.refresh(usd_acc)
+        usd_id = usd_acc.id
+    finally:
+        db.close()
+    _add_txn(led.id, type=TransactionType.transfer, account_id=acc.id, to_account_id=usd_id,
+             original_amount=Decimal("1000"), currency="JPY",
+             exchange_rate=Decimal("0.048"), base_amount=Decimal("48"), base_currency="CNY",
+             to_amount=Decimal("6.5"), to_currency="USD")
+    # dead rate source: neither side may need a fetch
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(ab, "get_rate", lambda f, t: None)
+    try:
+        db = SessionLocal()
+        jpy = db.get(Account, acc.id)
+        usd = db.get(Account, usd_id)
+        assert current_balance(db, jpy) == Decimal("7000")
+        assert current_balance(db, usd) == Decimal("6.5")
+        db.close()
+    finally:
+        monkeypatch.undo()
+        _cleanup()

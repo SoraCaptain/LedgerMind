@@ -16,8 +16,10 @@ Scope rules:
   in a genuinely foreign currency on the account (a JPY expense on a CNY
   card) keeps its currency — it was real JPY.
 - Transfers INTO the account (``to_account_id``) keep the payer's currency:
-  the money left the source account in that currency, and
-  ``transaction_flows`` converts for the destination side anyway.
+  the money left the source account in that currency. Their recorded
+  destination amount (``to_amount``/``to_currency``) IS re-labeled when the
+  snapshot currency matches the old account currency — same
+  re-denomination philosophy as the payer side (numeral kept).
 - ``balance_adjustments`` audit rows are historical snapshots and are never
   rewritten.
 """
@@ -50,7 +52,7 @@ def cascade_account_currency(
     if not new_cur:
         raise ValueError("new_currency is required (3-letter ISO 4217 code)")
     if new_cur == old_cur:
-        return {"changed": False, "old_currency": old_cur, "new_currency": new_cur, "updated": 0}
+        return {"changed": False, "old_currency": old_cur, "new_currency": new_cur, "updated": 0, "updated_transfers_in": 0}
 
     txns = (
         db.query(Transaction)
@@ -106,7 +108,24 @@ def cascade_account_currency(
             txn.foreign_currency = new_cur
             txn.foreign_currency_rate = rate
 
+    dest_txns = (
+        db.query(Transaction)
+        .filter(
+            Transaction.to_account_id == account.id,
+            func.upper(Transaction.to_currency) == old_cur,
+        )
+        .all()
+    )
+    for txn in dest_txns:
+        txn.to_currency = new_cur
+
     account.default_currency = new_cur
     db.flush()
 
-    return {"changed": True, "old_currency": old_cur, "new_currency": new_cur, "updated": len(txns)}
+    return {
+        "changed": True,
+        "old_currency": old_cur,
+        "new_currency": new_cur,
+        "updated": len(txns),
+        "updated_transfers_in": len(dest_txns),
+    }

@@ -67,7 +67,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   accounts: { id: number; name: string; default_currency?: string }[];
   saving: boolean;
   error: string | null;
-  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number; category_id?: number | null; account_id?: number; currency?: string; exchange_rate?: number | null }) => void;
+  onSave: (body: { title: string; original_amount: string; txn_date?: string; merchant?: string; notes?: string; ledger_id?: number; category_id?: number | null; account_id?: number; to_account_id?: number; to_amount?: number | null; currency?: string; exchange_rate?: number | null }) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(tx.title || '');
@@ -78,6 +78,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   const [ledgerId, setLedgerId] = useState(tx.ledger_id != null ? String(tx.ledger_id) : '');
   const [categoryId, setCategoryId] = useState(tx.category_id != null ? String(tx.category_id) : '');
   const [accountId, setAccountId] = useState(tx.account_id != null ? String(tx.account_id) : '');
+  const [toAccountId, setToAccountId] = useState(tx.to_account_id != null ? String(tx.to_account_id) : '');
 
   // ── amount currency + rate ──
   const [currency, setCurrency] = useState((tx.currency || '').toUpperCase());
@@ -97,14 +98,23 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
       .then(list => setCurrencyCodes(list.map(c => c.code.toUpperCase())))
       .catch(() => setCurrencyCodes([]));
   }, []);
-  const currencyOptions = (tx.type === 'adjustment'
+  // ── account/currency layout: a transfer leaves in the from-account's own
+  // currency, so the pick follows it and is locked to it ──
+  const isTransfer = tx.type === 'transfer';
+  const fromAccountCurrency = accounts.find(a => String(a.id) === accountId)?.default_currency?.toUpperCase() ?? null;
+  const toAccountCurrency = accounts.find(a => String(a.id) === toAccountId)?.default_currency?.toUpperCase() ?? null;
+  const crossTransfer = isTransfer && !!toAccountCurrency && currency !== toAccountCurrency;
+  const currencyOptions = (tx.type === 'adjustment' || (isTransfer && fromAccountCurrency)
     ? [currency]
     : Array.from(new Set([currency, ...currencyCodes]))
   ).map(code => ({ value: code, label: code }));
   const ledgerCurrency = tx.type !== 'adjustment'
     ? (ledgers.find(l => String(l.id) === (ledgerId || tx.ledger_id))?.currency || '').toUpperCase()
     : '';
-  const needsRate = tx.type !== 'adjustment' && !!ledgerCurrency && currency !== ledgerCurrency;
+  // needsRate = the standalone ledger-rate block. When the destination IS
+  // the ledger currency, the F→T rate below is that same pair — one block.
+  const needsRate = tx.type !== 'adjustment' && !!ledgerCurrency && currency !== ledgerCurrency
+    && !(isTransfer && toAccountCurrency === ledgerCurrency);
   // auto-fetch the live rate whenever the currency pair needs one and the
   // user hasn't typed a manual rate; autoTick lets the 自动获取 button refetch
   useEffect(() => {
@@ -116,12 +126,57 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     return () => { alive = false; };
   }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id, autoTick]);
 
-  // the amount feeds both the standalone 金额 field and the dual-currency row
+  // ── transfer destination side: F→T rate + 转入金额 (same three input modes) ──
+  const [toAmt, setToAmt] = useState(tx.to_amount != null ? String(tx.to_amount) : '');
+  const [toRate, setToRate] = useState(() => {
+    if (tx.to_amount != null && Number(tx.original_amount) > 0) {
+      return fmt(Number(tx.to_amount) / Number(tx.original_amount));
+    }
+    return '';
+  });
+  const [toRateAuto, setToRateAuto] = useState(tx.to_amount == null);
+  const [toRateErr, setToRateErr] = useState<string | null>(null);
+  const [toAutoTick, setToAutoTick] = useState(0);
+  const [toDualMode, setToDualMode] = useState(false);
+
+  const resetTransferRate = () => {
+    setToRate(''); setToAmt(''); setToRateAuto(true);
+    setToDualMode(false); setToRateErr(null);
+  };
+
+  // legacy transfers recorded in a currency other than the from-account's:
+  // normalize once on mount (a transfer leaves in the account's currency)
+  useEffect(() => {
+    if (isTransfer && fromAccountCurrency && currency !== fromAccountCurrency) setCurrency(fromAccountCurrency);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!crossTransfer) { setToRateErr(null); return; }
+    let alive = true;
+    api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${toAccountCurrency}`)
+      .then(r => { if (alive && toRateAuto) { setToRate(fmt(r.rate)); setToDualMode(false); setToRateErr(null); } })
+      .catch(() => { if (alive && toRateAuto) setToRateErr('无法获取实时汇率，请手动输入'); });
+    return () => { alive = false; };
+  }, [crossTransfer, currency, toAccountCurrency, toRateAuto, tx.id, toAutoTick]);
+
+  const onToAmt = (v: string) => {
+    setToAmt(v); setToDualMode(true); setToRateAuto(false);
+    const a = num(amount), b = num(v);
+    if (a && b) setToRate(fmt(b / a));
+  };
+  const onToRate = (v: string) => { setToRate(v); setToRateAuto(false); setToDualMode(false); };
+
+  // the amount feeds the standalone 金额 field and both dual-currency rows
   const onAmount = (v: string) => {
     setAmount(v);
     if (dualMode) {
       const a = num(v), b = num(baseAmt);
       if (a && b) setRate(fmt(b / a));
+    }
+    if (toDualMode) {
+      const a = num(v), b = num(toAmt);
+      if (a && b) setToRate(fmt(b / a));
     }
   };
   // typing the ledger-currency side switches to dual mode: rate = base / foreign
@@ -134,6 +189,18 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   // display source: user-typed in dual mode, derived (amount × rate) otherwise
   const amtN = num(amount), rateN = num(rate);
   const baseDisplay = dualMode ? baseAmt : (amtN != null && rateN != null ? fmt(amtN * rateN) : '');
+  const toRateN = num(toRate);
+  const toDisplay = toDualMode ? toAmt : (amtN != null && toRateN != null ? fmt(amtN * toRateN) : '');
+
+  const onFromAccount = (v: string) => {
+    setAccountId(v);
+    if (isTransfer) {
+      const cur = accounts.find(a => String(a.id) === v)?.default_currency?.toUpperCase();
+      if (cur) setCurrency(cur);
+      resetTransferRate();
+    }
+  };
+  const onToAccount = (v: string) => { setToAccountId(v); resetTransferRate(); };
 
   // ── image attachments (0-3, saved immediately — not tied to 保存) ──
   const [atts, setAtts] = useState<{ id: number; storage_key: string }[]>([]);
@@ -179,7 +246,20 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   const amountOk = amount.trim() !== '' && Number.isFinite(Number(amount)) && (tx.type === 'adjustment' || Number(amount) >= 0);
   // adjustments are account-scoped (no ledger); non-adjustments need one
   const ledgerOk = tx.type === 'adjustment' || ledgerId !== '';
-  const valid = amountOk && dt !== '' && ledgerOk;
+  // transfers need a destination distinct from the payer
+  const transferOk = !isTransfer || (toAccountId !== '' && toAccountId !== accountId);
+  const valid = amountOk && dt !== '' && ledgerOk && transferOk;
+
+  // destination amount: typed 转入金额 only in dual mode (stale typed values
+  // must not survive a mode switch), else amount × rate; null = conversion fallback
+  const toAmountOut = crossTransfer
+    ? (toDualMode && toAmt.trim() !== '' ? num(toAmt) : (amtN != null && toRateN != null ? Number(fmt(amtN * toRateN)) : null))
+    : null;
+  // when the destination IS the ledger currency, the F→T rate doubles as the
+  // ledger rate (needsRate is suppressed for that pair)
+  const effRateN = isTransfer && toAccountCurrency === ledgerCurrency && toRateN != null
+    ? toRateN
+    : (needsRate ? rateN : null);
 
   const save = () => onSave({
     title,
@@ -190,12 +270,17 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     notes,
     // omit when unchanged so the backend skips the cross-currency recompute
     ledger_id: tx.type !== 'adjustment' && ledgerId !== String(tx.ledger_id ?? '') ? Number(ledgerId) : undefined,
-    // account only when changed (payer account; transfers keep their destination)
+    // account only when changed (payer account)
     account_id: accountId !== '' && accountId !== String(tx.account_id ?? '') ? Number(accountId) : undefined,
+    // transfer destination when changed
+    to_account_id: isTransfer && toAccountId !== String(tx.to_account_id ?? '') ? Number(toAccountId) : undefined,
+    // exact received amount for cross-currency transfers; omitted when not
+    // computable so the backend keeps (or clears, on a changed basis) the old one
+    to_amount: isTransfer && toAmountOut != null ? toAmountOut : undefined,
     // amount currency: sent whenever editable, so the backend recalcs against
     // it; with a manual/known rate when a foreign one is needed
     currency: tx.type === 'adjustment' ? undefined : currency,
-    exchange_rate: tx.type === 'adjustment' ? undefined : (needsRate && rate !== '' ? Number(rate) : null),
+    exchange_rate: tx.type === 'adjustment' ? undefined : effRateN,
     // category always sent when editable: '' clears it (null), else the picked id
     category_id: tx.type === 'adjustment' ? undefined : (categoryId === '' ? null : Number(categoryId)),
   });
@@ -261,6 +346,49 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
             </div>
           </>
         )}
+        {crossTransfer && (
+          <>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input label={`转入汇率（1 ${currency} = ? ${toAccountCurrency}）`} value={toRate} onChange={onToRate} type="number" />
+              </div>
+              <button
+                type="button"
+                className="mb-0.5 px-3 py-1.5 rounded text-sm border border-border hover:bg-surface-muted whitespace-nowrap"
+                onClick={() => { setToRateAuto(true); setToAutoTick(t => t + 1); }}
+              >
+                <RefreshCw size={14} className="inline-block mr-1 -mt-0.5" />自动获取
+              </button>
+            </div>
+            {toRateErr && <p className="text-xs text-red-400">{toRateErr}</p>}
+            <div className="flex flex-col gap-1 text-sm">
+              <span className="text-gray-400">双币金额（转出 / 转入，两种都填好，自动算出汇率）</span>
+              <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
+                <div className="relative">
+                  <input
+                    aria-label={`转出金额（${currency}）`}
+                    className="w-full bg-surface border border-border rounded px-3 py-2 md:py-1.5 pr-10 text-sm focus:outline-none focus:border-blue-500"
+                    type="number"
+                    value={amount}
+                    onChange={(e) => onAmount(e.target.value)}
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">{currency}</span>
+                </div>
+                <span className="self-center text-gray-400">≈</span>
+                <div className="relative">
+                  <input
+                    aria-label={`转入金额（${toAccountCurrency}）`}
+                    className="w-full bg-surface border border-border rounded px-3 py-2 md:py-1.5 pr-10 text-sm focus:outline-none focus:border-blue-500"
+                    type="number"
+                    value={toDisplay}
+                    onChange={(e) => onToAmt(e.target.value)}
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">{toAccountCurrency}</span>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
         <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
         <Input label="商户" value={merchant} onChange={setMerchant} placeholder="可选" />
         {Array.isArray(tx.item_lines) && tx.item_lines.length > 0 && (
@@ -295,14 +423,25 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
           />
         )}
         <Select
-          label="账户（付款账户）"
+          label={isTransfer ? '账户（转出）' : '账户（付款账户）'}
           value={accountId}
-          onChange={setAccountId}
+          onChange={onFromAccount}
           options={accounts.map(a => ({
             value: String(a.id),
             label: a.default_currency ? `${a.name} (${a.default_currency})` : a.name,
           }))}
         />
+        {isTransfer && (
+          <Select
+            label="转入账户"
+            value={toAccountId}
+            onChange={onToAccount}
+            options={accounts.filter(a => String(a.id) !== accountId).map(a => ({
+              value: String(a.id),
+              label: a.default_currency ? `${a.name} (${a.default_currency})` : a.name,
+            }))}
+          />
+        )}
         {tx.type !== 'adjustment' && (
           <Select
             label="账本（跨币种会按汇率重算本位币金额）"

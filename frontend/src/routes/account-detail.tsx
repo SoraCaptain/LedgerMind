@@ -26,6 +26,8 @@ type Tx = {
   type: 'expense' | 'income' | 'transfer' | 'adjustment';
   account_id: number;
   to_account_id?: number | null;
+  to_amount?: number | string | null;
+  to_currency?: string | null;
   original_amount: number | string;
   currency: string;
   base_amount: number | string;
@@ -56,9 +58,17 @@ function formatAmount(value: number, currency?: string | null): string {
 function signedAmount(t: Tx, accountId: number): number | null {
   const amt = toNumber(t.original_amount);
   if (amt === null) return null;
-  if (t.type === 'transfer') return t.to_account_id === accountId ? amt : -amt;
+  if (t.type === 'transfer') return t.to_account_id === accountId ? toNumber(t.to_amount) ?? amt : -amt;
   if (t.type === 'adjustment') return amt;
   return t.type === 'expense' ? -amt : amt;
+}
+
+/** Currency label for this account's perspective: the destination snapshot
+ * for the inbound side of a cross-currency transfer, else the txn currency. */
+function displayCurrency(t: Tx, accountId: number): string {
+  return t.type === 'transfer' && t.to_account_id === accountId && t.to_currency
+    ? t.to_currency
+    : t.currency;
 }
 
 export function AccountDetail() {
@@ -240,7 +250,7 @@ export function AccountDetail() {
                     {t.type === 'transfer' ? (isOut ? 'transfer →' : '← transfer') : t.type}
                   </td>
                   <td className={`px-3 py-2 tabular-nums text-right ${isOut ? 'text-red-400' : 'text-green-400'}`}>
-                    {signed !== null ? formatAmount(Math.abs(signed), t.currency) : t.original_amount}
+                    {signed !== null ? formatAmount(Math.abs(signed), displayCurrency(t, accountId)) : t.original_amount}
                     {t.foreign_currency && (
                       <span className="text-xs text-gray-500"> @ {String(t.foreign_currency_rate ?? '—')}</span>
                     )}
@@ -272,7 +282,7 @@ export function AccountDetail() {
             <MobileTxCard
               key={t.id}
               type={t.type === 'transfer' ? (isOut ? '转出' : '转入') : t.type}
-              amount={signed !== null ? formatAmount(Math.abs(signed), t.currency) : String(t.original_amount)}
+              amount={signed !== null ? formatAmount(Math.abs(signed), displayCurrency(t, accountId)) : String(t.original_amount)}
               rateNote={t.foreign_currency ? `@ ${String(t.foreign_currency_rate ?? '—')}` : undefined}
               base={formatAmount(Number(t.base_amount), t.base_currency)}
               category={t.category_id ? (catMap[String(t.category_id)] ?? String(t.category_id)) : undefined}

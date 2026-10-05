@@ -116,3 +116,115 @@ describe('EditTxDialog rate methods', () => {
     expect(screen.queryByLabelText('账本货币金额（HKD）')).toBeNull();
   });
 });
+
+/**
+ * Transfer editing: the destination account is editable, and a cross-currency
+ * transfer (转出账户币种 ≠ 转入账户币种) gets the same three rate input modes
+ * against the F→T pair, persisting the exact received amount as to_amount.
+ */
+
+const transferTx = {
+  ...tx, id: 7, type: 'transfer', currency: 'CNY',
+  to_account_id: 5, to_amount: null, to_currency: null,
+  exchange_rate: null, base_amount: null, base_currency: 'CNY',
+};
+const transferProps = {
+  ledgers: [{ id: 2, name: 'Daily', currency: 'CNY' }],
+  categories: [],
+  accounts: [
+    { id: 3, name: 'Cash CNY', default_currency: 'CNY' },
+    { id: 5, name: 'Bank USD', default_currency: 'USD' },
+  ],
+  saving: false,
+  error: null,
+  onClose: () => {},
+};
+
+const toRateInput = () => screen.getByLabelText('转入汇率（1 CNY = ? USD）') as HTMLInputElement;
+const toAmtInput = () => screen.getByLabelText('转入金额（USD）') as HTMLInputElement;
+
+function renderTransfer(onSave = vi.fn(), txOverride: Record<string, unknown> = {}) {
+  render(<EditTxDialog tx={{ ...transferTx, ...txOverride }} {...transferProps} onSave={onSave} />);
+  return onSave;
+}
+
+describe('EditTxDialog transfer destination', () => {
+  it('shows the destination account and auto-fetches the F→T rate', async () => {
+    renderTransfer();
+    expect((screen.getByLabelText('转入账户') as HTMLSelectElement).value).toBe('5');
+    await waitFor(() => expect(toRateInput().value).toBe('7.8'));
+    expect(toAmtInput().value).toBe('780');
+  });
+
+  it('entering both amounts computes the rate and saves to_amount', async () => {
+    const onSave = vi.fn();
+    renderTransfer(onSave);
+    await waitFor(() => expect(toRateInput().value).toBe('7.8'));
+    fireEvent.change(toAmtInput(), { target: { value: '13' } });
+    expect(toRateInput().value).toBe('0.13');
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      original_amount: '100',
+      to_account_id: undefined, // unchanged destination is not re-sent
+      to_amount: 13,
+    }));
+  });
+
+  it('re-opens with the recorded to_amount and re-saves it unchanged', async () => {
+    const onSave = vi.fn();
+    renderTransfer(onSave, { to_amount: '12.8' });
+    await waitFor(() => expect(toRateInput().value).toBe('0.128'));
+    expect(toAmtInput().value).toBe('12.8'); // derived preview, not dual mode
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ to_amount: 12.8 }));
+  });
+
+  it('hides the transfer rate block when both accounts share a currency', async () => {
+    render(
+      <EditTxDialog
+        tx={{ ...transferTx, to_account_id: 3 }}
+        {...transferProps}
+        accounts={[{ id: 3, name: 'Cash CNY', default_currency: 'CNY' }]}
+        onSave={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByLabelText('金额').getAttribute('value')).toBe('100'));
+    expect(screen.queryByLabelText('转入汇率（1 CNY = ? CNY）')).toBeNull();
+    expect(screen.queryByRole('button', { name: '自动获取' })).toBeNull();
+    expect(screen.queryByLabelText('转入金额（CNY）')).toBeNull();
+  });
+
+  it('when the destination currency IS the ledger currency, the F→T rate doubles as exchange_rate', async () => {
+    // USD → CNY transfer in a CNY ledger: only the transfer block shows
+    const onSave = vi.fn();
+    render(
+      <EditTxDialog
+        tx={{ ...transferTx, account_id: 5, to_account_id: 3, currency: 'USD' }}
+        {...transferProps}
+        onSave={onSave}
+      />,
+    );
+    await waitFor(() => expect(screen.getByLabelText('转入汇率（1 USD = ? CNY）').getAttribute('value')).toBe('7.8'));
+    expect(screen.queryByLabelText('汇率（1 USD = ? CNY）')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      exchange_rate: 7.8,
+      to_amount: 780,
+    }));
+  });
+
+  it('after dual entry, switching back to auto saves the displayed (derived) to_amount', async () => {
+    // regression: a typed 转入金额 used to survive the mode switch and was
+    // saved even though the dialog displayed the derived value
+    const onSave = vi.fn();
+    renderTransfer(onSave);
+    await waitFor(() => expect(toRateInput().value).toBe('7.8'));
+    fireEvent.change(toAmtInput(), { target: { value: '13' } });
+    expect(toRateInput().value).toBe('0.13');
+    fireEvent.click(screen.getByRole('button', { name: '自动获取' }));
+    await waitFor(() => expect(toRateInput().value).toBe('7.8'));
+    expect(toAmtInput().value).toBe('780');
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ to_amount: 780 }));
+  });
+});

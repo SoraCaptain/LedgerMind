@@ -40,6 +40,9 @@ class TransactionCreate(BaseModel):
     category_id: Optional[int] = None
     account_id: int
     to_account_id: Optional[int] = None
+    # actual amount the destination received, in its own currency — cross-
+    # currency transfers only; to_currency is derived server-side, not trusted
+    to_amount: Optional[Decimal] = None
     original_amount: Decimal
     currency: str
     exchange_rate: Optional[Decimal] = None  # manual override or auto-fetched
@@ -67,6 +70,11 @@ class TransactionCreate(BaseModel):
     def validate_transfer_fields(self) -> "TransactionCreate":
         if self.type == TransactionType.transfer and self.to_account_id is None:
             raise ValueError("Transfer transactions require a to_account_id")
+        if self.to_amount is not None:
+            if self.type != TransactionType.transfer:
+                raise ValueError("to_amount is only allowed on transfer transactions")
+            if self.to_amount <= 0:
+                raise ValueError("to_amount must be positive")
         # adjustment txns carry a SIGNED amount (positive=increase,
         # negative=decrease); all other types must stay positive
         if self.type == TransactionType.adjustment:
@@ -90,6 +98,7 @@ class TransactionUpdate(BaseModel):
     category_id: Optional[int] = None
     account_id: Optional[int] = None
     to_account_id: Optional[int] = None
+    to_amount: Optional[Decimal] = None  # None clears it (falls back to conversion)
     original_amount: Optional[Decimal] = None
     currency: Optional[str] = None
     exchange_rate: Optional[Decimal] = None
@@ -122,6 +131,8 @@ class TransactionRead(BaseModel):
     category_id: Optional[int]
     account_id: int
     to_account_id: Optional[int]
+    to_amount: Optional[Decimal] = None
+    to_currency: Optional[str] = None
     original_amount: Decimal
     currency: str
     exchange_rate: Optional[Decimal]

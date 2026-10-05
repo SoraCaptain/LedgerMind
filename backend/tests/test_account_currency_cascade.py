@@ -3,9 +3,10 @@
 ``cascade_account_currency`` re-labels every txn recorded in the OLD account
 currency (payer side only): same numerals, recomputed ledger-base conversion.
 Genuinely foreign txns on the account and transfers INTO the account (whose
-currency belongs to the payer) must stay untouched. Both entry points —
-``PUT /accounts/{id}`` and the agent's ``update_account_node`` — go through
-the same cascade.
+currency belongs to the payer) must stay untouched — except their recorded
+destination amount (``to_amount``/``to_currency``), which re-labels with the
+account. Both entry points — ``PUT /accounts/{id}`` and the agent's
+``update_account_node`` — go through the same cascade.
 """
 
 from decimal import Decimal
@@ -94,6 +95,41 @@ def _patch_rates(monkeypatch, *, cascade_rate: Decimal, balance_rate: Decimal | 
         monkeypatch.setattr(ab_mod, "get_rate", lambda f, t: float(balance_rate))
 
 
+def test_cascade_relabels_transfer_in_destination_amount(monkeypatch):
+    """A recorded destination amount denominated in the OLD account currency
+    follows the re-denomination: numeral kept, to_currency snapshot updated."""
+    _patch_rates(monkeypatch, cascade_rate=Decimal("7"), balance_rate=Decimal("0.14"))
+    acc_id, other_id, ledger_id = _setup()
+
+    tx_id = _add_txn(
+        type=TransactionType.transfer, ledger_id=ledger_id, account_id=other_id,
+        to_account_id=acc_id,
+        original_amount=Decimal("50"), currency="CNY",
+        exchange_rate=None, base_amount=Decimal("50"), base_currency="CNY",
+        to_amount=Decimal("58"), to_currency="HKD",
+    )
+
+    db = SessionLocal()
+    try:
+        account = db.get(Account, acc_id)
+        res = cascade_account_currency(db, account=account, new_currency="USD")
+        db.commit()
+    finally:
+        db.close()
+
+    tx = _get(Transaction, tx_id)
+    assert tx.to_amount == Decimal("58")  # numeral kept (re-denomination)
+    assert tx.to_currency == "USD"
+    assert res["updated_transfers_in"] == 1
+
+    db = SessionLocal()
+    try:
+        # destination balance: opening 100 + 58 recorded — no rate involved
+        assert current_balance(db, db.get(Account, acc_id)) == Decimal("158")
+    finally:
+        db.close()
+
+
 def test_cascade_relables_txns_and_recomputes_base(monkeypatch):
     """HKD account → USD (CNY ledger, rate 7): old-currency txns are re-labeled
     with recomputed base amounts; a real JPY txn and a transfer INTO the
@@ -138,7 +174,7 @@ def test_cascade_relables_txns_and_recomputes_base(monkeypatch):
     finally:
         db.close()
 
-    assert res == {"changed": True, "old_currency": "HKD", "new_currency": "USD", "updated": 3}
+    assert res == {"changed": True, "old_currency": "HKD", "new_currency": "USD", "updated": 3, "updated_transfers_in": 0}
 
     acc = _get(Account, acc_id)
     assert acc.default_currency == "USD"
@@ -238,7 +274,7 @@ def test_cascade_same_currency_is_noop():
         res = cascade_account_currency(db, account=account, new_currency="HKD")
     finally:
         db.close()
-    assert res == {"changed": False, "old_currency": "HKD", "new_currency": "HKD", "updated": 0}
+    assert res == {"changed": False, "old_currency": "HKD", "new_currency": "HKD", "updated": 0, "updated_transfers_in": 0}
     assert _get(Account, acc_id).default_currency == "HKD"
 
 

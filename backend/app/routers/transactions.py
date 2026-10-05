@@ -57,6 +57,12 @@ def _compute_base_amount(
     return rate, original_amount * rate
 
 
+def _dest_currency(db: Session, account_id: int) -> str:
+    """Destination account's currency, upper-cased (BASE_CURRENCY fallback)."""
+    acc = db.get(Account, account_id)
+    return (acc.default_currency if acc and acc.default_currency else settings.BASE_CURRENCY).upper()
+
+
 @router.post("/", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
 def create_transaction(payload: TransactionCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user_id = user.id
@@ -65,6 +71,22 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         raise HTTPException(status_code=404, detail="Account not found")
     if payload.to_account_id and not db.get(Account, payload.to_account_id):
         raise HTTPException(status_code=404, detail="Destination account not found")
+
+    # Cross-currency transfer: record what the destination actually received;
+    # to_currency is a server-derived snapshot for later account re-labeling.
+    if payload.to_amount is not None:
+        dest_cur = _dest_currency(db, payload.to_account_id)
+        if dest_cur == payload.currency.upper():
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"to_amount is meaningless here: destination account "
+                    f"currency ({dest_cur}) equals the transfer currency"
+                ),
+            )
+        to_amount, to_currency = payload.to_amount, dest_cur
+    else:
+        to_amount, to_currency = None, None
 
     # Base currency = the ledger's currency (same semantics as the agent path;
     # AGENTS.md: exchange_rate is NULL when currency == ledger.currency).
@@ -101,6 +123,8 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         category_id=payload.category_id,
         account_id=payload.account_id,
         to_account_id=payload.to_account_id,
+        to_amount=to_amount,
+        to_currency=to_currency,
         original_amount=payload.original_amount,
         currency=payload.currency,
         exchange_rate=exchange_rate,
@@ -192,6 +216,42 @@ def update_transaction(
         raise HTTPException(status_code=404, detail="Transaction not found")
 
     updates = payload.model_dump(exclude_unset=True)
+
+    # ── transfer destination amount (to_amount / to_currency) ──
+    # valid only for its basis (amount / currency / both accounts): a VALUE
+    # change there without a new to_amount clears it; so does retyping the txn.
+    if "to_account_id" in updates and updates["to_account_id"] is not None:
+        if not db.get(Account, updates["to_account_id"]):
+            raise HTTPException(status_code=404, detail="Destination account not found")
+    effective_type = updates.get("type") or tx.type
+    if "to_amount" in updates:
+        if updates["to_amount"] is not None:
+            if effective_type != TransactionType.transfer:
+                raise HTTPException(status_code=422, detail="to_amount is only allowed on transfer transactions")
+            if updates["to_amount"] <= 0:
+                raise HTTPException(status_code=422, detail="to_amount must be positive")
+            dest_id = updates.get("to_account_id", tx.to_account_id)
+            if dest_id is None:
+                raise HTTPException(status_code=422, detail="to_amount requires a to_account_id")
+            dest_cur = _dest_currency(db, dest_id)
+            eff_currency = (updates.get("currency", tx.currency) or "").upper()
+            if dest_cur == eff_currency:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"to_amount is meaningless here: destination account "
+                        f"currency ({dest_cur}) equals the transfer currency"
+                    ),
+                )
+            updates["to_currency"] = dest_cur
+        else:
+            updates["to_currency"] = None
+    elif effective_type != TransactionType.transfer or any(
+        f in updates and updates[f] != getattr(tx, f)
+        for f in ("original_amount", "currency", "account_id", "to_account_id")
+    ):
+        updates["to_amount"] = None
+        updates["to_currency"] = None
 
     # Convert item_lines Pydantic models → list[dict] for JSON column
     if "item_lines" in updates and updates["item_lines"] is not None:

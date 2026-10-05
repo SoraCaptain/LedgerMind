@@ -69,6 +69,8 @@
 | category_id | Integer | FK → `categories.id`, nullable | |
 | account_id | Integer | FK → `accounts.id`, NOT NULL | 支出/收入账户 |
 | to_account_id | Integer | FK → `accounts.id`, nullable | 仅 transfer 用的目标账户 |
+| to_amount | Numeric(18,4) | nullable | 跨币种 transfer 的实际到账金额（转入账户货币）；NULL 时转入侧由 original/base 换算。仅 transfer 可设，且转入账户币种 ≠ 交易币种时才有意义 |
+| to_currency | String(3) | nullable | to_amount 的币种快照（服务端从转入账户派生）；账户改币时由 `cascade_account_currency` 同步 re-label |
 | original_amount | Numeric(18,4) | NOT NULL | 原始金额 |
 | currency | String(3) | NOT NULL | 交易币种 |
 | exchange_rate | Numeric(18,6) | nullable | 币种 = 账本币种时为 NULL |

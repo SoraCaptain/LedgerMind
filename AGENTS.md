@@ -61,6 +61,7 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 | Field | Notes |
 |-------|-------|
 | `type` | expense / income / transfer / **adjustment** — 余额调整差额交易（分类「调整」，带符号金额，可为负）；计入 transaction flows → 可见余额，不进收支统计；删除该交易即回滚调整。由 `services/account_balance.record_balance_adjustment()` 创建（REST adjust-balance + agent 工具都走它），不改 `accounts.balance`。**账户级、不折算、不关联账本**：`ledger_id` 为 NULL，`currency = base_currency = 账户货币`，`original_amount = base_amount`，无汇率。账本过滤的交易/月报表不含 adjustment，但账本过滤的余额计算仍计入（见 `transaction_flows`） |
+| `to_amount` / `to_currency` | 跨币种 transfer 的实际到账金额（转入账户货币）+ 币种快照（服务端派生）。仅 transfer 可设且需转入币种 ≠ 交易币种；NULL 时转入侧由 original/base 换算（必要时 live rate）。REST 更新时 basis（amount/currency/account/to_account）值变化且未显式给 to_amount → 自动清空；账户改币时 cascade 同步 re-label |
 | `title` (varchar 120) | One-line summary (e.g. "午餐") |
 | `description` (Text) | Long description |
 | `merchant` (varchar 120) | Merchant name |

@@ -185,7 +185,7 @@ export function Transactions() {
                   </tr>
                   {open && rows.map((t: any) => (
                     <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
-                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
+                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
@@ -237,6 +237,7 @@ export function Transactions() {
                       {ledgerMap[t.ledger_id] && <>{ledgerMap[t.ledger_id]}{' · '}</>}
                       {catMap[t.category_id] && <><span className="text-blue-300/90">{catMap[t.category_id]}</span>{' · '}</>}
                       {accMap[t.account_id] || t.account_id}
+                      {t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}
                       {' · '}@{fmtRate(t.exchange_rate ?? 1)}
                       {t.currency !== t.base_currency && t.base_amount != null && <> · 折合 {fmtAmount(t.base_amount)} {t.base_currency}</>}
                       {' · '}{fmtTime(t.txn_date ?? t.created_at)}
