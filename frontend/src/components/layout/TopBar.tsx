@@ -24,14 +24,14 @@ export function TopBar() {
   const ThemeIcon = mode === 'light' ? Sun : Moon;
 
   return (
-    // pt-safe: in a home-screen PWA (viewport-fit=cover) the app draws under
-    // the status bar — without this the top-bar controls sit behind it.
-    // translateZ(0): iOS standalone rasterizes this bar through the status-bar
-    // glass layer at low resolution otherwise (blurry top text).
-    // eslint-disable-next-line
-    <header
-      className="pt-safe border-b border-border bg-surface flex-shrink-0 antialiased [transform:translateZ(0)]"
-    >
+    // pt-safe is a no-op today (viewport-fit=cover was removed from index.html,
+    // so env(safe-area-inset-top) = 0) but keeps the controls below the status
+    // bar if cover ever comes back for a full-bleed design.
+    // No translateZ/antialiased compositing hacks: on iOS a forced layer here
+    // can rasterize at the wrong scale and CAUSE blurry text (the opposite of
+    // the intended fix). Solid bg-surface, no backdrop-blur, no transform —
+    // that's what keeps this bar crisp.
+    <header className="pt-safe border-b border-border bg-surface flex-shrink-0">
       <div className="h-12 md:h-14 flex items-center justify-between px-4 md:px-6">
         <h1 className="text-base md:text-lg font-semibold">LedgerMind</h1>
         <div className="flex items-center gap-2 md:gap-4 min-w-0">

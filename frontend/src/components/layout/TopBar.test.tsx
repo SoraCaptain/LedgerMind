@@ -1,0 +1,64 @@
+/// <reference types="vitest/globals" />
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { TopBar } from './TopBar';
+import { ThemeProvider } from '../../lib/theme';
+
+/**
+ * Regression tests for the iOS "hazy top bar" saga (2026-10-05):
+ * Chromium renders the bar crisp and high-contrast, so the haze came from
+ * iOS-environment compositing, not the design. We lock in the invariants
+ * that keep it that way:
+ * - NO forced compositing on the header (translateZ / antialiased hacks
+ *   can rasterize at the wrong scale on iOS and CAUSE blur);
+ * - solid bg-surface with a plain border — no translucent backdrop-blur
+ *   veils over the text.
+ */
+
+vi.mock('../../lib/auth', () => ({
+  useAuth: () => ({ logout: vi.fn() }),
+  useUser: () => ({ id: 1, name: 'Test', phone: '+8521' }),
+}));
+
+function renderTopBar() {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <ThemeProvider>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <TopBar />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>,
+  );
+}
+
+describe('TopBar', () => {
+  it('renders the LedgerMind title inside a header', () => {
+    renderTopBar();
+    const heading = screen.getByRole('heading', { level: 1, name: 'LedgerMind' });
+    expect(heading).toBeTruthy();
+    expect(heading.closest('header')).toBeTruthy();
+  });
+
+  it('uses a solid surface background — no backdrop-blur veil', () => {
+    renderTopBar();
+    const header = document.querySelector('header') as HTMLElement;
+    const cls = header.className;
+    expect(cls).toContain('bg-surface');
+    expect(cls).not.toContain('backdrop-blur');
+    expect(cls).not.toContain('bg-surface/');
+  });
+
+  it('carries no forced-compositing hacks (iOS raster-blur regression)', () => {
+    renderTopBar();
+    const cls = (document.querySelector('header') as HTMLElement).className;
+    expect(cls).not.toContain('translateZ');
+    expect(cls).not.toContain('[transform');
+    expect(cls).not.toContain('will-change');
+    expect(cls).not.toContain('antialiased');
+  });
+});
