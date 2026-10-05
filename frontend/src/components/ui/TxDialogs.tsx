@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pencil, Plus } from 'lucide-react';
+import { Pencil, Plus, RefreshCw } from 'lucide-react';
 import { TypeBadge } from '../../routes/dashboard';
 import { api, parseApiError } from '../../lib/api';
 import { toLocalDate } from '../../lib/utils';
@@ -33,6 +33,18 @@ export function fromDatetimeLocal(v: string): string | undefined {
   const d = new Date(v); // parsed as browser-local
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 19);
 }
+
+// ── numeric helpers for the exchange-rate inputs ──
+
+const num = (v: string): number | null => {
+  if (v.trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** 12 significant digits with trailing zeros stripped — kills float dust
+ *  (100 × 7.8 → "780", not "780.0000000000001"). */
+const fmt = (n: number) => String(Number(n.toPrecision(12)));
 
 // ── Modal shell ──
 
@@ -72,6 +84,11 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   const [rate, setRate] = useState(tx.exchange_rate != null ? String(tx.exchange_rate) : '');
   const [rateAuto, setRateAuto] = useState(tx.exchange_rate == null); // true = auto-fetched, user may override
   const [rateErr, setRateErr] = useState<string | null>(null);
+  const [autoTick, setAutoTick] = useState(0); // bump → refetch the live rate
+  // dual-currency row: baseAmt is the user-typed ledger-currency amount;
+  // dualMode=true while the user drives the rate from the two amounts
+  const [baseAmt, setBaseAmt] = useState('');
+  const [dualMode, setDualMode] = useState(false);
   // selectable currencies from the maintained list; the txn's own currency
   // stays an option even when missing from the list; adjustments are locked
   const [currencyCodes, setCurrencyCodes] = useState<string[]>([]);
@@ -89,15 +106,34 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     : '';
   const needsRate = tx.type !== 'adjustment' && !!ledgerCurrency && currency !== ledgerCurrency;
   // auto-fetch the live rate whenever the currency pair needs one and the
-  // user hasn't typed a manual rate
+  // user hasn't typed a manual rate; autoTick lets the 自动获取 button refetch
   useEffect(() => {
     if (!needsRate) { setRateErr(null); return; }
     let alive = true;
     api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${ledgerCurrency}`)
-      .then(r => { if (alive && rateAuto) { setRate(String(r.rate)); setRateErr(null); } })
-      .catch(() => { if (alive) setRateErr('无法获取实时汇率，请手动输入'); });
+      .then(r => { if (alive && rateAuto) { setRate(fmt(r.rate)); setDualMode(false); setRateErr(null); } })
+      .catch(() => { if (alive && rateAuto) setRateErr('无法获取实时汇率，请手动输入'); });
     return () => { alive = false; };
-  }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id]);
+  }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id, autoTick]);
+
+  // the amount feeds both the standalone 金额 field and the dual-currency row
+  const onAmount = (v: string) => {
+    setAmount(v);
+    if (dualMode) {
+      const a = num(v), b = num(baseAmt);
+      if (a && b) setRate(fmt(b / a));
+    }
+  };
+  // typing the ledger-currency side switches to dual mode: rate = base / foreign
+  const onBaseAmt = (v: string) => {
+    setBaseAmt(v); setDualMode(true); setRateAuto(false);
+    const a = num(amount), b = num(v);
+    if (a && b) setRate(fmt(b / a));
+  };
+  const onRate = (v: string) => { setRate(v); setRateAuto(false); setDualMode(false); };
+  // display source: user-typed in dual mode, derived (amount × rate) otherwise
+  const amtN = num(amount), rateN = num(rate);
+  const baseDisplay = dualMode ? baseAmt : (amtN != null && rateN != null ? fmt(amtN * rateN) : '');
 
   // ── image attachments (0-3, saved immediately — not tied to 保存) ──
   const [atts, setAtts] = useState<{ id: number; storage_key: string }[]>([]);
@@ -174,27 +210,55 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
       <div className="space-y-3">
         <Input label="标题" value={title} onChange={setTitle} />
         <div className="grid grid-cols-[1fr_6rem] gap-2">
-          <Input label="金额" value={amount} onChange={setAmount} type="number" />
+          <Input label="金额" value={amount} onChange={onAmount} type="number" />
           <Select
             label="货币"
             value={currency}
-            onChange={v => { setCurrency(v); setRateAuto(true); }}
+            onChange={v => { setCurrency(v); setRateAuto(true); setDualMode(false); }}
             options={currencyOptions}
           />
         </div>
         {tx.type !== 'adjustment' && needsRate && (
           <>
-            <Input
-              label={`汇率（1 ${currency} = ? ${ledgerCurrency}，自动获取可手改）`}
-              value={rate}
-              onChange={v => { setRate(v); setRateAuto(false); }}
-              type="number"
-            />
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input label={`汇率（1 ${currency} = ? ${ledgerCurrency}）`} value={rate} onChange={onRate} type="number" />
+              </div>
+              <button
+                type="button"
+                className="mb-0.5 px-3 py-1.5 rounded text-sm border border-border hover:bg-surface-muted whitespace-nowrap"
+                onClick={() => { setRateAuto(true); setAutoTick(t => t + 1); }}
+              >
+                <RefreshCw size={14} className="inline-block mr-1 -mt-0.5" />自动获取
+              </button>
+            </div>
             {rateErr && <p className="text-xs text-red-400">{rateErr}</p>}
-            <p className="text-sm text-gray-300 bg-surface-muted rounded px-3 py-2">
-              ≈ {(Number(amount) * Number(rate || 0)).toLocaleString(undefined, { maximumFractionDigits: 4 })} {ledgerCurrency}
-              <span className="text-xs text-gray-500">（换算后账本货币金额）</span>
-            </p>
+            <div className="flex flex-col gap-1 text-sm">
+              <span className="text-gray-400">双币金额（两种都填好，自动算出汇率）</span>
+              <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
+                <div className="relative">
+                  <input
+                    aria-label={`原币金额（${currency}）`}
+                    className="w-full bg-surface border border-border rounded px-3 py-2 md:py-1.5 pr-10 text-sm focus:outline-none focus:border-blue-500"
+                    type="number"
+                    value={amount}
+                    onChange={(e) => onAmount(e.target.value)}
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">{currency}</span>
+                </div>
+                <span className="self-center text-gray-400">≈</span>
+                <div className="relative">
+                  <input
+                    aria-label={`账本货币金额（${ledgerCurrency}）`}
+                    className="w-full bg-surface border border-border rounded px-3 py-2 md:py-1.5 pr-10 text-sm focus:outline-none focus:border-blue-500"
+                    type="number"
+                    value={baseDisplay}
+                    onChange={(e) => onBaseAmt(e.target.value)}
+                  />
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">{ledgerCurrency}</span>
+                </div>
+              </div>
+            </div>
           </>
         )}
         <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
