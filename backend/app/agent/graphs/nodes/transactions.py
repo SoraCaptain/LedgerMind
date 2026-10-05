@@ -238,9 +238,14 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
         if not ledger_id:
             return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
+        state_user_id = state.get("user_id")
+        # data["ledger_id"] only ever comes from server-side HITL switches, but
+        # scope it anyway: a txn must never land in another user's ledger
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger or ledger.owner_id != state_user_id:
+            return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
 
         acc_name = data.get("account", "")
-        state_user_id = state.get("user_id")
         account, acc_reason = _resolve_account(db, acc_name, state_user_id)
         if account is None:
             return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason)}
@@ -371,14 +376,16 @@ async def update_or_delete_node(state: LedgerGraphState) -> dict:
         return {"reply": "请提供要更新/删除的交易编号 #ID。"}
 
     if action == "delete":
-        r = json.loads(delete_transaction.invoke({"tx_id": tx_id}))
+        r = json.loads(delete_transaction.invoke({"tx_id": tx_id, "user_id": state.get("user_id")}))
         if r.get("ok"):
             return {"reply": f"✅ 已删除交易 #{tx_id}"}
         return {"reply": f"删除失败: {r.get('error')}"}
 
     elif action == "update":
         updates = data.get("updates", {})
-        invoke_args = {"tx_id": tx_id, **updates}
+        # user_id MUST come last: updates is classifier free-form output and
+        # must never override the server-side identity
+        invoke_args = {"tx_id": tx_id, **updates, "user_id": state.get("user_id")}
         r = json.loads(update_transaction.invoke(invoke_args))
         if r.get("ok"):
             return {"reply": f"✅ 已更新交易 #{tx_id}"}

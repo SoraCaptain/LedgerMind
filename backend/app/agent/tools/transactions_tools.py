@@ -43,6 +43,7 @@ def record_transaction(
     account_id: int,
     original_amount: float,
     currency: str,
+    user_id: int | None = None,
     category_id: int | None = None,
     to_account_id: int | None = None,
     exchange_rate: float | None = None,
@@ -69,7 +70,9 @@ def record_transaction(
     db = _get_session()
     try:
         ledger = db.get(Ledger, ledger_id)
-        if not ledger:
+        # user_id is the server-side identity from graph state — never trust
+        # it from user text; without a match everything below must fail closed
+        if not ledger or ledger.owner_id != user_id:
             return json.dumps({"error": f"Ledger {ledger_id} not found"})
 
         # Accounts must belong to the ledger's owner (user-scoped)
@@ -79,6 +82,9 @@ def record_transaction(
 
         if tx_type == "transfer" and to_account_id and not db.query(Account).filter(Account.id == to_account_id, Account.user_id == owner_id).first():
             return json.dumps({"error": f"To-account {to_account_id} not found"})
+
+        if category_id is not None and not db.query(Category).filter(Category.id == category_id, Category.user_id == owner_id).first():
+            return json.dumps({"error": f"Category {category_id} not found"})
 
         amount = Decimal(str(original_amount))
         er = Decimal(str(exchange_rate)) if exchange_rate else None
@@ -188,6 +194,7 @@ def query_transactions(
 @tool
 def update_transaction(
     tx_id: int,
+    user_id: int | None = None,
     tx_type: str | None = None,
     category_id: int | None = None,
     original_amount: float | None = None,
@@ -201,16 +208,19 @@ def update_transaction(
 ) -> str:
     """Update fields on an existing transaction. Pass only the fields you want to change.
     txn_date is the actual occurrence time (ISO "YYYY-MM-DD" or full datetime), e.g. to fix
-    a transaction recorded with the wrong date."""
+    a transaction recorded with the wrong date. user_id is the server-side caller identity
+    (graph state) — a txn of another user is indistinguishable from a missing one."""
     db = _get_session()
     try:
         tx = db.get(Transaction, tx_id)
-        if not tx:
+        if not tx or tx.user_id != user_id:
             return json.dumps({"error": f"Transaction {tx_id} not found"})
 
         if tx_type:
             tx.type = tx_type
         if category_id is not None:
+            if not db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first():
+                return json.dumps({"error": f"Category {category_id} not found"})
             tx.category_id = category_id
         if original_amount is not None:
             tx.original_amount = Decimal(str(original_amount))
@@ -248,12 +258,14 @@ def update_transaction(
 
 
 @tool
-def delete_transaction(tx_id: int, config: RunnableConfig | None = None) -> str:
-    """Delete a transaction by its ID. Use with caution."""
+def delete_transaction(tx_id: int, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
+    """Delete a transaction by its ID. Use with caution. user_id is the server-side
+    caller identity (graph state) — a txn of another user is indistinguishable
+    from a missing one."""
     db = _get_session()
     try:
         tx = db.get(Transaction, tx_id)
-        if not tx:
+        if not tx or tx.user_id != user_id:
             return json.dumps({"error": f"Transaction {tx_id} not found"})
         db.delete(tx)
         db.commit()

@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.account import Account
+from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
 from app.models.txn_attachment import TxnAttachment
@@ -57,25 +58,49 @@ def _compute_base_amount(
     return rate, original_amount * rate
 
 
-def _dest_currency(db: Session, account_id: int) -> str:
-    """Destination account's currency, upper-cased (BASE_CURRENCY fallback)."""
+def _owned_account(db: Session, account_id: int, user_id: int) -> Account:
+    """Account lookup scoped to the owner — 404 for missing AND foreign rows
+    (a plain 404 avoids leaking other users' entity ids)."""
     acc = db.get(Account, account_id)
-    return (acc.default_currency if acc and acc.default_currency else settings.BASE_CURRENCY).upper()
+    if not acc or acc.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return acc
+
+
+def _owned_ledger(db: Session, ledger_id: int, user_id: int) -> Ledger:
+    led = db.get(Ledger, ledger_id)
+    if not led or led.owner_id != user_id:
+        raise HTTPException(status_code=404, detail="Ledger not found")
+    return led
+
+
+def _owned_category(db: Session, category_id: int, user_id: int) -> Category:
+    cat = db.get(Category, category_id)
+    if not cat or cat.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Category not found")
+    return cat
+
+
+def _account_currency(account: Account) -> str:
+    return (account.default_currency if account.default_currency else settings.BASE_CURRENCY).upper()
 
 
 @router.post("/", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
 def create_transaction(payload: TransactionCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user_id = user.id
-    # Validate account exists
-    if not db.get(Account, payload.account_id):
-        raise HTTPException(status_code=404, detail="Account not found")
-    if payload.to_account_id and not db.get(Account, payload.to_account_id):
-        raise HTTPException(status_code=404, detail="Destination account not found")
+    # ownership-scoped lookups: ids are client-supplied — a foreign id must
+    # 404, never resolve (no cross-user references may be persisted)
+    account = _owned_account(db, payload.account_id, user_id)
+    to_account = _owned_account(db, payload.to_account_id, user_id) if payload.to_account_id else None
+    if payload.category_id is not None:
+        _owned_category(db, payload.category_id, user_id)
 
     # Cross-currency transfer: record what the destination actually received;
     # to_currency is a server-derived snapshot for later account re-labeling.
     if payload.to_amount is not None:
-        dest_cur = _dest_currency(db, payload.to_account_id)
+        dest_cur = _account_currency(to_account) if to_account else None
+        if dest_cur is None:
+            raise HTTPException(status_code=422, detail="to_amount requires a to_account_id")
         if dest_cur == payload.currency.upper():
             raise HTTPException(
                 status_code=422,
@@ -90,22 +115,20 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
 
     # Base currency = the ledger's currency (same semantics as the agent path;
     # AGENTS.md: exchange_rate is NULL when currency == ledger.currency).
-    # Global BASE_CURRENCY is only a fallback for a missing ledger.
     # Adjustments are the exception: they are account-scoped, denominated in
     # the account's own currency with no conversion, and carry no ledger
     # (ledger_id NULL — enforced by ck_transactions_ledger_scope).
     if payload.type == TransactionType.adjustment:
-        account = db.get(Account, payload.account_id)
-        if payload.currency.upper() != account.default_currency.upper():
+        if payload.currency.upper() != _account_currency(account):
             raise HTTPException(
                 status_code=422,
-                detail=f"adjustment 必须用账户货币 {account.default_currency}（收到 {payload.currency.upper()}）",
+                detail=f"adjustment 必须用账户货币 {_account_currency(account)}（收到 {payload.currency.upper()}）",
             )
         base_currency = payload.currency.upper()
         exchange_rate, base_amount = None, payload.original_amount
     else:
-        ledger = db.get(Ledger, payload.ledger_id)
-        base_currency = (ledger.currency if ledger and ledger.currency else None) or settings.BASE_CURRENCY
+        ledger = _owned_ledger(db, payload.ledger_id, user_id)
+        base_currency = ledger.currency or settings.BASE_CURRENCY
         exchange_rate, base_amount = _compute_base_amount(
             payload.original_amount, payload.currency, payload.exchange_rate, base_currency
         )
@@ -217,12 +240,18 @@ def update_transaction(
 
     updates = payload.model_dump(exclude_unset=True)
 
+    # category references are client-supplied ids — scope them to the owner
+    if "category_id" in updates and updates["category_id"] is not None:
+        _owned_category(db, updates["category_id"], user.id)
+    # payer account is client-supplied too (PUT can move a txn to any account)
+    if "account_id" in updates and updates["account_id"] is not None:
+        _owned_account(db, updates["account_id"], user.id)
+
     # ── transfer destination amount (to_amount / to_currency) ──
     # valid only for its basis (amount / currency / both accounts): a VALUE
     # change there without a new to_amount clears it; so does retyping the txn.
     if "to_account_id" in updates and updates["to_account_id"] is not None:
-        if not db.get(Account, updates["to_account_id"]):
-            raise HTTPException(status_code=404, detail="Destination account not found")
+        _owned_account(db, updates["to_account_id"], user.id)
     effective_type = updates.get("type") or tx.type
     if "to_amount" in updates:
         if updates["to_amount"] is not None:
@@ -233,7 +262,7 @@ def update_transaction(
             dest_id = updates.get("to_account_id", tx.to_account_id)
             if dest_id is None:
                 raise HTTPException(status_code=422, detail="to_amount requires a to_account_id")
-            dest_cur = _dest_currency(db, dest_id)
+            dest_cur = _account_currency(_owned_account(db, dest_id, user.id))
             eff_currency = (updates.get("currency", tx.currency) or "").upper()
             if dest_cur == eff_currency:
                 raise HTTPException(
@@ -281,11 +310,7 @@ def update_transaction(
                 status_code=422,
                 detail="非 adjustment 交易必须关联一个账本（ledger_id 不能为空）",
             )
-        new_ledger = db.get(Ledger, updates["ledger_id"])
-        if not new_ledger:
-            raise HTTPException(
-                status_code=404, detail=f"Ledger {updates['ledger_id']} not found"
-            )
+        new_ledger = _owned_ledger(db, updates["ledger_id"], user.id)
 
     base_currency = tx.base_currency
     if ledger_changed:

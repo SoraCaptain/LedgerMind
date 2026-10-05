@@ -324,7 +324,7 @@ async def test_delete_ledger_after_deleting_its_transactions():
 
     try:
         # 1) 删掉那笔交易（hard delete）
-        rt = json.loads(delete_transaction.invoke({"tx_id": tx_id}))
+        rt = json.loads(delete_transaction.invoke({"tx_id": tx_id, "user_id": 1}))
         assert rt.get("ok"), rt
 
         # 2) 账本此时无交易无预算 → count 检查通过 → 删除成功
