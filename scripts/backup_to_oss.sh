@@ -11,7 +11,7 @@ COMPOSE_FILE=${COMPOSE_FILE:-$REPO_DIR/docker-compose.cloud.yml}
 DATA_DIR=${DATA_DIR:-$REPO_DIR/data}          # the three bind mounts from compose
 POSTGRES_USER=${POSTGRES_USER:-ledger}
 POSTGRES_DB=${POSTGRES_DB:-ledgerdb}
-OSS_BUCKET=${OSS_BUCKET:?set OSS_BUCKET=oss://<bucket-name> (setup: DEPLOY_CLOUD.md §6)}
+OSS_BUCKET=${OSS_BUCKET:-oss://ledgermind-backup}
 BACKUP_DIR=${BACKUP_DIR:-/var/backups/ledgermind}
 KEEP_LOCAL_DAYS=${KEEP_LOCAL_DAYS:-7}
 
