@@ -13,19 +13,37 @@ Legacy raw files are still served as-is when no variant exists.
 import io
 import os
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel
 
+from app.core.config import settings
 from app.core.deps import get_current_user
 from app.models.user import User
 from app.services.attachment_storage import normalize_image
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
-UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
+
+def _resolve_upload_dir() -> str:
+    """Storage dir for chat uploads.
+
+    settings.UPLOAD_DIR (cloud: the /data/uploads bind mount) when set;
+    otherwise the legacy in-repo backend/uploads — the Jetson layout this
+    module was born with. Regression: the env var was plumbed through
+    config/compose/.env but never read here, so the cloud served 404s for
+    every migrated image while the files sat unread in the bind mount.
+    """
+    configured = (settings.UPLOAD_DIR or "").strip()
+    if configured:
+        return str(Path(configured).expanduser())
+    return os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
+
+
+UPLOAD_DIR = _resolve_upload_dir()
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 THUMB_EDGE = 300

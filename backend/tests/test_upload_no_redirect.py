@@ -10,12 +10,28 @@ import pytest
 from PIL import Image
 
 import app.routers.upload as upload_mod
+from app.core.config import settings
 
 
 def _jpeg(width=2400, height=1600, color=(90, 120, 200)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (width, height), color).save(buf, "JPEG", quality=95)
     return buf.getvalue()
+
+
+def test_upload_dir_env_is_honored(monkeypatch, tmp_path):
+    """Regression (cloud 404s): settings.UPLOAD_DIR was plumbed through
+    config/compose/.env but never read — the module kept the hardcoded
+    in-repo path while migrated files sat unread in the bind mount."""
+    target = tmp_path / "cloud-uploads"
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(target))
+    assert upload_mod._resolve_upload_dir() == str(target)
+
+    # unset → legacy in-repo layout (the Jetson default)
+    monkeypatch.setattr(settings, "UPLOAD_DIR", "")
+    resolved = upload_mod._resolve_upload_dir()
+    assert resolved.endswith("uploads")
+    assert "backend" in resolved
 
 
 @pytest.fixture(autouse=True)
