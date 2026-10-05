@@ -9,15 +9,15 @@ import os
 import pytest
 from sqlalchemy import inspect, text
 
+import app.main  # noqa: F401 — imports every model so Base.metadata is complete
+from app.database import Base
 from conftest import BACKEND_DIR
 
 pytestmark = pytest.mark.integration
 
-EXPECTED_TABLES = {
-    "users", "ledgers", "accounts", "categories", "currencies",
-    "transactions", "budgets", "budget_alerts", "balance_adjustments",
-    "chat_messages",
-}
+# Hand-maintained table sets rot (txn_attachments and user_profiles both
+# lagged here); compare migrations against the models' own metadata instead.
+MODEL_TABLES = frozenset(Base.metadata.tables)
 
 
 def test_migrations_reach_head(integration_engine):
@@ -35,8 +35,10 @@ def test_migrations_reach_head(integration_engine):
 
 def test_all_model_tables_exist(integration_engine):
     tables = set(inspect(integration_engine).get_table_names())
-    missing = EXPECTED_TABLES - tables
-    assert not missing, f"tables missing from migrations: {missing}"
+    assert MODEL_TABLES == tables - {"alembic_version"}, (
+        f"migration/model drift: models-only={sorted(MODEL_TABLES - tables)}, "
+        f"migrations-only={sorted(tables - MODEL_TABLES - {'alembic_version'})}"
+    )
 
 
 def test_transaction_critical_columns(integration_engine):
@@ -48,6 +50,7 @@ def test_transaction_critical_columns(integration_engine):
         "foreign_currency", "foreign_currency_rate",
         "exchange_rate", "base_amount", "base_currency",
         "ledger_id", "user_id",
+        "to_amount", "to_currency",
     }
     assert required <= cols
 

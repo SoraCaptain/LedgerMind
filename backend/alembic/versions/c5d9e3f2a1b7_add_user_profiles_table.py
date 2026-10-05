@@ -27,7 +27,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['user_id'], ['users.id']),
         sa.PrimaryKeyConstraint('user_id'),
     )
-    op.create_index(op.f('ix_user_profiles_user_id'), 'user_profiles', 'user_id', unique=False)
+    op.create_index(op.f('ix_user_profiles_user_id'), 'user_profiles', ['user_id'], unique=False)
 
 
 def downgrade() -> None:

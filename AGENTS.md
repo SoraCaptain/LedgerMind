@@ -116,6 +116,8 @@ cd frontend && npm install && npm run dev   # :5173, proxies /api → :8000
 # Alembic (needs running PostgreSQL)
 cd backend && uv run alembic upgrade head
 cd backend && uv run alembic revision --autogenerate -m "description"
+# 容器部署免手动：backend 镜像 entrypoint 在 uvicorn 前自动跑 alembic upgrade head（见
+docker-entrypoint.sh）；因此回滚/downgrade 需手动进容器执行
 
 # Docker Compose (start PostgreSQL + signal-cli)
 docker compose up -d postgres signal-cli
@@ -150,7 +152,7 @@ New models must be imported in **three places** for autodiscovery:
 - `backend/alembic/env.py`
 - `backend/tests/conftest.py` (`create_tables`)
 
-Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message`, `user_profile` (11 tables — see DATABASE_SCHEMA.md).
+Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message`, `user_profile`, `txn_attachments` (12 tables — see DATABASE_SCHEMA.md).
 
 ## Key env vars
 
