@@ -26,7 +26,12 @@ export function TopBar() {
   return (
     // pt-safe: in a home-screen PWA (viewport-fit=cover) the app draws under
     // the status bar — without this the top-bar controls sit behind it.
-    <header className="pt-safe border-b border-border bg-surface flex-shrink-0">
+    // translateZ(0): iOS standalone rasterizes this bar through the status-bar
+    // glass layer at low resolution otherwise (blurry top text).
+    // eslint-disable-next-line
+    <header
+      className="pt-safe border-b border-border bg-surface flex-shrink-0 antialiased [transform:translateZ(0)]"
+    >
       <div className="h-12 md:h-14 flex items-center justify-between px-4 md:px-6">
         <h1 className="text-base md:text-lg font-semibold">LedgerMind</h1>
         <div className="flex items-center gap-2 md:gap-4 min-w-0">
