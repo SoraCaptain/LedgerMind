@@ -234,3 +234,79 @@ rest.
   really needs API access.
 - `/auth/login` + `/auth/register` are rate-limited per IP
   (`AUTH_RATE_LIMIT_PER_MIN`, default 10/min).
+
+## 6. Offsite backups (OSS)
+
+`scripts/backup_to_oss.sh` backs up **the database + the whole `data/` tree**
+(txn attachments, chat uploads, agent memory) to Aliyun OSS. Date-stamped
+copies; a lifecycle rule expires old ones — never keep only the latest file,
+a bad night's dump would overwrite the last good copy.
+
+Measured on this deployment: a day's pair is ~10–15 MB (db dump gz ~30 KB,
+data tar ~7 MB+). 30-day retention ≈ 0.5 GB ≈ under ¥0.05/month — retention
+is not a cost question.
+
+### 6.1 One-time setup (Aliyun console)
+
+1. **Bucket**: region `ap-southeast-1` (same as the server — the internal
+   endpoint below only works same-region), private ACL, name e.g.
+   `ledgermind-backup` (globally unique — adjust below if taken).
+2. **RAM user** `ledgermind-backup` with programmatic access and exactly this
+   policy (write + read-back for drills; no delete, no list — expiry is the
+   lifecycle rule's job):
+
+   ```json
+   {
+     "Version": "1",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": ["oss:PutObject", "oss:GetObject"],
+       "Resource": [
+         "acs:oss:*:*:ledgermind-backup",
+         "acs:oss:*:*:ledgermind-backup/*"
+       ]
+     }]
+   }
+   ```
+
+3. **Lifecycle rules** on the bucket (one per prefix): `db/` and `data/` →
+   **delete objects 30 days after creation**.
+
+### 6.2 One-time setup (server)
+
+```bash
+curl -fsSL https://gosspublic.alicdn.com/ossutil/install.sh | bash
+ossutil config -e oss-ap-southeast-1-internal.aliyuncs.com   # internal endpoint: free traffic
+#   → paste the RAM user's AccessKeyId / Secret when prompted
+```
+
+### 6.3 Cron
+
+Root's crontab (`sudo crontab -e`; root because the script needs docker and
+writes `/var/backups`):
+
+```
+0 4 * * * /home/admin/gitlocal/LedgerMind/scripts/backup_to_oss.sh >> /var/log/ledgermind-backup.log 2>&1
+```
+
+All knobs (paths, bucket, local retention) are env-overridable defaults at
+the top of the script — running it as-is fits the deployment above. Check the
+log (or `ls /var/backups/ledgermind`) the morning after first install.
+
+### 6.4 Restore drill (run occasionally — an untested backup is no backup)
+
+```bash
+cd /home/admin/gitlocal/LedgerMind
+ossutil cp oss://ledgermind-backup/db/ledgerdb-$(date +%F).sql.gz /tmp/
+docker compose -f docker-compose.cloud.yml exec postgres createdb -U ledger restore_drill
+gunzip -c /tmp/ledgerdb-$(date +%F).sql.gz \
+  | docker compose -f docker-compose.cloud.yml exec -T postgres psql -U ledger -d restore_drill -q
+docker compose -f docker-compose.cloud.yml exec postgres \
+  psql -U ledger -d restore_drill -c 'select count(*) from transactions;'
+docker compose -f docker-compose.cloud.yml exec postgres dropdb -U ledger restore_drill
+rm /tmp/ledgerdb-$(date +%F).sql.gz
+```
+
+Disaster restore = the §3 procedure with the gunzipped dump, plus
+`tar -xzf data-YYYY-MM-DD.tar.gz -C .` over `data/` (stop the backend
+first), then `docker compose -f docker-compose.cloud.yml --profile tls up -d`.
