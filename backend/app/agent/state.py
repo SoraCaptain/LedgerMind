@@ -38,6 +38,9 @@ class LedgerGraphState(TypedDict, total=False):
     # one-line habit summary (services/suggestions.build_habit_context) fed
     # to the classifier so unstated account/category can default from history
     habit_context: Optional[str]
+    # LLM-summarized long-term portrait (services/user_profile), injected
+    # alongside habit_context as richer context
+    profile_context: Optional[str]
 
     # ── record / query paths ──
     transaction_data: dict[str, Any]        # fields extracted for recording

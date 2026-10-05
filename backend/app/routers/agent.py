@@ -14,7 +14,9 @@ from app.core.deps import get_current_user
 from app.database import SessionLocal, get_db
 from app.models.chat_message import ChatMessage
 from app.models.user import User
+from app.models.user_profile import UserProfile
 from app.services.suggestions import build_entities, build_suggestions, build_time_hints
+from app.services.user_profile import refresh_profile
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 logger = structlog.get_logger()
@@ -67,6 +69,11 @@ class ChatSessionOut(BaseModel):
 
     date: str  # local YYYY-MM-DD
     count: int
+
+
+class UserProfileOut(BaseModel):
+    summary: str
+    updated_at: Optional[datetime] = None
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -246,6 +253,29 @@ async def agent_history_dates(
         ]
     finally:
         db.close()
+
+
+@router.get("/profile", response_model=UserProfileOut)
+async def agent_profile(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Current L2 profile (empty summary before the first refresh)."""
+    row = db.get(UserProfile, user.id)
+    return UserProfileOut(
+        summary=row.summary if row else "",
+        updated_at=row.updated_at if row else None,
+    )
+
+
+@router.post("/profile/refresh", response_model=UserProfileOut)
+async def agent_profile_refresh(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Regenerate the profile from transaction history (LLM call)."""
+    summary = await refresh_profile(db, user)
+    return UserProfileOut(summary=summary, updated_at=datetime.utcnow())
 
 
 @router.get("/health")

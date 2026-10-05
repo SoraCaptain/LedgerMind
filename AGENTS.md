@@ -27,7 +27,6 @@ app/agent/
 │   ├── accounts_tools.py
 │   ├── categories_tools.py
 │   ├── currencies_tools.py
-│   ├── habit_tools.py
 │   └── tool_registry.py
 ├── memory/                 # SessionMemory (进程内 20 轮窗口；冷启动自 chat_messages 回灌)
 ├── skills/                 # BaseSkill + SkillRegistry
@@ -150,7 +149,7 @@ New models must be imported in **three places** for autodiscovery:
 - `backend/alembic/env.py`
 - `backend/tests/conftest.py` (`create_tables`)
 
-Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message` (10 tables — see DATABASE_SCHEMA.md).
+Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message`, `user_profile` (11 tables — see DATABASE_SCHEMA.md).
 
 ## Key env vars
 

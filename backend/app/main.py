@@ -45,6 +45,7 @@ def _create_tables() -> None:
     import app.models.transaction  # noqa: F401
     import app.models.budget  # noqa: F401
     import app.models.chat_message  # noqa: F401
+    import app.models.user_profile  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
     logger.info("db_tables_created_or_verified")

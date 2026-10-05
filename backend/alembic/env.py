@@ -20,6 +20,7 @@ import app.models.category  # noqa: F401, E402
 import app.models.transaction  # noqa: F401, E402
 import app.models.budget  # noqa: F401, E402
 import app.models.chat_message  # noqa: F401, E402
+import app.models.user_profile  # noqa: F401, E402
 
 # this is the Alembic Config object
 config = context.config

@@ -25,6 +25,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 
 用户习惯：{habit_context}
 （记账时若用户未提账户/分类，可从上述习惯默认填充 account/category；金额与货币必须来自用户输入，绝不默认）
+用户画像：{profile_context}
 {resume_context}
 支持的意图及 data 字段：
 1. record_transaction → {{"type":"expense|income|transfer","amount":数字,"currency":"货币码","category":"分类","account":"账户","to_account":"转入账户","title":"摘要","merchant":"商家","notes":"备注","date":null}}
@@ -134,6 +135,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         history=history,
         known_entities=known_entities,
         habit_context=state.get("habit_context") or "无",
+        profile_context=state.get("profile_context") or "无",
         resume_context=resume_context,
     )
     resp = await llm.ainvoke([

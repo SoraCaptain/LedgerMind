@@ -1,5 +1,6 @@
 """LedgerGraphRuntime v2 — manual HITL (pending state store) for langgraph 0.1.5 compat."""
 
+import asyncio
 import json
 import os
 import time
@@ -16,6 +17,7 @@ from app.models.user import User
 from app.models.ledger import Ledger
 from app.models.chat_message import ChatMessage
 from app.services.suggestions import build_habit_context
+from app.services.user_profile import get_profile_summary, is_stale, maybe_refresh_async
 
 logger = structlog.get_logger()
 
@@ -151,6 +153,14 @@ class LedgerGraphRuntime:
                 # habit hints must never break the chat flow — degrade to none
                 logger.warning("habit_context_build_failed", user_id=user_id, error=str(exc))
                 habit_context = ""
+            try:
+                profile_context = get_profile_summary(db, user_id) if user else ""
+                if user and is_stale(db, user_id):
+                    # background refresh — never blocks or breaks the chat path
+                    asyncio.create_task(maybe_refresh_async(user_id))
+            except Exception as exc:
+                logger.warning("profile_context_load_failed", user_id=user_id, error=str(exc))
+                profile_context = ""
         finally:
             db.close()
 
@@ -201,6 +211,7 @@ class LedgerGraphRuntime:
                         "conversation_history": mem.get_conversation_history(),
                         "has_any_ledger": saved.get("has_any_ledger", False),
                         "habit_context": saved.get("habit_context"),
+                        "profile_context": saved.get("profile_context"),
                         "retry_count": 0,
                         "max_retries": 2,
                         "asked_count": result.get("asked_count", 0) + 1,
@@ -230,6 +241,7 @@ class LedgerGraphRuntime:
             "current_ledger_name": current_ledger.name if current_ledger else None,
             "has_any_ledger": has_ledger, "conversation_history": mem.get_conversation_history(),
             "habit_context": habit_context,
+            "profile_context": profile_context,
             "retry_count": 0, "max_retries": 2, "asked_count": 0,
         }
 
@@ -258,6 +270,7 @@ class LedgerGraphRuntime:
                     "conversation_history": mem.get_conversation_history(),
                     "has_any_ledger": has_ledger,
                     "habit_context": habit_context,
+                    "profile_context": profile_context,
                     "retry_count": 0,
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
@@ -323,6 +336,7 @@ class LedgerGraphRuntime:
                     "conversation_history": mem.get_conversation_history(),
                     "has_any_ledger": has_ledger,
                     "habit_context": habit_context,
+                    "profile_context": profile_context,
                     "retry_count": 0,
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,

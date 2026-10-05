@@ -1,6 +1,6 @@
 # LedgerMind 数据库表结构
 
-共 **10 张表**，模型定义位于 `backend/app/models/`。表由 `main.py` lifespan 自动创建（`Base.metadata.create_all()`），Alembic 仅用于迁移历史。
+共 **11 张表**，模型定义位于 `backend/app/models/`。表由 `main.py` lifespan 自动创建（`Base.metadata.create_all()`），Alembic 仅用于迁移历史。
 
 ## 1. `users` — 用户
 
@@ -145,6 +145,19 @@ transaction flows 计入可见余额，`accounts.balance` 不再被修改，删�
 | created_at | DateTime | NOT NULL, 默认 utcnow, index | |
 
 由 agent runtime 在每次对话后写入，供前端历史记录接口使用。
+
+## 11. `user_profiles` — L2 用户画像（LLM 总结）
+
+| 字段 | 类型 | 约束 / 默认值 | 说明 |
+|---|---|---|---|
+| user_id | Integer | PK, FK → `users.id`, index | 每用户一行 |
+| summary | Text | NOT NULL | LLM 从交易统计生成的中文画像（≤120 字） |
+| updated_at | DateTime | NOT NULL，默认 utcnow | 超过 24h 视为陈旧 |
+
+由 `services/user_profile.refresh_profile()` 重新生成（幂等覆盖，从不手编）：输入 =
+习惯分组（`_fetch_groups`）+ 90 天分类汇总，输出经 classifier prompt 的「用户画像」块注入。
+刷新时机：`POST /agent/profile/refresh` 手动；`runtime.chat()` 检测到陈旧时后台 fire-and-forget。
+迁移：`c5d9e3f2a1b7`。
 
 ## 关系图
 
