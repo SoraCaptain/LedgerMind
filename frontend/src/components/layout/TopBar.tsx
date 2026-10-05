@@ -10,6 +10,12 @@ const THEME_LABELS = {
   dark: '切换到浅色模式',
 } as const;
 
+// Tiny build marker: near-invisible in daily use (10px, gray-500), but clearly
+// legible in screenshots — settles "is the phone running the new bundle?"
+// disputes instantly (cached PWA/Safari/WeChat webview all look identical).
+// Bump this whenever a phone-side rendering fix needs verification.
+const BUILD = 'b2';
+
 export function TopBar() {
   const { logout } = useAuth();
   const user = useUser();
@@ -33,14 +39,19 @@ export function TopBar() {
     // that's what keeps this bar crisp.
     <header className="pt-safe border-b border-border bg-surface flex-shrink-0">
       <div className="h-12 md:h-14 flex items-center justify-between px-4 md:px-6">
-        <h1 className="text-base md:text-lg font-semibold">LedgerMind</h1>
+        <h1 className="text-base md:text-lg font-semibold text-gray-100">
+          LedgerMind
+          <span className="ml-1.5 text-[10px] font-normal font-mono text-gray-500 select-none align-middle">
+            {BUILD}
+          </span>
+        </h1>
         <div className="flex items-center gap-2 md:gap-4 min-w-0">
           <LedgerSwitcher />
           <button
             onClick={toggle}
             title={THEME_LABELS[mode]}
             aria-label={THEME_LABELS[mode]}
-            className="p-1.5 rounded-md text-gray-400 hover:text-gray-100
+            className="p-1.5 rounded-md text-gray-300 hover:text-gray-100
                        hover:bg-surface-light transition-colors"
           >
             <ThemeIcon className="w-4 h-4" />
@@ -54,14 +65,14 @@ export function TopBar() {
               >
                 {(user.name || user.phone).slice(0, 1).toUpperCase()}
               </span>
-              <span className="hidden md:inline text-sm text-gray-400 max-w-24 truncate">
+              <span className="hidden md:inline text-sm text-gray-300 max-w-24 truncate">
                 {user.name || user.phone}
               </span>
               <button
                 onClick={onLogout}
                 title="退出登录"
                 aria-label="退出登录"
-                className="p-1.5 rounded-md text-gray-400 hover:text-red-400
+                className="p-1.5 rounded-md text-gray-300 hover:text-red-400
                            hover:bg-surface-light transition-colors"
               >
                 <LogOut className="w-4 h-4" />

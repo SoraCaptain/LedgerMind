@@ -39,7 +39,7 @@ function renderTopBar() {
 describe('TopBar', () => {
   it('renders the LedgerMind title inside a header', () => {
     renderTopBar();
-    const heading = screen.getByRole('heading', { level: 1, name: 'LedgerMind' });
+    const heading = screen.getByRole('heading', { level: 1, name: /LedgerMind/ });
     expect(heading).toBeTruthy();
     expect(heading.closest('header')).toBeTruthy();
   });
@@ -60,5 +60,25 @@ describe('TopBar', () => {
     expect(cls).not.toContain('[transform');
     expect(cls).not.toContain('will-change');
     expect(cls).not.toContain('antialiased');
+  });
+
+  it('title uses the strong text role and shows the build marker', () => {
+    renderTopBar();
+    const heading = screen.getByRole('heading', { level: 1, name: /LedgerMind/ });
+    expect(heading.className).toContain('text-gray-100');
+    // gray-100 is the STRONG role (slate-900 light / slate-100 dark) — the
+    // h1 must never fall back to a washed gray on any theme.
+    expect(heading.textContent).toMatch(/b\d+$/);
+  });
+
+  it('chrome controls use the medium text role, not the muted one', () => {
+    renderTopBar();
+    const buttons = document.querySelectorAll('header button');
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const b of Array.from(buttons)) {
+      expect(b.className).not.toContain('text-gray-400');
+      expect(b.className).not.toContain('text-gray-500');
+      expect(b.className).not.toContain('text-gray-600');
+    }
   });
 });
