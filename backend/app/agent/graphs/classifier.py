@@ -33,7 +33,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
    date 是交易【实际发生日期】YYYY-MM-DD：用户提到过去的日期（如"昨天""前天""上周二""8月3号"）时，根据上面的今天日期换算成绝对日期填入；今天或未提及则填null。
 
 2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
-3. report_summary → {{"period":"today|week|month|year"}}
+3. report_summary → {{"period":"today|week|month|year"}}  (用户要【当前时段】汇总时触发：今天/本周/本月/今年花了多少、收支如何)
 4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":""}}
    currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。
 5. manage_categories → {{"action":"create|list","name":"","type":"expense|income|transfer"}}
@@ -41,7 +41,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 7. exchange_rate_query → {{"from_currency":"","to_currency":""}}
 8. switch_ledger → {{"target_name":"","target_currency":""}}
 9. help → {{}}
-10. report_period → {{"period":"202607","type":"monthly|annual|custom"}}
+10. report_period → {{"period":"202607","type":"monthly|annual|custom"}}  (用户要【特定或过去月份】的报告时触发，如「上个月的报告」「9月账单」「202608汇总」——根据上方今天的日期把相对月份换算成YYYYMM填入period；「本月/这周/今天/今年」这类当前时段则用report_summary)
 11. budget_set → {{"period":"202607","total_limit":10000,"per_category_limits":{{"饮食":5000,"交通":1000}}}}
 12. budget_advice → {{"total_limit":10000}}   (recommend split based on habit)
 13. budget_status → {{"period":"202607"}}      (check budget vs actual)

@@ -5,6 +5,8 @@ from calendar import monthrange
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from sqlalchemy import func
+
 from app.agent.state import LedgerGraphState
 from app.agent.tools.budget_tools import (
     get_budget_status_tool,
@@ -13,7 +15,41 @@ from app.agent.tools.budget_tools import (
 )
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
+from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
+
+# beyond ±10% vs the monthly average a category counts as "changed"
+INSIGHT_PCT_THRESHOLD = 10.0
+
+
+def _category_monthly_avg(db, ledger_id: int, report_start: datetime) -> dict[str, float]:
+    """Per-category monthly average over the 90 days BEFORE the report month.
+    The report month itself is excluded — it must not inflate its own baseline."""
+    rows = (
+        db.query(Category.name, func.sum(Transaction.base_amount))
+        .join(Transaction, Transaction.category_id == Category.id)
+        .filter(
+            Transaction.ledger_id == ledger_id,
+            Transaction.type == TransactionType.expense,
+            Transaction.txn_date >= report_start - timedelta(days=90),
+            Transaction.txn_date < report_start,
+        )
+        .group_by(Category.name)
+        .all()
+    )
+    return {name: float(total or 0) / 3.0 for name, total in rows}
+
+
+def _delta_note(amt: float, avg: float) -> str:
+    """Per-line comparison suffix; empty when the category has no baseline."""
+    if avg <= 0:
+        return ""
+    pct = (amt - avg) / avg * 100
+    if pct > INSIGHT_PCT_THRESHOLD:
+        return f" ↑ 高于月均 {avg:,.0f} 约 {pct:.0f}%"
+    if pct < -INSIGHT_PCT_THRESHOLD:
+        return f" ↓ 低于月均 {avg:,.0f} 约 {-pct:.0f}%"
+    return " — 与月均相当"
 
 
 async def report_summary_node(state: LedgerGraphState) -> dict:
@@ -103,6 +139,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
                 cat_spending[cat_name] += float(t.base_amount)
 
         lc = state.get("current_ledger_currency", "")
+        avg_by_cat = _category_monthly_avg(db, state.get("current_ledger_id"), start_dt)
         lines = [f"📊 {year}年{month}月 账单报告",
                  f"💰 收入: {inc:,.2f} {lc}",
                  f"💸 支出: {exp:,.2f} {lc}",
@@ -110,9 +147,27 @@ async def report_period_node(state: LedgerGraphState) -> dict:
                  f"📝 共 {len(txs)} 笔",
                  f"",
                  f"📂 分类支出："]
+        notable: list[tuple[str, float, float]] = []  # (cat, pct, diff) beyond threshold
         for cat, amt in sorted(cat_spending.items(), key=lambda x: -x[1]):
             pct = (amt / exp * 100) if exp > 0 else 0
-            lines.append(f"  {cat}: {amt:,.2f} {lc} ({pct:.1f}%)")
+            avg = avg_by_cat.get(cat, 0.0)
+            lines.append(f"  {cat}: {amt:,.2f} {lc} ({pct:.1f}%){_delta_note(amt, avg)}")
+            if avg > 0:
+                change_pct = (amt - avg) / avg * 100
+                if abs(change_pct) > INSIGHT_PCT_THRESHOLD:
+                    notable.append((cat, change_pct, amt - avg))
+        if exp > 0 and avg_by_cat:
+            if notable:
+                cat, change_pct, diff = max(notable, key=lambda n: abs(n[1]))
+                direction = "高" if change_pct > 0 else "低"
+                lines.append("")
+                lines.append(f"🔍 洞察：{cat}比平时月均{direction} {abs(change_pct):.0f}%（{diff:+,.0f} {lc}）")
+            else:
+                lines.append("")
+                lines.append("🔍 洞察：各类支出与平时水平相当。")
+        profile = (state.get("profile_context") or "").strip()
+        if profile:
+            lines.append(f"👤 平时画像：{profile}")
         return {"reply": "\n".join(lines)}
     finally:
         db.close()
@@ -146,7 +201,11 @@ async def budget_node(state: LedgerGraphState) -> dict:
         lc = state.get("current_ledger_currency", "")
         period = data.get("period") or datetime.utcnow().strftime("%Y%m")
         rec = r.get("recommended", {})
+        profile = (state.get("profile_context") or "").strip()
         lines = [f"💡 基于过去90天消费习惯的预算建议 (总额 {total:,.0f} {lc})：", ""]
+        if profile:
+            lines.append(f"👤 你的画像：{profile}")
+            lines.append("")
         for cat, amt in rec.items():
             pct = (amt / total * 100) if total > 0 else 0
             lines.append(f"  {cat}: {amt:,.0f} {lc} ({pct:.0f}%)")
