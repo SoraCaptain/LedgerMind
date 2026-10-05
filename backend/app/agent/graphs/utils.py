@@ -9,7 +9,13 @@ def merge_resume_fields(state: dict) -> dict:
     """hitl_data (fields saved at HITL interrupt time) is the base; the fresh
     classifier extraction only fills/overrides with NON-EMPTY values — the
     classifier template emits explicit nulls ("date":null) which must not
-    erase fields extracted earlier (e.g. the receipt's date/time)."""
+    erase fields extracted earlier (e.g. the receipt's date/time).
+
+    When the classifier judged the message UNRELATED to the pending question
+    (answers_pending=False), hitl_data is dropped entirely — stale partial
+    fields must not contaminate the fresh message."""
+    if state.get("pending_question") and state.get("answers_pending") is False:
+        return dict(state.get("preliminary_data") or {})
     base = dict(state.get("hitl_data") or {})
     for k, v in (state.get("preliminary_data") or {}).items():
         if v not in (None, "", []):

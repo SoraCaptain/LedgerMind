@@ -36,7 +36,11 @@ from app.services.exchange_rate import get_rate
 async def create_account_node(state: LedgerGraphState) -> dict:
     """Create a new account. Uses HITL when name/currency are missing —
     the currency is never defaulted silently."""
-    saved = state.get("hitl_data") or {}
+    if state.get("pending_question") and state.get("answers_pending") is False:
+        # unrelated follow-up — drop the interrupted create-account fields
+        saved = {}
+    else:
+        saved = state.get("hitl_data") or {}
     fresh = state.get("preliminary_data") or {}
     data = {**saved, **{k: v for k, v in fresh.items() if v not in (None, "", [], {})}}
     asked = state.get("asked_count", 0)

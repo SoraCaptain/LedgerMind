@@ -42,10 +42,11 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 
 **Manual state-machine HITL** (langgraph 0.1.5 compatible — too old for builtin `interrupt()`/`Command(resume=...)`):
 - Graph nodes return `__interrupt__` dict when they need more info
-- `Runtime._pending[user_id]` stores partial state + step marker
+- `Runtime._pending[user_id]` stores partial state + step marker（`_set_pending` 打时间戳；超过 `PENDING_INTERRUPT_TTL_MIN`（默认 10 分钟）的存货在 `_pop_pending` 静默丢弃——陈年追问不劫持新消息）
 - Next message from same sender: runtime detects pending → merges answer → re-invokes graph
 - Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm), `create_ledger`/`create_account` missing name/currency
 - Clarify questions can carry quick options (`interrupt_payload.options` → `ChatResponse.options` → 前端按钮)：账户选项按分类内使用频次 Top-3，按钮点击 = 把 value 当普通文本发送，打字路径不变
+- Resume 关联性：classifier 输出 `answers_pending`（缺省 true）——无关消息不合并 hitl_data，按新流程独立处理；TTL 内外均不劫持
 
 ### Multi-user + ledger model
 

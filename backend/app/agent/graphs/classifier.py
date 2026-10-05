@@ -58,7 +58,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 
-严格 JSON：{{"intent":"<意图>","confidence":0.0~1.0,"data":{{...}},"detected_currency":"CNY|null","currency_mismatch":false}}"""
+严格 JSON：{{"intent":"<意图>","confidence":0.0~1.0,"answers_pending":true,"data":{{...}},"detected_currency":"CNY|null","currency_mismatch":false}}"""
 
 
 async def intent_classifier_node(state: LedgerGraphState) -> dict:
@@ -119,8 +119,10 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         resume_context = (
             image_note
             + f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
-            f"此前已提取的字段（合并用）：{json.dumps(hitl_data, ensure_ascii=False, default=str)}\n"
-            "用户本条消息很可能是对该追问的回答——请结合对话历史与此前字段，输出合并后的完整 intent 和 data（保留用户此前已提供的信息，补齐新信息）。"
+            f"此前已提取的字段（仅当本条消息是对该追问的回答时才可合并）：{json.dumps(hitl_data, ensure_ascii=False, default=str)}\n"
+            "请先判断用户本条消息是否是对该追问的回答：\n"
+            "- 是（直接给出追问要的信息）→ answers_pending=true，结合对话历史与此前字段，输出合并后的完整 intent 和 data（保留用户此前已提供的信息，补齐新信息）\n"
+            "- 否（新话题、与追问无关）→ answers_pending=false，忽略此前字段，仅按本条消息本身独立分类"
         )
     else:
         resume_context = image_note
@@ -165,4 +167,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         "detected_currency": p.get("detected_currency"),
         "currency_mismatch": p.get("currency_mismatch", False),
         "preliminary_data": p.get("data", {}),
+        # missing field ⇒ assume it answers (back-compat with payloads that
+        # predate the field — e.g. canned test LLMs)
+        "answers_pending": p.get("answers_pending", True),
     }

@@ -2,10 +2,12 @@
 
 import json
 import os
+import time
 from typing import Optional
 
 import structlog
 
+from app.agent.config import settings as agent_settings
 from app.agent.graphs.ledger_graph import build_ledger_graph
 from app.agent.memory.memory_manager import MemoryManager
 from app.agent.tools.tool_registry import ToolRegistry
@@ -62,6 +64,23 @@ class LedgerGraphRuntime:
             return None
         finally:
             db.close()
+
+    def _set_pending(self, uid: str, state: dict, step: str, question: str):
+        self._pending[uid] = {
+            "state": state, "step": step, "question": question,
+            "ts": time.monotonic(),
+        }
+
+    def _pop_pending(self, uid: str) -> Optional[dict]:
+        """Pending HITL checkpoint, or None. Expired entries are dropped
+        silently — a stale question must never hijack the user's next,
+        unrelated message (PENDING_INTERRUPT_TTL_MIN, default 10 min)."""
+        pending = self._pending.pop(uid, None)
+        if pending is not None:
+            age = time.monotonic() - pending.get("ts", 0.0)
+            if age > agent_settings.pending_interrupt_ttl_min * 60:
+                return None
+        return pending
 
     def _get_memory(self, user_id: int) -> MemoryManager:
         """Get (or cold-start) the user's session memory.
@@ -153,7 +172,7 @@ class LedgerGraphRuntime:
         uid = str(user_id)
 
         # ── Check pending HITL ──
-        pending = self._pending.pop(uid, None)
+        pending = self._pop_pending(uid)
 
         if pending:
             # Resume: merge user's answer into the saved checkpoint and re-run
@@ -192,7 +211,7 @@ class LedgerGraphRuntime:
                     }
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")
                     options = (result.get("interrupt_payload") or {}).get("options")
-                    self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
+                    self._set_pending(uid, saved_state, result.get("intent", "clarify"), reply)
                 else:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
@@ -246,7 +265,7 @@ class LedgerGraphRuntime:
                     "tz_offset": initial_state.get("tz_offset"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
-                self._pending[uid] = {"state": saved_state, "step": intent or "create_ledger", "question": reply}
+                self._set_pending(uid, saved_state, intent or "create_ledger", reply)
                 mem.add_assistant_message(reply)
                 _persist("assistant", reply, intent=intent)
                 return {"reply": reply, "pending": True, "intent": intent, "options": (result.get("interrupt_payload") or {}).get("options"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
@@ -265,7 +284,7 @@ class LedgerGraphRuntime:
                 "👋 你还没有账本——直接告诉我名称和货币即可创建，例如\n"
                 "「创建账本 日常 HKD」或「建一本旅行账本，用日元」"
             )
-            self._pending[uid] = {"state": initial_state, "step": "create_ledger", "question": soft_reply}
+            self._set_pending(uid, initial_state, "create_ledger", soft_reply)
             mem.add_assistant_message(soft_reply)
             _persist("assistant", soft_reply, intent=intent or "help")
             return {"reply": soft_reply, "pending": True, "intent": intent or "help", "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
@@ -311,7 +330,7 @@ class LedgerGraphRuntime:
                     "tz_offset": initial_state.get("tz_offset"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
-                self._pending[uid] = {"state": saved_state, "step": result.get("intent", "clarify"), "question": reply}
+                self._set_pending(uid, saved_state, result.get("intent", "clarify"), reply)
             else:
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)
