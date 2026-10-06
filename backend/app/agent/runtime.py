@@ -10,8 +10,10 @@ import structlog
 
 from app.agent.config import settings as agent_settings
 from app.agent.graphs.ledger_graph import build_ledger_graph
+from app.agent.graphs.resolvers import _resolve_category
 from app.agent.memory.memory_manager import MemoryManager
 from app.agent.tools.tool_registry import ToolRegistry
+from app.agent.tools.transactions_tools import update_transaction
 from app.database import SessionLocal
 from app.models.user import User
 from app.models.ledger import Ledger
@@ -83,6 +85,45 @@ class LedgerGraphRuntime:
             if age > agent_settings.pending_interrupt_ttl_min * 60:
                 return None
         return pending
+
+    def _maybe_set_correction_pending(self, uid: str, result: dict) -> None:
+        """Open a one-shot category-correction window after a record whose
+        category fell back (记其它警告 / 按历史预填披露). Same slot as HITL
+        pendings — the latest writer wins; TTL applies on pop like any other."""
+        hint = result.get("correction_hint")
+        if hint and hint.get("tx_id"):
+            self._pending[uid] = {
+                "state": {}, "step": "category_correction",
+                "question": result.get("reply", ""),
+                "tx_id": hint["tx_id"], "ts": time.monotonic(),
+            }
+
+    def _try_category_correction(self, pending: dict, text: str, user_id: int) -> Optional[str]:
+        """Interpret the follow-up as a category correction for the pending
+        txn. Returns the reply when the text resolves to one of the user's
+        categories; None when it doesn't (the message then processes as
+        brand-new — the window is strictly one-shot, never hijacking)."""
+        tx_id = pending.get("tx_id")
+        if not tx_id or not (text or "").strip():
+            return None
+        # "#" marks a txn reference (e.g. 把#12改成餐饮) — command-shaped
+        # text must reach the classifier, not be typo-matched into a
+        # correction for the *pending* txn
+        if "#" in text:
+            return None
+        db = SessionLocal()
+        try:
+            cat = _resolve_category(db, text.strip(), user_id)
+        finally:
+            db.close()
+        if cat is None:
+            return None
+        r = json.loads(update_transaction.invoke({
+            "tx_id": tx_id, "category_id": cat.id, "user_id": user_id,
+        }))
+        if r.get("ok"):
+            return f"✅ 已把 #{tx_id} 改为「{cat.name}」"
+        return f"修正失败: {r.get('error')}"
 
     def _get_memory(self, user_id: int) -> MemoryManager:
         """Get (or cold-start) the user's session memory.
@@ -184,6 +225,18 @@ class LedgerGraphRuntime:
         # ── Check pending HITL ──
         pending = self._pop_pending(uid)
 
+        # Category-correction window: try the text as a category name first;
+        # a miss spends the window (one-shot) and falls through to fresh
+        # processing — no hijacking of unrelated messages
+        if pending and pending.get("step") == "category_correction":
+            corrected = self._try_category_correction(pending, text, user_id)
+            if corrected is not None:
+                mem.add_assistant_message(corrected)
+                _persist("assistant", corrected, intent="category_correction")
+                return {"reply": corrected, "intent": "category_correction",
+                        "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
+            pending = None
+
         if pending:
             # Resume: merge user's answer into the saved checkpoint and re-run
             saved = pending["state"]
@@ -226,6 +279,7 @@ class LedgerGraphRuntime:
                 else:
                     reply = result.get("reply", "完成。")
                     mem.add_assistant_message(reply)
+                    self._maybe_set_correction_pending(uid, result)
                 _persist("assistant", reply, intent=result.get("intent"))
                 return {"reply": reply, "intent": result.get("intent"), "ledger_id": result.get("current_ledger_id") or saved.get("current_ledger_id"), "options": options, "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
             except Exception as e:
@@ -348,6 +402,7 @@ class LedgerGraphRuntime:
             else:
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)
+                self._maybe_set_correction_pending(uid, result)
 
             _persist("assistant", reply, intent=result.get("intent"))
             return {"reply": reply, "intent": result.get("intent"),

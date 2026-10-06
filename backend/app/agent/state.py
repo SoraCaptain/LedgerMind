@@ -58,6 +58,9 @@ class LedgerGraphState(TypedDict, total=False):
     # classifier's verdict on whether the current message ANSWERS the pending
     # question — False means unrelated: hitl_data must not contaminate it
     answers_pending: bool
+    # a completed record whose category fell back (记其它警告 / 按历史预填) —
+    # runtime opens a one-shot correction window for the txn it names
+    correction_hint: Optional[dict[str, Any]]
 
     # ── critic ──
     critic_decision: Optional[str]

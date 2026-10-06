@@ -294,7 +294,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             if strong_suggestion(ranked):
                 cat = db.get(Category, ranked[0][0])
                 why = f"分类「{cat_name}」未匹配到，" if cat_name else ""
-                cat_warning = f"\n{why}按历史记为「{cat.name}」（如不对请改）"
+                cat_warning = f"\n{why}按历史记为「{cat.name}」（如不对，回复分类名即可修正）"
             elif cat_name:
                 avail = [name for _id, name, _c in ranked]
                 avail += [
@@ -306,7 +306,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     if c.name not in avail
                 ][:10]
                 avail_line = "、".join(avail) if avail else "（无）"
-                cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}"
+                cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}（回复分类名即可修正）"
 
         manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate)
@@ -368,6 +368,8 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         # the new one into the graph state so the runtime response (and the
         # frontend's cached active ledger) follows.
         result = {"reply": reply}
+        if cat_warning:
+            result["correction_hint"] = {"tx_id": tx.id}
         if data.get("ledger_id") and data["ledger_id"] != state.get("current_ledger_id"):
             switched = next(
                 (l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None
