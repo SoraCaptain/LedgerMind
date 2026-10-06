@@ -8,6 +8,7 @@ from app.agent.config import settings as agent_settings
 from app.agent.tools import (
     record_transaction,
     find_duplicates_tool,
+    suggest_category_tool,
     query_transactions,
     update_transaction,
     delete_transaction,
@@ -41,6 +42,7 @@ from app.agent.tools import (
 NATIVE_TOOLS: list[BaseTool] = [
     record_transaction,
     find_duplicates_tool,
+    suggest_category_tool,
     query_transactions,
     update_transaction,
     delete_transaction,

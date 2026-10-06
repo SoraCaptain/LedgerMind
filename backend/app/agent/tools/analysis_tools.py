@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models.transaction import Transaction
+from app.services.suggestions import strong_suggestion, suggest_category
 
 # A double-send lands seconds after its twin; anything at least this many
 # minutes apart is independent spending (morning/evening commute at the same
@@ -69,6 +70,47 @@ def find_duplicates_tool(
             and (t.merchant or "").strip() == (tx.merchant or "").strip()
         ]
         return json.dumps({"duplicates": duplicates}, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def suggest_category_tool(
+    user_id: int,
+    ledger_id: int | None = None,
+    title: str | None = None,
+    merchant: str | None = None,
+    top_n: int = 3,
+    config: RunnableConfig | None = None,
+) -> str:
+    """Predict the category for a pending transaction from the user's own history.
+
+    Ranks categories by occurrence count among the ledger's recent expense
+    transactions whose title or merchant case-insensitively equals the given
+    one. "strong": true marks a clear high-frequency winner safe to auto-fill.
+
+    Args:
+        user_id: The user whose history to use.
+        ledger_id: Scope suggestions to this ledger; None uses all ledgers.
+        title: Pending transaction's title.
+        merchant: Pending transaction's merchant.
+        top_n: Maximum number of suggestions.
+
+    Returns:
+        JSON {"suggestions": [{"category", "count"}], "strong": bool}.
+    """
+    db = _sess()
+    try:
+        ranked = suggest_category(db, user_id, ledger_id, title, merchant, top_n)
+        return json.dumps(
+            {
+                "suggestions": [{"category": name, "count": count} for _id, name, count in ranked],
+                "strong": strong_suggestion(ranked),
+            },
+            ensure_ascii=False,
+        )
     except Exception as e:
         return json.dumps({"error": str(e)})
     finally:

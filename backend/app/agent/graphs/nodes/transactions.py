@@ -26,7 +26,11 @@ from app.models.user import User
 from app.schemas.transaction import normalize_txn_date
 from app.services import attachment_storage
 from app.services.exchange_rate import get_rate
-from app.services.suggestions import top_account_options
+from app.services.suggestions import (
+    strong_suggestion,
+    suggest_category,
+    top_account_options,
+)
 
 
 def _user_ledgers(uid) -> list[dict]:
@@ -276,19 +280,33 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         cat_name = (data.get("category") or "").strip()
         cat = _resolve_category(db, cat_name, state.get("user_id"))
         # never drop an unmatched category silently — the user said WHAT it
-        # was; surfacing the miss lets them fix it (edit dialog) or rephrase
+        # was; surfacing the miss lets them fix it (edit dialog) or rephrase.
+        # Before falling back to 其它, a strong title/merchant history pattern
+        # auto-fills the category (disclosed in the reply); weak patterns only
+        # re-order the warning's available list
         cat_warning = ""
-        if cat_name and cat is None:
-            avail = [
-                c.name
-                for c in db.query(Category)
-                .filter(Category.user_id == state.get("user_id"))
-                .order_by(Category.id)
-                .limit(10)
-                .all()
-            ]
-            avail_line = "、".join(avail) if avail else "（无）"
-            cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}"
+        if cat is None:
+            ranked = []
+            if (data.get("type") or "expense") == "expense":
+                ranked = suggest_category(
+                    db, state.get("user_id"), ledger_id, data.get("title"), data.get("merchant")
+                )
+            if strong_suggestion(ranked):
+                cat = db.get(Category, ranked[0][0])
+                why = f"分类「{cat_name}」未匹配到，" if cat_name else ""
+                cat_warning = f"\n{why}按历史记为「{cat.name}」（如不对请改）"
+            elif cat_name:
+                avail = [name for _id, name, _c in ranked]
+                avail += [
+                    c.name
+                    for c in db.query(Category)
+                    .filter(Category.user_id == state.get("user_id"))
+                    .order_by(Category.id)
+                    .all()
+                    if c.name not in avail
+                ][:10]
+                avail_line = "、".join(avail) if avail else "（无）"
+                cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}"
 
         manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
         computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate)

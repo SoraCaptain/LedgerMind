@@ -27,7 +27,7 @@ from decimal import Decimal
 from statistics import median
 from typing import NamedTuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.agent.config import settings as agent_settings
@@ -233,6 +233,69 @@ def build_habit_context(db: Session, user: User) -> str:
         if len(parts) >= 6:
             break
     return " · ".join(parts)
+
+
+# a category suggestion needs this many prior occurrences (and a clear win
+# over the runner-up) before the record flow auto-fills it — below that it
+# only reorders the unmatched-category warning list
+SUGGEST_STRONG_COUNT = 3
+
+
+def suggest_category(
+    db: Session,
+    user_id: int,
+    ledger_id: int | None,
+    title: str | None,
+    merchant: str | None,
+    top_n: int = 3,
+) -> list[tuple[int, str, int]]:
+    """History-based category prediction for a pending record — the category
+    counterpart of top_account_options. Ranks categories by occurrence count
+    among the ledger's recent expense txns whose title OR merchant matches the
+    given one case-insensitively and exactly. Expense-only: income/transfer
+    records would draw suggestions from an unrelated pool. Empty when there
+    is no history — callers keep their status quo.
+    """
+    title = (title or "").strip()
+    merchant = (merchant or "").strip()
+    if not title and not merchant:
+        return []
+    lookback = datetime.utcnow() - timedelta(days=agent_settings.habit_lookback_days)
+    q = (
+        db.query(Category.id, Category.name, func.count(Transaction.id).label("c"))
+        .join(Transaction, Transaction.category_id == Category.id)
+        .filter(
+            Transaction.user_id == user_id,
+            Transaction.type == TransactionType.expense,
+            Transaction.txn_date >= lookback,
+        )
+    )
+    if ledger_id is not None:
+        q = q.filter(Transaction.ledger_id == ledger_id)
+    conds = []
+    if title:
+        conds.append(func.lower(Transaction.title) == title.lower())
+    if merchant:
+        conds.append(func.lower(Transaction.merchant) == merchant.lower())
+    rows = (
+        q.filter(or_(*conds))
+        .group_by(Category.id, Category.name)
+        .order_by(func.count(Transaction.id).desc(), Category.id.desc())
+        .limit(top_n)
+        .all()
+    )
+    return [(cid, name, c) for cid, name, c in rows]
+
+
+def strong_suggestion(ranked: list[tuple[int, str, int]]) -> bool:
+    """Auto-fill policy: enough repetitions AND a clear winner — a tie means
+    the title genuinely maps to two categories and typing is safer."""
+    if not ranked:
+        return False
+    top = ranked[0][2]
+    if top < SUGGEST_STRONG_COUNT:
+        return False
+    return len(ranked) == 1 or top > ranked[1][2]
 
 
 def top_account_options(
