@@ -32,7 +32,7 @@ app/agent/
 ├── skills/                 # BaseSkill + SkillRegistry
 ├── mcp_clients/            # Vision MCP bridge (stub)
 ├── mcp_servers/            # Vision bridge FastMCP server (stub)
-└── observability/          # Langfuse / Prometheus (stub)
+└── observability/          # tracing.py — Langfuse CallbackHandler factory（v2, ENABLE_LANGFUSE 开关）
 ```
 
 Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`).
@@ -169,7 +169,9 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `LLM_DISABLE_THINKING` | false | 本地 Qwen3 thinking 模型建议设 1：跳过 reasoning tokens（分类任务 16s → 1s）；网上 API 保持关闭 |
 | `CV_SERVER` | `http://10.6.88.17:8200` | AIDI CV server for OCR |
 | `VLM_SERVER` | `http://10.6.88.13:8002` | AIDI VLM server |
-| `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing |
+| `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing（agent graph 全链路，`observability/tracing.py`） |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |
+| `LANGFUSE_HOST` | (empty) | Langfuse server 地址；空 = https://cloud.langfuse.com |
 | `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
 | `SECRET_KEY` | (empty) | Auth token HMAC key；空 = 随机生成，重启后 token 全失效（生产必设） |
 | `ENABLE_SIGNAL_WEBHOOK` | false | 挂载 `/api/v1/webhook/signal`；默认关（公网部署）。Jetson compose 里显式设 1 |
