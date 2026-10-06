@@ -172,18 +172,20 @@ class SuggestionEntityOut(BaseModel):
 async def agent_suggestions(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    tz_offset: int = Query(0, ge=-1440, le=1440),
 ):
     """Recurring-expense quick entries derived from the user's own history."""
-    return build_suggestions(db, user)
+    return build_suggestions(db, user, tz_offset)
 
 
 @router.get("/suggestions/entities", response_model=list[SuggestionEntityOut])
 async def agent_suggestion_entities(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    tz_offset: int = Query(0, ge=-1440, le=1440),
 ):
     """Input-assist trigger entities — typed locally, zero per-keystroke cost."""
-    return build_entities(db, user)
+    return build_entities(db, user, tz_offset)
 
 
 @router.get("/suggestions/hints", response_model=list[SuggestionOut])

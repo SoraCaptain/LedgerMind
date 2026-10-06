@@ -24,8 +24,7 @@ from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
 from app.models.user import User
 from app.models.user_profile import UserProfile
-from app.services.suggestions import _fmt_amount, _get_groups_cached
-from statistics import median
+from app.services.suggestions import _fmt_amount, _get_groups_cached, _mode_or_recent
 
 logger = structlog.get_logger()
 
@@ -62,7 +61,7 @@ def _profile_stats(db: Session, user: User) -> dict:
                 "item": g.subject,
                 "category": g.category_name,
                 "account": g.account_name,
-                "typical_amount": f"{_fmt_amount(median(g.amounts))} {g.currency}",
+                "typical_amount": f"{_fmt_amount(_mode_or_recent(g.amounts))} {g.currency}",
                 "count_90d": len(g.amounts),
             }
             for g in sorted(groups, key=lambda g: len(g.amounts), reverse=True)[:10]

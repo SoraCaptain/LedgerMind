@@ -10,7 +10,14 @@ Three endpoints share one aggregation layer over recurring expense patterns
 
 Everything is deterministic SQL/Python aggregation — no LLM calls. Python-side
 aggregation on top of a capped recent-txns fetch keeps it dialect-agnostic
-(PG/SQLite) and lets us use the median, which SQL aggregates on SQLite can't.
+(PG/SQLite).
+
+Amounts follow a time-slot-aware, real-number policy (_group_amount): among
+the pattern's txns matching NOW (same weekday, then workday/weekend bucket,
+then any), prefer an exact amount covering >= 60% of the slice ("the price"),
+else the slice's most recent amount. Medians are deliberately not used — an
+averaged number corresponds to no real purchase, so users always had to edit
+it anyway.
 """
 
 import time
@@ -43,6 +50,12 @@ HINT_DAILY_MIN = 10
 HINT_HOUR_WINDOW = 2.0  # hours around the pattern's median hour
 MAX_HINTS = 2
 
+# amount policy: an exact amount must cover this share of a time slice to
+# count as "the price"; otherwise the slice's most recent amount is shown
+AMOUNT_MODE_SHARE = 0.6
+# a time slice needs this many txns to beat the coarser fallback level
+SLICE_MIN_COUNT = 2
+
 _groups_cache: dict[int, tuple[float, list["_Group"]]] = {}
 
 
@@ -56,13 +69,52 @@ class _Group(NamedTuple):
     account_id: int | None
     account_name: str | None
     currency: str  # majority currency of the group
-    amounts: list[Decimal]  # original_amounts in `currency` only
-    dates: list[datetime]  # txn_date, naive UTC
+    amounts: list[Decimal]  # original_amounts in `currency` only, newest first
+    dates: list[datetime]  # txn_date (naive UTC) of the SAME rows as `amounts`
 
 
 def _fmt_amount(amount: Decimal) -> str:
     """'30.0000' → '30'; '12.50' → '12.5' — keep chip labels short."""
     return format(amount.normalize(), "f")
+
+
+def _hour_dist(a: float, b: float) -> float:
+    """Circular distance between hour-of-day values (23 vs 1 → 2)."""
+    d = abs(a - b)
+    return min(d, 24.0 - d)
+
+
+def _mode_or_recent(amounts: list[Decimal]) -> Decimal:
+    """Dominant exact amount when it qualifies as "the price", else the newest
+    (amounts arrive newest-first from _fetch_groups)."""
+    amount, count = Counter(amounts).most_common(1)[0]
+    if count >= SLICE_MIN_COUNT and count / len(amounts) >= AMOUNT_MODE_SHARE:
+        return amount
+    return amounts[0]
+
+
+def _group_amount(g: _Group, now_local: datetime, tz_offset: int) -> Decimal:
+    """Time-slot-aware amount: a Friday-evening dinner must not be priced by
+    weekday lunches. Coarser slices are used when a finer one is too thin."""
+    now_h = now_local.hour + now_local.minute / 60
+
+    def _slice(same_weekday: bool) -> list[Decimal]:
+        out = []
+        for amount, date in zip(g.amounts, g.dates):
+            local = date - timedelta(minutes=tz_offset)
+            weekday_match = (
+                local.weekday() == now_local.weekday()
+                if same_weekday
+                else (local.weekday() >= 5) == (now_local.weekday() >= 5)
+            )
+            if weekday_match and _hour_dist(local.hour + local.minute / 60, now_h) <= HINT_HOUR_WINDOW:
+                out.append(amount)
+        return out
+
+    for amounts in (_slice(True), _slice(False), list(g.amounts)):
+        if len(amounts) >= SLICE_MIN_COUNT:
+            return _mode_or_recent(amounts)
+    return g.amounts[0]  # majority-currency filter can shrink a 2-txn group to 1
 
 
 def _fetch_groups(db: Session, user: User) -> list[_Group]:
@@ -112,9 +164,10 @@ def _fetch_groups(db: Session, user: User) -> list[_Group]:
         subject = (first.title or "").strip() or category_names.get(first.category_id, "")
         if not subject:
             continue
-        # majority currency only — a median across mixed currencies is meaningless
+        # majority currency only — statistics across mixed currencies are
+        # meaningless; dates stay zip-aligned with amounts (same rows)
         currency, _ = Counter(t.currency for t in rows).most_common(1)[0]
-        amounts = [t.original_amount for t in rows if t.currency == currency]
+        kept = [t for t in rows if t.currency == currency]
         groups.append(
             _Group(
                 subject=subject,
@@ -123,8 +176,8 @@ def _fetch_groups(db: Session, user: User) -> list[_Group]:
                 account_id=first.account_id,
                 account_name=accounts[first.account_id].name if first.account_id in accounts else None,
                 currency=currency,
-                amounts=amounts,
-                dates=[t.txn_date for t in rows],
+                amounts=[t.original_amount for t in kept],
+                dates=[t.txn_date for t in kept],
             )
         )
     return groups
@@ -140,22 +193,25 @@ def _get_groups_cached(db: Session, user: User) -> list[_Group]:
     return result
 
 
-def _chip(group: _Group) -> dict:
+def _chip(group: _Group, now_local: datetime, tz_offset: int) -> dict:
     """Sendable quick-entry chip for a pattern (label renders, text sends)."""
-    amount = _fmt_amount(median(group.amounts))
+    amount = _fmt_amount(_group_amount(group, now_local, tz_offset))
     account = group.account_name or ""
     label = f"{group.subject} · {amount} {group.currency}" + (f" · {account}" if account else "")
     text = f"支出 {group.subject} {amount} {group.currency}" + (f" {account}" if account else "")
     return {"label": label, "text": text}
 
 
-def build_suggestions(db: Session, user: User) -> list[dict]:
+def build_suggestions(
+    db: Session, user: User, tz_offset: int = 0, now_utc: datetime | None = None
+) -> list[dict]:
     """Recurring-expense quick-entry chips, most frequent habits first."""
+    now_local = (now_utc or datetime.utcnow()) - timedelta(minutes=tz_offset)
     groups = _get_groups_cached(db, user)
     ranked = sorted(
         groups, key=lambda g: (len(g.amounts), max(g.dates)), reverse=True
     )
-    return [_chip(g) for g in ranked[:MAX_SUGGESTIONS]]
+    return [_chip(g, now_local, tz_offset) for g in ranked[:MAX_SUGGESTIONS]]
 
 
 def build_habit_context(db: Session, user: User) -> str:
@@ -163,8 +219,9 @@ def build_habit_context(db: Session, user: User) -> str:
     `午餐→饮食/支付宝/约32 CNY · 地铁→交通/八达通/约8 HKD`.
 
     Lets the LLM default account/category for unstated fields, cutting HITL
-    rounds. Only groups with an account can default-fill; the median amount
-    is a hint — never auto-filled.
+    rounds. Only groups with an account can default-fill; the amount is a
+    hint — never auto-filled. No timezone here (the agent runtime doesn't
+    know it), so this is the slot-agnostic mode-or-recent amount.
     """
     groups = _get_groups_cached(db, user)
     parts = []
@@ -172,7 +229,7 @@ def build_habit_context(db: Session, user: User) -> str:
         if g.account_name is None:
             continue
         target = "/".join(x for x in (g.category_name, g.account_name) if x)
-        parts.append(f"{g.subject}→{target}/约{_fmt_amount(median(g.amounts))} {g.currency}")
+        parts.append(f"{g.subject}→{target}/约{_fmt_amount(_mode_or_recent(g.amounts))} {g.currency}")
         if len(parts) >= 6:
             break
     return " · ".join(parts)
@@ -197,15 +254,19 @@ def top_account_options(
     return [{"label": name, "value": name} for name, _ in rows]
 
 
-def build_entities(db: Session, user: User) -> list[dict]:
+def build_entities(
+    db: Session, user: User, tz_offset: int = 0, now_utc: datetime | None = None
+) -> list[dict]:
     """Input-assist entities: trigger words mapping to missing-dimension chips.
 
     Account triggers (name + user aliases) complete with the account's top
-    category and overall median amount; title triggers complete with the
-    pattern's category and median amount. All completions are `insert` tokens
-    the frontend appends to the input.
+    category and that top pattern's amount (never a cross-pattern blend —
+    lunch + metro + groceries has no meaningful single price); title triggers
+    complete with the pattern's category and time-aware amount. All
+    completions are `insert` tokens the frontend appends to the input.
     """
     groups = _get_groups_cached(db, user)
+    now_local = (now_utc or datetime.utcnow()) - timedelta(minutes=tz_offset)
 
     def _completion(label: str, kind: str) -> dict:
         return {"label": label, "insert": label, "kind": kind}
@@ -218,12 +279,11 @@ def build_entities(db: Session, user: User) -> list[dict]:
             by_account[g.account_id].append(g)
     for acc_id, gs in by_account.items():
         top = max(gs, key=lambda g: len(g.amounts))
-        currency = Counter(g.currency for g in gs).most_common(1)[0][0]
-        amounts = [a for g in gs if g.currency == currency for a in g.amounts]
+        amount = _fmt_amount(_group_amount(top, now_local, tz_offset))
         completions = []
         if top.category_name:
             completions.append(_completion(top.category_name, "category"))
-        completions.append(_completion(f"{_fmt_amount(median(amounts))} {currency}", "amount"))
+        completions.append(_completion(f"{amount} {top.currency}", "amount"))
 
         account = db.get(Account, acc_id)
         if account is None:
@@ -238,9 +298,8 @@ def build_entities(db: Session, user: User) -> list[dict]:
         completions = []
         if g.category_name:
             completions.append(_completion(g.category_name, "category"))
-        completions.append(
-            _completion(f"{_fmt_amount(median(g.amounts))} {g.currency}", "amount")
-        )
+        amount = _fmt_amount(_group_amount(g, now_local, tz_offset))
+        completions.append(_completion(f"{amount} {g.currency}", "amount"))
         entities.append({"trigger": g.subject, "kind": "title", "completions": completions})
 
     return entities[:MAX_ENTITIES]
@@ -282,7 +341,7 @@ def build_time_hints(
             elif len(local_dates) >= HINT_DAILY_MIN and abs(_median_hour(local_dates) - (now_local.hour + now_local.minute / 60)) <= HINT_HOUR_WINDOW:
                 score = 1
         if score:
-            chip = _chip(g)
+            chip = _chip(g, now_local, tz_offset)
             chip["score"] = score
             chip["count"] = len(local_dates)
             hints.append(chip)

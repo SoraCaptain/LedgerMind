@@ -331,7 +331,7 @@ export function Chat() {
 
     // Personalized chips — best-effort; the static fallback stays on failure
     api
-      .get<ChatSuggestion[]>('/agent/suggestions')
+      .get<ChatSuggestion[]>(`/agent/suggestions?tz_offset=${TZ_OFFSET}`)
       .then((rows) => {
         if (!cancelled) setSuggestions(rows);
       })
@@ -339,7 +339,7 @@ export function Chat() {
 
     // Input-assist entities + time hints — same best-effort contract
     api
-      .get<SuggestionEntity[]>('/agent/suggestions/entities')
+      .get<SuggestionEntity[]>(`/agent/suggestions/entities?tz_offset=${TZ_OFFSET}`)
       .then((rows) => {
         if (!cancelled) setEntities(rows);
       })
