@@ -173,6 +173,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |
 | `LANGFUSE_HOST` | (empty) | Langfuse server 地址；空 = https://cloud.langfuse.com |
 | `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
+| `ANALYST_MAX_TOOL_ROUNDS` | 8 | 分析节点工具调用轮数上限（只在 LLM 持续调工具时生效，简单问题首轮即出；同参数重复调用会提前断路） |
 | `SECRET_KEY` | (empty) | Auth token HMAC key；空 = 随机生成，重启后 token 全失效（生产必设） |
 | `ENABLE_SIGNAL_WEBHOOK` | false | 挂载 `/api/v1/webhook/signal`；默认关（公网部署）。Jetson compose 里显式设 1 |
 | `ALLOWED_ORIGINS` | (empty) | CORS 白名单（逗号分隔）；空 = 同源（vite proxy / nginx / caddy 均同源，无需开） |

@@ -1,5 +1,6 @@
 """Agent configuration via environment variables, with sensible defaults."""
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +47,9 @@ class AgentSettings(BaseSettings):
 
     # Graph
     pending_interrupt_ttl_min: int = 10
+
+    # Analyst tool loop
+    analyst_max_tool_rounds: int = Field(8, gt=0)
 
     # Observability
     enable_langfuse: bool = False

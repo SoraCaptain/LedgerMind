@@ -15,14 +15,11 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
+from app.agent.config import settings as agent_settings
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 from app.agent.tools.analysis_tools import READONLY_ANALYSIS_TOOLS
 from app.agent.tools.utility_tools import calculator_tool
-
-# hard cap on LLM↔tool round trips — a runaway loop must terminate with a
-# useful message, not a token firehose
-MAX_TOOL_ROUNDS = 4
 
 ANALYSIS_TOOLS = [*READONLY_ANALYSIS_TOOLS, calculator_tool]
 
@@ -59,6 +56,12 @@ def _run_analysis_tool(tc: dict[str, Any], user_id, ledger_id) -> str:
         return json.dumps({"error": str(e)})
 
 
+def _call_key(tc: dict[str, Any]) -> tuple:
+    """Canonical key for repeat detection — the LLM's own (name, args),
+    pre identity-injection; identical calls return identical results."""
+    return (tc.get("name"), json.dumps(tc.get("args") or {}, sort_keys=True, ensure_ascii=False))
+
+
 async def analyst_node(state: LedgerGraphState) -> dict:
     user_id = state.get("user_id")
     ledger_id = state.get("current_ledger_id")
@@ -71,11 +74,20 @@ async def analyst_node(state: LedgerGraphState) -> dict:
         HumanMessage(content=state.get("text", "")),
     ]
     resp = None
-    for _ in range(MAX_TOOL_ROUNDS):
+    terminated: str | None = None
+    seen_calls: set[tuple] = set()
+    for _ in range(agent_settings.analyst_max_tool_rounds):
         resp = await llm.ainvoke(messages)
         calls = getattr(resp, "tool_calls", None) or []
         if not calls:
             break
+        keys = {_call_key(tc) for tc in calls}
+        if keys <= seen_calls:
+            # every call this round exactly repeats an earlier one — no new
+            # data can arrive; stop instead of burning the remaining rounds
+            terminated = "stall"
+            break
+        seen_calls |= keys
         messages.append(resp)
         for i, tc in enumerate(calls):
             messages.append(
@@ -86,6 +98,10 @@ async def analyst_node(state: LedgerGraphState) -> dict:
                             tool_call_id=tc.get("id") or f"{tc.get('name', 'tool')}-{i}")
             )
     else:
+        terminated = "cap"
+    if terminated == "stall":
+        return {"reply": "分析没有新进展（同样的工具调用重复了），请把问题拆得更具体一些，或换个问法。"}
+    if terminated == "cap":
         return {"reply": "分析轮次已达上限，请把问题拆得更具体一些（例如先问某个月、某个分类）。"}
     reply = (getattr(resp, "content", "") or "").strip()
     return {"reply": reply or "（分析无结果，请换个问法）"}

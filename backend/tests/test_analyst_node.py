@@ -10,8 +10,8 @@ pytestmark = pytest.mark.asyncio
 
 from langchain_core.messages import AIMessage
 
+from app.agent.config import settings as agent_settings
 from app.agent.graphs.nodes.analyst import (
-    MAX_TOOL_ROUNDS,
     _run_analysis_tool,
     analyst_node,
 )
@@ -155,13 +155,52 @@ async def test_unknown_tool_becomes_error_feedback(monkeypatch, db):
 
 
 async def test_round_cap_terminates(monkeypatch, db):
-    always = AIMessage(content="", tool_calls=[
-        {"name": "calculator_tool", "args": {"expression": "1+1"}, "id": "cx"},
-    ])
-    _scripted_llm(monkeypatch, [always])
+    """Always-NEW tool calls burn the configured ceiling; small cap keeps it
+    fast. Repeating the SAME call would terminate earlier via stall detection
+    (see test_stall_terminates_early)."""
+    monkeypatch.setattr(agent_settings, "analyst_max_tool_rounds", 3)
+    fresh = [
+        AIMessage(content="", tool_calls=[
+            {"name": "calculator_tool", "args": {"expression": f"1+{i}"}, "id": f"c{i}"},
+        ])
+        for i in range(3)
+    ]
+    _scripted_llm(monkeypatch, fresh)
 
     result = await analyst_node(_state("一直调工具"))
     assert "上限" in result["reply"]
+
+
+async def test_stall_terminates_early(monkeypatch, db):
+    """The same exact call repeated adds no information — the loop must stop
+    at round 2 with the stall message, not burn the whole ceiling."""
+    monkeypatch.setattr(agent_settings, "analyst_max_tool_rounds", 5)
+    same = AIMessage(content="", tool_calls=[
+        {"name": "calculator_tool", "args": {"expression": "1+1"}, "id": "cx"},
+    ])
+    seen = _scripted_llm(monkeypatch, [same])
+
+    result = await analyst_node(_state("原地重复"))
+    assert "重复" in result["reply"]
+    assert len(seen) == 2  # round 1 records the call, round 2 repeats → stop
+
+
+async def test_repeat_plus_new_call_is_progress(monkeypatch, db):
+    """A round mixing one repeated call with one new call still counts as
+    progress — only fully-repeated rounds stall."""
+    r1 = AIMessage(content="", tool_calls=[
+        {"name": "calculator_tool", "args": {"expression": "1+1"}, "id": "c1"},
+    ])
+    r2 = AIMessage(content="", tool_calls=[
+        {"name": "calculator_tool", "args": {"expression": "1+1"}, "id": "c2"},  # repeat
+        {"name": "calculator_tool", "args": {"expression": "2*3"}, "id": "c3"},  # new
+    ])
+    r3 = AIMessage(content="6")
+    seen = _scripted_llm(monkeypatch, [r1, r2, r3])
+
+    result = await analyst_node(_state("混合"))
+    assert result["reply"] == "6"
+    assert len(seen) == 3  # the mixed round did not terminate the loop
 
 
 async def test_e2e_routes_through_analysis_intent(monkeypatch, db):
