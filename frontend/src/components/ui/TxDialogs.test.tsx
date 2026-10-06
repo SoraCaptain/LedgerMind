@@ -63,6 +63,27 @@ describe('EditTxDialog rate methods', () => {
     expect(baseInput().value).toBe('780');
   });
 
+  it('sends the txn date for a backdated transaction (day-of rate, not today\'s)', async () => {
+    renderDialog();
+    await waitFor(() => expect(rateInput().value).toBe('7.8'));
+    const url = (api.get as ReturnType<typeof vi.fn>).mock.calls
+      .map((c: unknown[]) => String(c[0]))
+      .find((u) => u.startsWith('/currencies/rate'));
+    expect(url).toContain('&date=2026-01-01');
+  });
+
+  it('re-quotes when the date is edited in-dialog', async () => {
+    renderDialog();
+    await waitFor(() => expect(rateInput().value).toBe('7.8'));
+    fireEvent.change(screen.getByLabelText('时间'), { target: { value: '2025-06-15T12:00' } });
+    await waitFor(() => {
+      const urls = (api.get as ReturnType<typeof vi.fn>).mock.calls
+        .map((c: unknown[]) => String(c[0]))
+        .filter((u) => u.startsWith('/currencies/rate'));
+      expect(urls[urls.length - 1]).toContain('&date=2025-06-15');
+    });
+  });
+
   it('method 1: typing a rate updates the converted amount', async () => {
     renderDialog();
     await waitFor(() => expect(rateInput().value).toBe('7.8'));

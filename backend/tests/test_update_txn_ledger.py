@@ -64,7 +64,7 @@ def test_move_same_currency_ledger_only_relinks(client, db, cny_ledger2):
 
 
 def test_move_cross_currency_recomputes_base(client, db, hkd_ledger, monkeypatch):
-    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: 1.1)  # CNY→HKD
+    monkeypatch.setattr(tx_router, "get_rate", lambda f, t, d=None: 1.1)  # CNY→HKD
     acc = _mk_account(db)
     tx_id = _mk_txn(db, account_id=acc)
     resp = client.put(f"/api/v1/transactions/{tx_id}", json={"ledger_id": hkd_ledger.id})
@@ -80,7 +80,7 @@ def test_move_cross_currency_recomputes_base(client, db, hkd_ledger, monkeypatch
 
 def test_move_to_txn_currency_ledger_clears_conversion(client, db, monkeypatch):
     # no rate should ever be needed
-    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: None)
+    monkeypatch.setattr(tx_router, "get_rate", lambda f, t, d=None: None)
     acc = _mk_account(db)
     jpy_ledger = Ledger(owner_id=1, name="日元账本LT", currency="JPY")
     db.add(jpy_ledger)
@@ -141,7 +141,7 @@ def test_merchant_and_notes_editable_and_clearable(client, db):
 
 
 def test_amount_and_ledger_change_combined(client, db, hkd_ledger, monkeypatch):
-    monkeypatch.setattr(tx_router, "get_rate", lambda f, t: 1.1)  # CNY→HKD
+    monkeypatch.setattr(tx_router, "get_rate", lambda f, t, d=None: 1.1)  # CNY→HKD
     acc = _mk_account(db)
     tx_id = _mk_txn(db, account_id=acc)
     resp = client.put(

@@ -23,13 +23,17 @@ def _get_session() -> Session:
     return SessionLocal()
 
 
-def _compute_base(original_amount: Decimal, currency: str, ledger_currency: str, manual_rate: Decimal | None = None):
+def _compute_base(original_amount: Decimal, currency: str, ledger_currency: str, manual_rate: Decimal | None = None, on_date: str | None = None):
     """Quick base-amount computation helper."""
     if currency == ledger_currency:
         return None, original_amount
     if manual_rate is not None:
         return manual_rate, original_amount * manual_rate
-    fetched = get_rate(currency, ledger_currency)
+    fetched = get_rate(currency, ledger_currency, on_date)
+    if fetched is None and on_date is not None:
+        # historical miss degrades to the live rate: 1.0 would be wrong by
+        # construction, and refusing the record over a fetch gap is worse
+        fetched = get_rate(currency, ledger_currency)
     if fetched is None:
         fetched = 1.0  # fallback for tool — caller should handle
     rate = Decimal(str(fetched))
@@ -95,8 +99,15 @@ def record_transaction(
                 parsed_txn_date = datetime.fromisoformat(txn_date)
             except ValueError:
                 return json.dumps({"error": f"Invalid txn_date format: {txn_date!r} (expect ISO YYYY-MM-DD or datetime)"})
+        # a backdated multi-currency record converts at the rate of the day
+        # it happened, not today's
+        on_date = (
+            parsed_txn_date.date().isoformat()
+            if parsed_txn_date is not None and parsed_txn_date.date() < datetime.utcnow().date()
+            else None
+        )
 
-        computed_rate, base_amount = _compute_base(amount, currency.upper(), ledger.currency, er)
+        computed_rate, base_amount = _compute_base(amount, currency.upper(), ledger.currency, er, on_date)
 
         tx = Transaction(
             type=tx_type,
@@ -230,7 +241,22 @@ def update_transaction(
         if original_amount is not None or currency:
             # Reuse the existing rate only when the currency itself didn't change
             manual_rate = None if currency else tx.exchange_rate
-            rate, base = _compute_base(tx.original_amount, tx.currency, tx.base_currency, manual_rate)
+            # rate re-derivation keys on the EFFECTIVE date — a same-call date
+            # fix must not re-derive at the stale old date
+            effective_dt = None
+            if txn_date is not None:
+                try:
+                    effective_dt = datetime.fromisoformat(txn_date)
+                except ValueError:
+                    return json.dumps({"error": f"Invalid txn_date format: {txn_date!r} (expect ISO YYYY-MM-DD or datetime)"})
+            elif tx.txn_date is not None:
+                effective_dt = tx.txn_date
+            on_date = (
+                effective_dt.date().isoformat()
+                if effective_dt is not None and effective_dt.date() < datetime.utcnow().date()
+                else None
+            )
+            rate, base = _compute_base(tx.original_amount, tx.currency, tx.base_currency, manual_rate, on_date)
             tx.exchange_rate = rate
             tx.base_amount = base
         if title is not None:

@@ -25,14 +25,23 @@ def list_currencies(db: Session = Depends(get_db)):
 def exchange_rate(
     from_currency: str = Query(..., min_length=3, max_length=3),
     to_currency: str = Query(..., min_length=3, max_length=3),
+    date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
 ):
-    """Live exchange rate (1 from_currency = N to_currency), 1h-cached.
+    """Exchange rate (1 from_currency = N to_currency), 1h-cached.
     Serves the edit dialog's auto-rate / converted-amount preview.
-    Returns 503 when the pair cannot be fetched."""
-    rate = get_rate(from_currency.upper(), to_currency.upper())
+    With `date`, the rate of that day (ECB reference via frankfurter) — a
+    backdated txn previews at its own day's rate; a dated miss falls back
+    to live and reports date=null. The echoed date is the REQUESTED day:
+    weekend/holiday requests resolve to the last published reference.
+    503 when neither serves the pair."""
+    rate = get_rate(from_currency.upper(), to_currency.upper(), date)
+    used = date
+    if rate is None and date:
+        rate = get_rate(from_currency.upper(), to_currency.upper())
+        used = None
     if rate is None:
         raise HTTPException(status_code=503, detail=f"无法获取汇率 {from_currency}→{to_currency}")
-    return {"from": from_currency.upper(), "to": to_currency.upper(), "rate": rate}
+    return {"from": from_currency.upper(), "to": to_currency.upper(), "rate": rate, "date": used}
 
 
 @router.post("/", response_model=CurrencyRead, status_code=201)

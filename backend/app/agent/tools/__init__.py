@@ -28,7 +28,12 @@ from app.agent.tools.categories_tools import (
     update_category_tool,
     delete_category_tool,
 )
-from app.agent.tools.currencies_tools import add_currency_tool, list_currencies_tool, get_exchange_rate_tool
+from app.agent.tools.currencies_tools import (
+    add_currency_tool,
+    list_currencies_tool,
+    get_exchange_rate_tool,
+    historical_exchange_rate_tool,
+)
 from app.agent.tools.budget_tools import (
     set_budget_tool,
     get_budget_tool,
@@ -63,6 +68,7 @@ __all__ = [
     "add_currency_tool",
     "list_currencies_tool",
     "get_exchange_rate_tool",
+    "historical_exchange_rate_tool",
     "set_budget_tool",
     "get_budget_tool",
     "get_budget_status_tool",

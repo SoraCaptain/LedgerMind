@@ -56,3 +56,33 @@ def get_exchange_rate_tool(from_currency: str, to_currency: str, config: Runnabl
     if rate is None:
         return json.dumps({"error": f"Could not fetch rate for {from_currency}→{to_currency}"})
     return json.dumps({"from_currency": from_currency.upper(), "to_currency": to_currency.upper(), "rate": rate})
+
+
+@tool
+def historical_exchange_rate_tool(
+    from_currency: str, to_currency: str, on_date: str, config: RunnableConfig | None = None
+) -> str:
+    """
+    Get the exchange rate on a specific past date (ECB daily reference via frankfurter).
+    Use for backdated multi-currency records — the rate of the day the
+    transaction happened, not today's. There is no fallback source for
+    historical lookups: an unavailable date or pair returns an error, never
+    a live rate passed off as a past day's.
+
+    Args:
+        from_currency: 3-letter code, e.g. "USD".
+        to_currency: 3-letter code, e.g. "HKD".
+        on_date: ISO date "YYYY-MM-DD" strictly in the past.
+
+    Returns:
+        JSON {"from_currency", "to_currency", "on_date", "rate"} or {"error"}.
+    """
+    rate = get_rate(from_currency.upper(), to_currency.upper(), on_date)
+    if rate is None:
+        return json.dumps({"error": f"No historical rate for {from_currency}→{to_currency} on {on_date}"})
+    return json.dumps({
+        "from_currency": from_currency.upper(),
+        "to_currency": to_currency.upper(),
+        "on_date": on_date,
+        "rate": rate,
+    })

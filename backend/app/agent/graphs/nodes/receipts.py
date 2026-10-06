@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import structlog
@@ -207,18 +207,25 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         cat_name = fields.get("category", "其它")
         cat = _resolve_category(db, cat_name, receipt_uid)
 
-        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None)
-
         # Actual occurrence time from the receipt. The prompt extracts
         # "YYYY-MM-DD[ HH:MM]" in the receipt's LOCAL time — convert to the
         # naive-UTC convention when a time is present, using the client's
-        # tz_offset (JS getTimezoneOffset: UTC+9 → -540).
+        # tz_offset (JS getTimezoneOffset: UTC+9 → -540). Parsed BEFORE the
+        # conversion so a receipt photographed days later converts at the
+        # purchase day's rate, not today's.
         raw_dt = _parse_txn_date(fields.get("date"))
         if raw_dt is not None and (raw_dt.hour, raw_dt.minute) != (0, 0):
             tz = state.get("tz_offset")
             if isinstance(tz, (int, float)):
                 raw_dt = raw_dt + timedelta(minutes=tz)
         txn_dt = normalize_txn_date(raw_dt)
+        on_date = (
+            txn_dt.date().isoformat()
+            if txn_dt is not None and txn_dt.date() < datetime.utcnow().date()
+            else None
+        )
+
+        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None, on_date)
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,

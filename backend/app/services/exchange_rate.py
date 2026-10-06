@@ -14,11 +14,13 @@ FRANKFURTER_URL = "https://api.frankfurter.app/latest"
 ER_API_URL = "https://open.er-api.com/v6/latest"
 
 
-def _fetch_frankfurter(from_currency: str, to_currency: str) -> Optional[float]:
+def _fetch_frankfurter(from_currency: str, to_currency: str, on_date: str | None = None) -> Optional[float]:
+    # on_date replaces /latest in the path — ECB reference rate of that day
+    url = f"https://api.frankfurter.app/{on_date}" if on_date else FRANKFURTER_URL
     try:
         with httpx.Client(timeout=8.0, follow_redirects=True) as client:
             resp = client.get(
-                FRANKFURTER_URL,
+                url,
                 params={"from": from_currency, "to": to_currency},
             )
             resp.raise_for_status()
@@ -67,12 +69,18 @@ def _fetch_er_api(from_currency: str, to_currency: str) -> Optional[float]:
     return None
 
 
-def get_rate(from_currency: str, to_currency: str) -> Optional[float]:
+def get_rate(from_currency: str, to_currency: str, on_date: str | None = None) -> Optional[float]:
     """
     Fetch the exchange rate from_currency → to_currency.
     Primary source: frankfurter; fallback: open.er-api (wider currency
     coverage, e.g. TWD). Returns None if neither source can serve the pair.
     Results are cached for 1 hour.
+
+    on_date (ISO "YYYY-MM-DD") requests the ECB reference rate OF THAT DAY,
+    for backdated multi-currency records. Historical lookups are
+    frankfurter-only — the fallback source serves latest rates, so a miss
+    returns None rather than silently passing off today's rate as a past
+    day's.
     """
     from_currency = from_currency.upper()
     to_currency = to_currency.upper()
@@ -80,13 +88,14 @@ def get_rate(from_currency: str, to_currency: str) -> Optional[float]:
     if from_currency == to_currency:
         return 1.0
 
-    cache_key = f"{from_currency}_{to_currency}"
+    cache_key = f"{from_currency}_{to_currency}_{on_date or 'latest'}"
     if cache_key in _cache:
         logger.debug("exchange_rate_cache_hit", key=cache_key)
         return _cache[cache_key]
 
-    rate, source = _fetch_frankfurter(from_currency, to_currency), "frankfurter"
-    if rate is None:
+    rate = _fetch_frankfurter(from_currency, to_currency, on_date)
+    source = "frankfurter"
+    if rate is None and on_date is None:
         rate, source = _fetch_er_api(from_currency, to_currency), "er-api"
     if rate is None:
         logger.error(

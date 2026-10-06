@@ -206,7 +206,33 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     "asked_count": 2,
                 }
             elif user_answer in ("2", "②"):
-                rate = get_rate(currency, ledger_currency)
+                # a backdated record converts at the rate of the day it
+                # happened, not today's. Pre-tz date part: near-midnight
+                # receipt times may quote the adjacent day's reference.
+                raw_dt = _parse_txn_date(data.get("date"))
+                on_date = (
+                    raw_dt.date().isoformat()
+                    if raw_dt is not None and raw_dt.date() < datetime.utcnow().date()
+                    else None
+                )
+                rate = get_rate(currency, ledger_currency, on_date)
+                if rate is None and on_date:
+                    # historical miss (non-ECB pair) — quote today's, disclosed,
+                    # instead of dead-ending the flow with no way forward
+                    rate = get_rate(currency, ledger_currency)
+                    if rate is not None:
+                        return {
+                            "pending_interrupt_reason": (
+                                f"{on_date} 当日汇率不可用，今日 {currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？或回复 ① 手动给汇率 (yes/no)"
+                            ),
+                            "interrupt_payload": {"options": [
+                                {"label": "确认入账", "value": "yes"},
+                                {"label": "取消", "value": "no"},
+                            ]},
+                            "intent": "record_transaction",
+                            "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
+                            "asked_count": 2,
+                        }
                 if rate is None:
                     return {"reply": f"无法获取 {currency}→{ledger_currency} 汇率", "intent": "record_transaction"}
                 return {
@@ -308,22 +334,30 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 avail_line = "、".join(avail) if avail else "（无）"
                 cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}（回复分类名即可修正）"
 
-        manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
-        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate)
-
-        foreign_cur = cur if cur != ledger_currency else None
-        foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
-
         # Actual occurrence time — the classifier resolves relative dates
         # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now. A
         # receipt-sourced time (local, from the flow's hitl fields) converts
-        # to naive UTC via the client tz_offset.
+        # to naive UTC via the client tz_offset. Parsed BEFORE the conversion
+        # so a backdated rate fetch can key on the txn's own day — the ③
+        # switch-ledger path records without an explicit rate and would
+        # otherwise convert at today's rate.
         raw_dt = _parse_txn_date(data.get("date"))
         if raw_dt is not None and (raw_dt.hour, raw_dt.minute) != (0, 0):
             tz = state.get("tz_offset")
             if isinstance(tz, (int, float)):
                 raw_dt = raw_dt + timedelta(minutes=tz)
         txn_dt = normalize_txn_date(raw_dt)
+        on_date = (
+            txn_dt.date().isoformat()
+            if txn_dt is not None and txn_dt.date() < datetime.utcnow().date()
+            else None
+        )
+
+        manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
+        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate, on_date)
+
+        foreign_cur = cur if cur != ledger_currency else None
+        foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,

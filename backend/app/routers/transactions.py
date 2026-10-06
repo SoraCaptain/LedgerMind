@@ -28,16 +28,27 @@ router = APIRouter(prefix="/transactions", tags=["transactions"])
 logger = structlog.get_logger()
 
 
+def _backdate_on(txn_dt: Optional[datetime]) -> Optional[str]:
+    """ISO date for rate lookup when the txn happened in the past — a
+    backdated conversion uses the ECB reference of its own day, not today's."""
+    if txn_dt is None:
+        return None
+    return txn_dt.date().isoformat() if txn_dt.date() < datetime.utcnow().date() else None
+
+
 def _compute_base_amount(
     original_amount: Decimal,
     currency: str,
     manual_rate: Optional[Decimal],
     base_currency: str,
+    on_date: Optional[str] = None,
 ) -> tuple[Optional[Decimal], Decimal]:
     """
     Returns (exchange_rate, base_amount).
     When currency == base_currency: exchange_rate is None (no conversion needed).
-    Otherwise: uses manual_rate or fetches live; raises HTTPException(503) on failure.
+    Otherwise: uses manual_rate or fetches — at the ECB reference of on_date
+    for a backdated txn, degrading to live on a dated miss; raises 503 when
+    neither serves.
     """
     if currency == base_currency:
         return None, original_amount
@@ -45,7 +56,9 @@ def _compute_base_amount(
     if manual_rate is not None:
         return manual_rate, original_amount * manual_rate
 
-    fetched = get_rate(currency, base_currency)
+    fetched = get_rate(currency, base_currency, on_date)
+    if fetched is None and on_date:
+        fetched = get_rate(currency, base_currency)
     if fetched is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -130,7 +143,8 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         ledger = _owned_ledger(db, payload.ledger_id, user_id)
         base_currency = ledger.currency or settings.BASE_CURRENCY
         exchange_rate, base_amount = _compute_base_amount(
-            payload.original_amount, payload.currency, payload.exchange_rate, base_currency
+            payload.original_amount, payload.currency, payload.exchange_rate, base_currency,
+            _backdate_on(payload.txn_date),
         )
 
     # Convert item_lines Pydantic models → list[dict] for JSON column.
@@ -323,8 +337,11 @@ def update_transaction(
         new_amount = updates.get("original_amount", tx.original_amount)
         new_currency = (updates.get("currency", tx.currency) or "").upper()
         new_rate = updates.get("exchange_rate", tx.exchange_rate)
+        # rate re-derivation keys on the EFFECTIVE date — a date fix in the
+        # same PUT must not re-derive at the stale old date
+        effective_dt = updates.get("txn_date", tx.txn_date)
         exchange_rate, base_amount = _compute_base_amount(
-            new_amount, new_currency, new_rate, base_currency
+            new_amount, new_currency, new_rate, base_currency, _backdate_on(effective_dt)
         )
         updates["exchange_rate"] = exchange_rate
         updates["base_amount"] = base_amount

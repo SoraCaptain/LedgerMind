@@ -115,16 +115,22 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   // the ledger currency, the F→T rate below is that same pair — one block.
   const needsRate = tx.type !== 'adjustment' && !!ledgerCurrency && currency !== ledgerCurrency
     && !(isTransfer && toAccountCurrency === ledgerCurrency);
+  // a backdated txn previews at its own day's rate (ECB reference), not
+  // today's — keyed on the dialog's own dt so an in-dialog date edit
+  // re-quotes; dt is datetime-local, so both sides compare local dates
+  const now = new Date();
+  const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const rateDate = dt.slice(0, 10) < todayLocal ? dt.slice(0, 10) : '';
   // auto-fetch the live rate whenever the currency pair needs one and the
   // user hasn't typed a manual rate; autoTick lets the 自动获取 button refetch
   useEffect(() => {
     if (!needsRate) { setRateErr(null); return; }
     let alive = true;
-    api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${ledgerCurrency}`)
+    api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${ledgerCurrency}${rateDate ? `&date=${rateDate}` : ''}`)
       .then(r => { if (alive && rateAuto) { setRate(fmt(r.rate)); setDualMode(false); setRateErr(null); } })
       .catch(() => { if (alive && rateAuto) setRateErr('无法获取实时汇率，请手动输入'); });
     return () => { alive = false; };
-  }, [needsRate, currency, ledgerCurrency, rateAuto, tx.id, autoTick]);
+  }, [needsRate, currency, ledgerCurrency, rateAuto, rateDate, tx.id, autoTick]);
 
   // ── transfer destination side: F→T rate + 转入金额 (same three input modes) ──
   const [toAmt, setToAmt] = useState(tx.to_amount != null ? String(tx.to_amount) : '');
@@ -154,11 +160,11 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   useEffect(() => {
     if (!crossTransfer) { setToRateErr(null); return; }
     let alive = true;
-    api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${toAccountCurrency}`)
+    api.get<{ rate: number }>(`/currencies/rate?from_currency=${currency}&to_currency=${toAccountCurrency}${rateDate ? `&date=${rateDate}` : ''}`)
       .then(r => { if (alive && toRateAuto) { setToRate(fmt(r.rate)); setToDualMode(false); setToRateErr(null); } })
       .catch(() => { if (alive && toRateAuto) setToRateErr('无法获取实时汇率，请手动输入'); });
     return () => { alive = false; };
-  }, [crossTransfer, currency, toAccountCurrency, toRateAuto, tx.id, toAutoTick]);
+  }, [crossTransfer, currency, toAccountCurrency, toRateAuto, rateDate, tx.id, toAutoTick]);
 
   const onToAmt = (v: string) => {
     setToAmt(v); setToDualMode(true); setToRateAuto(false);
