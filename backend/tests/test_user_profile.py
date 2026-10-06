@@ -15,7 +15,9 @@ import pytest
 from app.database import SessionLocal
 from app.models.account import Account
 from app.models.category import Category
+from app.models.ledger import Ledger
 from app.models.transaction import Transaction
+from app.models.user import User
 from app.models.user_profile import UserProfile
 
 from tests.conftest import TEST_USER_ID
@@ -58,6 +60,28 @@ def _cleanup():
         ).delete(synchronize_session=False)
         db.query(Category).filter(
             Category.user_id == TEST_USER_ID, Category.name == "画像饮食"
+        ).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _cleanup_mixed():
+    """Rows seeded by test_profile_stats_splits_categories_by_currency."""
+    db = SessionLocal()
+    try:
+        db.query(Transaction).filter(
+            Transaction.user_id == TEST_USER_ID,
+            Transaction.title.in_(("画像混币CNY", "画像混币HKD")),
+        ).delete(synchronize_session=False)
+        db.query(Account).filter(
+            Account.user_id == TEST_USER_ID, Account.name == "画像混币现金"
+        ).delete(synchronize_session=False)
+        db.query(Category).filter(
+            Category.user_id == TEST_USER_ID, Category.name == "画像混币饮食"
+        ).delete(synchronize_session=False)
+        db.query(Ledger).filter(
+            Ledger.owner_id == TEST_USER_ID, Ledger.name == "画像HK账本"
         ).delete(synchronize_session=False)
         db.commit()
     finally:
@@ -209,3 +233,51 @@ async def test_stale_profile_triggers_background_refresh(monkeypatch):
     finally:
         agent_runtime._pending.pop(str(TEST_USER_ID), None)
         _cleanup()
+
+
+async def test_profile_stats_splits_categories_by_currency():
+    """top_categories_90d groups by (category, base_currency) — base_amount
+    is booked per-ledger currency, a cross-ledger sum is meaningless."""
+    from app.services import suggestions as suggestions_mod
+    from app.services.user_profile import _profile_stats
+
+    _cleanup_mixed()
+    suggestions_mod._groups_cache.clear()
+    try:
+        db = SessionLocal()
+        try:
+            user = db.get(User, TEST_USER_ID)
+            hkd = Ledger(owner_id=user.id, name="画像HK账本", currency="HKD")
+            db.add(hkd)
+            db.flush()
+            cat = Category(user_id=TEST_USER_ID, name="画像混币饮食", type="expense")
+            acct = Account(user_id=TEST_USER_ID, name="画像混币现金", type="cash",
+                           default_currency="HKD", balance=Decimal("0"))
+            db.add_all([cat, acct])
+            db.flush()
+            yesterday = datetime.utcnow() - timedelta(days=1)
+            db.add(Transaction(type="expense", user_id=TEST_USER_ID,
+                               ledger_id=user.last_ledger_id, category_id=cat.id,
+                               account_id=acct.id, original_amount=Decimal("100"),
+                               currency="CNY", base_amount=Decimal("100"),
+                               base_currency="CNY", title="画像混币CNY",
+                               txn_date=yesterday))
+            db.add(Transaction(type="expense", user_id=TEST_USER_ID,
+                               ledger_id=hkd.id, category_id=cat.id,
+                               account_id=acct.id, original_amount=Decimal("700"),
+                               currency="HKD", base_amount=Decimal("700"),
+                               base_currency="HKD", title="画像混币HKD",
+                               txn_date=yesterday))
+            db.commit()
+
+            stats = _profile_stats(db, user)
+        finally:
+            db.close()
+
+        rows = [r for r in stats["top_categories_90d"] if r["category"] == "画像混币饮食"]
+        assert {(r["currency"], r["total"], r["count"]) for r in rows} == {
+            ("CNY", 100.0, 1), ("HKD", 700.0, 1),
+        }
+    finally:
+        suggestions_mod._groups_cache.clear()
+        _cleanup_mixed()

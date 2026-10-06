@@ -43,14 +43,21 @@ def _profile_stats(db: Session, user: User) -> dict:
     groups = _get_groups_cached(db, user)
     lookback = datetime.utcnow() - timedelta(days=90)
     cat_rows = (
-        db.query(Category.name, func.sum(Transaction.base_amount), func.count(Transaction.id))
+        db.query(
+            Category.name,
+            Transaction.base_currency,
+            func.sum(Transaction.base_amount),
+            func.count(Transaction.id),
+        )
         .join(Transaction, Transaction.category_id == Category.id)
         .filter(
             Transaction.user_id == user.id,
             Transaction.type == TransactionType.expense,
             Transaction.txn_date >= lookback,
         )
-        .group_by(Category.name)
+        # per (category, currency): base_amount is booked per-ledger currency,
+        # so sums must not mix; order_by/limit stay FX-unnormalized
+        .group_by(Category.name, Transaction.base_currency)
         .order_by(func.sum(Transaction.base_amount).desc())
         .limit(5)
         .all()
@@ -67,8 +74,8 @@ def _profile_stats(db: Session, user: User) -> dict:
             for g in sorted(groups, key=lambda g: len(g.amounts), reverse=True)[:10]
         ],
         "top_categories_90d": [
-            {"category": name, "total": float(total or 0), "count": count}
-            for name, total, count in cat_rows
+            {"category": name, "currency": cur, "total": float(total or 0), "count": count}
+            for name, cur, total, count in cat_rows
         ],
     }
 

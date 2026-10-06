@@ -192,41 +192,23 @@ async def _handle_create_account(data: dict, sender: str, db: Session) -> dict:
 
 
 async def _handle_query_summary(data: dict, sender: str, db: Session) -> dict:
-    from datetime import datetime, timedelta
+    # base_amount is booked in each ledger's own currency — cross-ledger sums
+    # are meaningless. Delegate to the agent summary node scoped to the
+    # sender's active ledger so both paths always return the same numbers.
+    from app.agent.graphs.nodes.reports import report_summary_node
 
-    period = data.get("period", "month")
-    now = datetime.utcnow()
-    if period == "today":
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif period == "week":
-        start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
-    elif period == "month":
-        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    elif period == "year":
-        start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-    else:
-        start = None
+    user = db.get(User, _resolve_user_id(db, sender))
+    ledger = db.get(Ledger, user.last_ledger_id) if user and user.last_ledger_id else None
+    if ledger is None:
+        await _send_signal_reply(sender, "还没有活动账本，先创建一本账本再查收支。")
+        return {"status": "ok"}
 
-    q = db.query(Transaction).filter(
-        Transaction.user_id == _resolve_user_id(db, sender)
-    )
-    if start:
-        q = q.filter(Transaction.created_at >= start)
-    txs = q.all()
-
-    income = sum(float(t.base_amount) for t in txs if t.type == "income")
-    expense = sum(float(t.base_amount) for t in txs if t.type == "expense")
-    net = income - expense
-    labels = {"today": "今日", "week": "本周", "month": "本月", "year": "今年", "all": "全部"}
-
-    reply = (
-        f"📊 {labels.get(period, period)}账单摘要\n"
-        f"💰 收入: {income:,.2f} {settings.BASE_CURRENCY}\n"
-        f"💸 支出: {expense:,.2f} {settings.BASE_CURRENCY}\n"
-        f"📈 净额: {net:+,.2f} {settings.BASE_CURRENCY}\n"
-        f"📝 共 {len(txs)} 笔交易"
-    )
-    await _send_signal_reply(sender, reply)
+    result = await report_summary_node({
+        "preliminary_data": {"period": data.get("period", "month")},
+        "current_ledger_id": ledger.id,
+        "current_ledger_currency": ledger.currency or settings.BASE_CURRENCY,
+    })
+    await _send_signal_reply(sender, result["reply"])
     return {"status": "ok"}
 
 
