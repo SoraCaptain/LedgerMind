@@ -69,13 +69,13 @@ describe('TopBar', () => {
     expect(cls).not.toContain('antialiased');
   });
 
-  it('title uses the strong text role and shows the build marker', () => {
+  it('title uses the strong text role', () => {
     renderTopBar();
     const heading = screen.getByRole('heading', { level: 1, name: /LedgerMind/ });
     expect(heading.className).toContain('text-gray-100');
     // gray-100 is the STRONG role (slate-900 light / slate-100 dark) — the
     // h1 must never fall back to a washed gray on any theme.
-    expect(heading.textContent).toMatch(/b\d+$/);
+    expect(heading.textContent).toBe('LedgerMind');
   });
 
   it('chrome controls use the medium text role, not the muted one', () => {

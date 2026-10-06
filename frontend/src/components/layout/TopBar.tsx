@@ -10,12 +10,6 @@ const THEME_LABELS = {
   dark: '切换到浅色模式',
 } as const;
 
-// Tiny build marker: near-invisible in daily use (10px, gray-500), but clearly
-// legible in screenshots — settles "is the phone running the new bundle?"
-// disputes instantly (cached PWA/Safari/WeChat webview all look identical).
-// Bump this whenever a phone-side rendering fix needs verification.
-const BUILD = 'b7';
-
 export function TopBar() {
   const { logout } = useAuth();
   const user = useUser();
@@ -37,9 +31,6 @@ export function TopBar() {
       <div className="h-12 md:h-14 flex items-center justify-between px-4 md:px-6">
         <h1 className="text-base md:text-lg font-semibold text-gray-100">
           LedgerMind
-          <span className="ml-1.5 text-[10px] font-normal font-mono text-gray-500 select-none align-middle">
-            {BUILD}
-          </span>
         </h1>
         <div className="flex items-center gap-2 md:gap-4 min-w-0">
           <LedgerSwitcher />

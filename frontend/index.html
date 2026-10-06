@@ -8,6 +8,9 @@
     <meta name="theme-color" content="#0F172A" />
     <link rel="icon" href="/favicon.ico" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Install contract for manifest-requiring browsers (Android Chrome,
+         pre-iOS-26 Safari); iOS 26+ installs without one. -->
+    <link rel="manifest" href="/manifest.json" />
     <meta name="apple-mobile-web-app-title" content="LedgerMind" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <!-- Apply theme class before first paint to avoid a flash of the wrong mode.
