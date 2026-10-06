@@ -22,7 +22,11 @@ const links = [
 export function Sidebar() {
   return (
     <aside className="hidden md:flex w-56 inset-y-0 bg-surface border-r border-border flex-col fixed left-0">
-      <div className="p-4 text-xl font-bold border-b border-border">💰 LedgerMind</div>
+      {/* Mirrors the TopBar structure (fixed h-14 bar + border on the container):
+       * border-box would take the 1px out of h-14 and put this line a pixel high */}
+      <div className="border-b border-border">
+        <div className="flex h-14 items-center px-4 text-xl font-bold">💰 LedgerMind</div>
+      </div>
       <nav className="flex-1 p-2 space-y-1">
         {links.map((l) => {
           const Icon = l.icon;

@@ -88,4 +88,15 @@ describe('TopBar', () => {
       expect(b.className).not.toContain('text-gray-600');
     }
   });
+
+  // The Sidebar brand row mirrors this bar's height (h-14) so the two
+  // border-b dividers stay collinear — change one without the other and they step.
+  it('pins the bar height the Sidebar brand row mirrors (divider alignment)', () => {
+    renderTopBar();
+    const bar = document.querySelector('header > div') as HTMLElement;
+    expect(bar.className).toContain('md:h-14');
+    // the border belongs to the header, outside the fixed-height bar
+    expect(bar.className).not.toMatch(/\bborder-b\b/);
+    expect(document.querySelector('header')?.className).toMatch(/\bborder-b\b/);
+  });
 });
