@@ -298,3 +298,37 @@ describe('Chat HITL clarify options', () => {
     expect(JSON.parse(chats[1].init.body as string).text).toBe('汇丰银行');
   });
 });
+
+/**
+ * Regression (desktop layout): the whole rail+dialog block used to sit in a
+ * max-w-5xl mx-auto container, so on wide screens the history rail drifted
+ * far away from the app sidebar. The rail must hug the sidebar (no centered
+ * outer wrapper) while the dialog column centers itself in the leftover
+ * space with the same max width it had before (5xl minus rail minus gap).
+ */
+describe('Chat desktop layout', () => {
+  it('keeps the history rail flush left and centers the dialog column', async () => {
+    installFetchStub();
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('How can I help you today?');
+    const rail = container.querySelector('aside')!;
+    expect(rail.textContent).toContain('历史会话');
+
+    const root = rail.parentElement!;
+    // centered outer wrapper is what pushed the rail away from the sidebar
+    expect(root.className).not.toContain('max-w-5xl');
+    expect(root.className).not.toContain('mx-auto');
+
+    const dialog = rail.nextElementSibling as HTMLElement;
+    expect(dialog.textContent).toContain('AI Assistant');
+    // dialog centers itself in the space left of/right of the rail
+    expect(dialog.className).toContain('flex-1');
+    expect(dialog.className).toContain('mx-auto');
+    expect(dialog.className).toContain('max-w-[51rem]');
+  });
+});

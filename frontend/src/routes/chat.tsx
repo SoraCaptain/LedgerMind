@@ -643,7 +643,7 @@ export function Chat() {
   };
 
   return (
-    <div className="flex h-full max-w-5xl mx-auto relative md:gap-4">
+    <div className="flex h-full relative md:gap-4">
       {/* ── Session sidebar (desktop) — one entry per day with messages ── */}
       <aside className="hidden md:flex w-48 flex-shrink-0 flex-col gap-1 overflow-y-auto pr-2 border-r border-border">
         <div className="flex items-center gap-1.5 px-2 pt-1 pb-2 text-xs font-medium text-gray-500 uppercase tracking-wide select-none">
@@ -656,7 +656,7 @@ export function Chat() {
         )}
       </aside>
 
-      <div className="flex flex-col h-full flex-1 min-w-0 relative">
+      <div className="flex flex-col h-full flex-1 min-w-0 relative max-w-[51rem] mx-auto">
       {/* ── Header ─────────────────────────────────────────────── */}
       <div className="flex items-center justify-between mb-4 flex-shrink-0">
         <div className="flex items-center gap-2 md:gap-3">
