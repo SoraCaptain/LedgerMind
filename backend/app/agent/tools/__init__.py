@@ -1,4 +1,5 @@
 """Agent native tools — all exports for ToolRegistry."""
+from app.agent.tools.analysis_tools import find_duplicates_tool
 from app.agent.tools.transactions_tools import (
     record_transaction,
     query_transactions,
@@ -38,6 +39,7 @@ from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_to
 
 __all__ = [
     "record_transaction",
+    "find_duplicates_tool",
     "query_transactions",
     "update_transaction",
     "delete_transaction",

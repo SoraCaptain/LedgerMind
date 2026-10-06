@@ -11,6 +11,7 @@ from app.agent.graphs.resolvers import (
 )
 from app.agent.graphs.utils import _parse_txn_date, merge_resume_fields
 from app.agent.state import LedgerGraphState
+from app.agent.tools.analysis_tools import find_duplicates_tool
 from app.agent.tools.transactions_tools import (
     _compute_base,
     _get_session,
@@ -62,6 +63,19 @@ def _switch_active_ledger(uid, target: dict) -> None:
             db.commit()
     finally:
         db.close()
+
+
+def _dup_warning(tx: Transaction, uid) -> str:
+    """Double-send warning for a just-recorded txn. The record has already
+    succeeded — a check failure must stay silent, never eat the reply."""
+    try:
+        r = json.loads(find_duplicates_tool.invoke({"tx_id": tx.id, "user_id": uid}))
+        dups = r.get("duplicates") or []
+        if dups:
+            return f"\n⚠️ 与交易 #{dups[0]['tx_id']} 疑似重复发送（若确为两笔请忽略）"
+    except Exception:
+        return ""
+    return ""
 
 
 def _account_options(state: LedgerGraphState, data: dict) -> list[dict]:
@@ -331,6 +345,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"
         reply += cat_warning
+        reply += _dup_warning(tx, state.get("user_id"))
         # A mismatch-flow ledger switch moved the active ledger — propagate
         # the new one into the graph state so the runtime response (and the
         # frontend's cached active ledger) follows.
