@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Eval the intent-classifier quality/latency of candidate LLM endpoints.
 
-Runs 20 realistic LedgerMind cases (simple bookkeeping / tricky parsing /
+Runs 23 realistic LedgerMind cases (simple bookkeeping / tricky parsing /
 HITL resume-merge / mixed language / nonsense) through the REAL
 intent_classifier_node and scores intent + field extraction leniently.
 
@@ -115,6 +115,11 @@ CASES = [
        fields=[("amount", lambda v: num_close(v, 120)), ("currency", lambda v: cur_eq(v, "HKD")),
                ("account", lambda v: in_set(v, ["cash", "现金"]))]),
     D(id="nonsense", text="明天会下雨吗", intent="help", fields=[]),
+    # analysis intent: composable/calc questions vs simple summaries
+    D(id="analysis-compare", text="这个月和上个月哪个分类花得多", intent="analysis", fields=[]),
+    D(id="analysis-forecast", text="按现在的速度月底会花多少", intent="analysis", fields=[]),
+    D(id="analysis-guard-summary", text="这个月花了多少", intent="report_summary",
+       fields=[("period", lambda v: v == "month")]),
 ]
 
 

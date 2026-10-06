@@ -1,0 +1,91 @@
+"""Analyst node — hand-rolled LLM tool-calling loop over read-only analysis
+tools. langgraph 0.1.5 predates the built-in interrupt/Command loop style, so
+this mirrors the manual HITL pattern: invoke → execute tool_calls → feed
+ToolMessages back → repeat until a content-only answer or the round cap.
+
+Security: user_id/ledger_id are injected server-side at dispatch (LLM-supplied
+ids are overridden — the update_or_delete_node "identity goes last"
+precedent), and only READONLY_ANALYSIS_TOOLS + calculator are ever bound, so
+the LLM structurally cannot mutate anything.
+"""
+
+import json
+from datetime import datetime
+from typing import Any
+
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+
+from app.agent.local_models import get_text_llm
+from app.agent.state import LedgerGraphState
+from app.agent.tools.analysis_tools import READONLY_ANALYSIS_TOOLS
+from app.agent.tools.utility_tools import calculator_tool
+
+# hard cap on LLM↔tool round trips — a runaway loop must terminate with a
+# useful message, not a token firehose
+MAX_TOOL_ROUNDS = 4
+
+ANALYSIS_TOOLS = [*READONLY_ANALYSIS_TOOLS, calculator_tool]
+
+_TOOL_MAP = {t.name: t for t in ANALYSIS_TOOLS}
+
+ANALYST_SYSTEM = """你是 LedgerMind 记账助手的财务分析师，通过只读分析工具回答用户的分析类问题。今天是 {today}。
+
+规则：
+- 任何金额、笔数、预算、汇总数字必须来自工具调用结果；不调用工具就不得报任何统计数据
+- 相对时间（本月/上个月/上上月）按上面的今天换算成 YYYYMM 再调工具
+- user_id/ledger_id 由系统自动注入，绝不向用户索要，也绝不自己编造
+- 对比/趋势/预测类问题先调工具拿数据（如 compare_periods、spend_forecast），再下结论
+- 纯算术（AA 均摊、百分比、加总）用 calculator，不要心算
+- 回答用中文，金额保留 2 位小数并带货币码；结论直接、简短，先答案后细节
+- 你只能分析，不能记账或修改任何数据；用户要记账时提醒直接说「记 XX 元」
+- 数据不够就直说缺什么，不要猜"""
+
+
+def _run_analysis_tool(tc: dict[str, Any], user_id, ledger_id) -> str:
+    """Execute one LLM tool call with server-side identity. Returns the tool's
+    JSON string (or an error JSON) — never raises into the loop."""
+    tool = _TOOL_MAP.get(tc.get("name", ""))
+    if tool is None:
+        return json.dumps({"error": f"unknown tool {tc.get('name')!r}"}, ensure_ascii=False)
+    try:
+        args = dict(tc.get("args") or {})
+        # identity ALWAYS wins over LLM-supplied values
+        if "user_id" in tool.args:
+            args["user_id"] = user_id
+        if "ledger_id" in tool.args:
+            args["ledger_id"] = ledger_id
+        return tool.invoke(args)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+async def analyst_node(state: LedgerGraphState) -> dict:
+    user_id = state.get("user_id")
+    ledger_id = state.get("current_ledger_id")
+    llm = get_text_llm(temperature=0).bind_tools(ANALYSIS_TOOLS)
+    system = ANALYST_SYSTEM.format(
+        today=datetime.utcnow().strftime("%Y-%m-%d"),
+    )
+    messages: list = [
+        SystemMessage(content=system),
+        HumanMessage(content=state.get("text", "")),
+    ]
+    resp = None
+    for _ in range(MAX_TOOL_ROUNDS):
+        resp = await llm.ainvoke(messages)
+        calls = getattr(resp, "tool_calls", None) or []
+        if not calls:
+            break
+        messages.append(resp)
+        for i, tc in enumerate(calls):
+            messages.append(
+                ToolMessage(content=_run_analysis_tool(tc, user_id, ledger_id),
+                            # disambiguate parallel same-tool calls when the
+                            # backend omitted ids — duplicate tool_call_ids
+                            # are rejected by the next request
+                            tool_call_id=tc.get("id") or f"{tc.get('name', 'tool')}-{i}")
+            )
+    else:
+        return {"reply": "分析轮次已达上限，请把问题拆得更具体一些（例如先问某个月、某个分类）。"}
+    reply = (getattr(resp, "content", "") or "").strip()
+    return {"reply": reply or "（分析无结果，请换个问法）"}

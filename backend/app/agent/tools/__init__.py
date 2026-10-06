@@ -1,5 +1,13 @@
 """Agent native tools — all exports for ToolRegistry."""
-from app.agent.tools.analysis_tools import find_duplicates_tool, suggest_category_tool
+from app.agent.tools.analysis_tools import (
+    find_duplicates_tool,
+    suggest_category_tool,
+    monthly_summary_tool,
+    compare_periods_tool,
+    spend_forecast_tool,
+    find_recurring_tool,
+    READONLY_ANALYSIS_TOOLS,
+)
 from app.agent.tools.transactions_tools import (
     record_transaction,
     query_transactions,
@@ -41,11 +49,18 @@ from app.agent.tools.budget_tools import (
     recommend_category_split_tool,
 )
 from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
+from app.agent.tools.utility_tools import calculator_tool
 
 __all__ = [
     "record_transaction",
     "find_duplicates_tool",
     "suggest_category_tool",
+    "monthly_summary_tool",
+    "compare_periods_tool",
+    "spend_forecast_tool",
+    "find_recurring_tool",
+    "calculator_tool",
+    "READONLY_ANALYSIS_TOOLS",
     "query_transactions",
     "update_transaction",
     "delete_transaction",

@@ -1,17 +1,25 @@
 """Analysis tools — read-only aggregations over transaction history.
 
-Unlike the CRUD tools these never mutate state; Phase 2's analyst node will
-bind this set to the LLM, so every addition here must stay read-only."""
+Unlike the CRUD tools these never mutate state. The analyst node binds
+READONLY_ANALYSIS_TOOLS to the LLM; user_id/ledger_id are injected
+SERVER-SIDE at dispatch (LLM-supplied ids are overridden) so a tool call can
+never scope or cross another user's data."""
 
 import json
-from datetime import timedelta
+import statistics
+from datetime import datetime, timedelta
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models.transaction import Transaction
+from app.models.account import Account
+from app.models.budget import Budget
+from app.models.category import Category
+from app.models.ledger import Ledger
+from app.models.transaction import Transaction, TransactionType
 from app.services.suggestions import strong_suggestion, suggest_category
 
 # A double-send lands seconds after its twin; anything at least this many
@@ -115,3 +123,304 @@ def suggest_category_tool(
         return json.dumps({"error": str(e)})
     finally:
         db.close()
+
+
+# ── period aggregation (shared by summary / compare / forecast) ──
+
+def _month_bounds(month: str) -> tuple[datetime, datetime]:
+    """(start, end_exclusive) for a "YYYYMM" month, naive UTC."""
+    try:
+        start = datetime.strptime(month, "%Y%m")
+    except ValueError as e:
+        raise ValueError(f"month must be YYYYMM, got {month!r}") from e
+    if start.month == 12:
+        end = start.replace(year=start.year + 1, month=1)
+    else:
+        end = start.replace(month=start.month + 1)
+    return start, end
+
+
+def _expense_by(
+    db: Session, ledger_id: int, start: datetime, end: datetime, group_by: str
+) -> list[tuple[str, float, int]]:
+    """Expense sums in ledger base currency grouped by category or account
+    name, off-book payers excluded (not the user's spending — mirrors the
+    report nodes). Returns [(name, amount, count)] sorted by amount desc."""
+    if group_by == "account":
+        dimension = Account.name
+        q = (
+            db.query(dimension, func.sum(Transaction.base_amount), func.count(Transaction.id))
+            .join(Account, Transaction.account_id == Account.id)
+        )
+    else:
+        dimension = Category.name
+        q = (
+            db.query(dimension, func.sum(Transaction.base_amount), func.count(Transaction.id))
+            .join(Account, Transaction.account_id == Account.id)
+            .outerjoin(Category, Transaction.category_id == Category.id)
+        )
+    rows = (
+        q.filter(
+            Transaction.ledger_id == ledger_id,
+            Transaction.type == TransactionType.expense,
+            Transaction.txn_date >= start,
+            Transaction.txn_date < end,
+            Account.off_book.is_(False),
+        )
+        .group_by(dimension)
+        .all()
+    )
+    out = [(name or "其它", float(amt or 0), cnt) for name, amt, cnt in rows]
+    return sorted(out, key=lambda r: -r[1])
+
+
+def _ledger_currency(db: Session, ledger_id: int) -> str:
+    ledger = db.get(Ledger, ledger_id)
+    return (ledger.currency if ledger else "") or ""
+
+
+@tool
+def monthly_summary_tool(
+    user_id: int,
+    ledger_id: int,
+    month: str,
+    group_by: str = "category",
+    config: RunnableConfig | None = None,
+) -> str:
+    """Expense breakdown of one calendar month, grouped by category or account.
+
+    Amounts are in the ledger's base currency; off-book payers (company
+    cards) are excluded and reported separately.
+
+    Args:
+        user_id: Injected server-side by the analyst node — LLM values are overridden.
+        ledger_id: Injected server-side by the analyst node.
+        month: "YYYYMM", e.g. "202610".
+        group_by: "category" (default) or "account".
+
+    Returns:
+        JSON {"month", "group_by", "currency", "expense_total", "income_total",
+        "count", "off_book_expense", "groups": [{"name", "amount", "count"}]}.
+    """
+    db = _sess()
+    try:
+        start, end = _month_bounds(month)
+        group_by = group_by if group_by in ("category", "account") else "category"
+        groups = _expense_by(db, ledger_id, start, end, group_by)
+        off_book_ids = {
+            a.id for a in db.query(Account)
+            .filter(Account.user_id == user_id, Account.off_book.is_(True)).all()
+        }
+        inc = exp = off_book = 0.0
+        cnt = 0
+        for t in db.query(Transaction).filter(
+            Transaction.ledger_id == ledger_id,
+            Transaction.txn_date >= start,
+            Transaction.txn_date < end,
+        ).all():
+            if t.account_id in off_book_ids:
+                if t.type == TransactionType.expense:
+                    off_book += float(t.base_amount)
+                continue
+            cnt += 1
+            if t.type == TransactionType.expense:
+                exp += float(t.base_amount)
+            elif t.type == TransactionType.income:
+                inc += float(t.base_amount)
+        return json.dumps({
+            "month": month, "group_by": group_by, "currency": _ledger_currency(db, ledger_id),
+            "expense_total": round(exp, 2), "income_total": round(inc, 2),
+            "count": cnt, "off_book_expense": round(off_book, 2),
+            "groups": [{"name": n, "amount": round(a, 2), "count": c} for n, a, c in groups],
+        }, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def compare_periods_tool(
+    user_id: int,
+    ledger_id: int,
+    month_a: str,
+    month_b: str,
+    group_by: str = "category",
+    config: RunnableConfig | None = None,
+) -> str:
+    """Month-over-month comparison, grouped by category or account: amount in
+    each month and the delta. Positive delta = month_b spent MORE than month_a.
+
+    Args:
+        user_id: Injected server-side by the analyst node.
+        ledger_id: Injected server-side by the analyst node.
+        month_a: Baseline month "YYYYMM".
+        month_b: Comparison month "YYYYMM".
+        group_by: "category" (default) or "account".
+
+    Returns:
+        JSON {"month_a", "month_b", "currency", "rows": [{"name", "a", "b",
+        "delta", "pct"}]} sorted by |delta| desc.
+    """
+    db = _sess()
+    try:
+        group_by = group_by if group_by in ("category", "account") else "category"
+        a = {n: amt for n, amt, _c in _expense_by(db, ledger_id, *_month_bounds(month_a), group_by)}
+        b = {n: amt for n, amt, _c in _expense_by(db, ledger_id, *_month_bounds(month_b), group_by)}
+        rows = []
+        for name in sorted(set(a) | set(b), key=lambda n: -abs(b.get(n, 0) - a.get(n, 0))):
+            va, vb = a.get(name, 0.0), b.get(name, 0.0)
+            delta = vb - va
+            rows.append({"name": name, "a": round(va, 2), "b": round(vb, 2),
+                         "delta": round(delta, 2),
+                         "pct": round(delta / va * 100, 1) if va else None})
+        return json.dumps({
+            "month_a": month_a, "month_b": month_b,
+            "currency": _ledger_currency(db, ledger_id), "rows": rows,
+        }, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+@tool
+def spend_forecast_tool(
+    user_id: int, ledger_id: int, config: RunnableConfig | None = None
+) -> str:
+    """Run-rate projection for the CURRENT calendar month: per-category
+    forecast = spent-so-far / day-of-month * days-in-month, checked against
+    the month's budget. "overspend_risk" is true when the forecast exceeds the
+    limit (null when no budget is set for that scope).
+
+    Args:
+        user_id: Injected server-side by the analyst node.
+        ledger_id: Injected server-side by the analyst node.
+
+    Returns:
+        JSON {"month", "currency", "day_of_month", "days_in_month",
+        "categories": [{"name", "spent", "forecast", "budget", "overspend_risk"}],
+        "total": {"spent", "forecast", "budget", "overspend_risk"}}.
+    """
+    db = _sess()
+    try:
+        now = datetime.utcnow()
+        month = now.strftime("%Y%m")
+        start, end = _month_bounds(month)
+        days_in_month = (end - start).days
+        day_of_month = max(1, now.day)
+        groups = _expense_by(db, ledger_id, start, end, "category")
+        budget = (
+            db.query(Budget)
+            .filter(Budget.user_id == user_id, Budget.ledger_id == ledger_id, Budget.period == month)
+            .first()
+        )
+        cat_limits = dict(budget.per_category_limits or {}) if budget else {}
+        total_limit = float(budget.total_limit) if budget and budget.total_limit is not None else None
+
+        def forecast(spent: float) -> float:
+            return spent / day_of_month * days_in_month
+
+        cats = []
+        for name, spent, _c in groups:
+            limit = cat_limits.get(name)
+            fc = forecast(spent)
+            cats.append({"name": name, "spent": round(spent, 2), "forecast": round(fc, 2),
+                         "budget": float(limit) if limit is not None else None,
+                         "overspend_risk": (fc > float(limit)) if limit is not None else None})
+        total_spent = sum(g[1] for g in groups)
+        total_fc = forecast(total_spent)
+        return json.dumps({
+            "month": month, "currency": _ledger_currency(db, ledger_id),
+            "day_of_month": day_of_month, "days_in_month": days_in_month,
+            "categories": cats,
+            "total": {"spent": round(total_spent, 2), "forecast": round(total_fc, 2),
+                      "budget": total_limit,
+                      "overspend_risk": (total_fc > total_limit) if total_limit is not None else None},
+        }, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+# recurring-payment detection: consecutive gaps must stay inside this day
+# window around a monthly cadence, amounts within this share of the median
+_RECURRING_GAP_DAYS = (25, 35)
+_RECURRING_AMOUNT_TOL = 0.10
+
+
+@tool
+def find_recurring_tool(
+    user_id: int, ledger_id: int, months: int = 6, config: RunnableConfig | None = None
+) -> str:
+    """Find subscription-like recurring payments in the ledger's recent
+    history: same merchant + same currency, amounts within 10% of the group
+    median, consecutive purchases 25-35 days apart, at least twice.
+
+    Args:
+        user_id: Injected server-side by the analyst node.
+        ledger_id: Injected server-side by the analyst node.
+        months: Lookback window in months (default 6).
+
+    Returns:
+        JSON {"recurring": [{"merchant", "count", "median_amount", "currency",
+        "last_date", "monthly_estimate"}]} sorted by monthly cost desc.
+    """
+    db = _sess()
+    try:
+        lookback = datetime.utcnow() - timedelta(days=30 * max(1, months))
+        txs = (
+            db.query(Transaction)
+            .filter(
+                Transaction.ledger_id == ledger_id,
+                Transaction.type == TransactionType.expense,
+                Transaction.txn_date >= lookback,
+                Transaction.merchant.isnot(None),
+            )
+            .order_by(Transaction.txn_date.asc())
+            .all()
+        )
+        groups: dict[tuple[str, str], list[Transaction]] = {}
+        for t in txs:
+            if not (t.merchant or "").strip():
+                continue  # empty merchant is not a recurring identity
+            groups.setdefault(((t.merchant or "").strip().lower(), t.currency), []).append(t)
+
+        recurring = []
+        for (_merchant, currency), rows in groups.items():
+            if len(rows) < 2:
+                continue
+            amounts = [float(r.original_amount) for r in rows]
+            med = statistics.median(amounts)
+            if med and any(abs(a - med) / abs(med) > _RECURRING_AMOUNT_TOL for a in amounts):
+                continue
+            gaps = [(rows[i + 1].txn_date - rows[i].txn_date).days for i in range(len(rows) - 1)]
+            if not gaps or any(not (_RECURRING_GAP_DAYS[0] <= g <= _RECURRING_GAP_DAYS[1]) for g in gaps):
+                continue
+            recurring.append({
+                "merchant": rows[0].merchant,
+                "count": len(rows),
+                "median_amount": round(med, 2),
+                "currency": currency,
+                "last_date": rows[-1].txn_date.date().isoformat(),
+                "monthly_estimate": round(med, 2),
+            })
+        recurring.sort(key=lambda r: -r["monthly_estimate"])
+        return json.dumps({"recurring": recurring}, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    finally:
+        db.close()
+
+
+# The analyst node binds exactly this set — additions must stay read-only;
+# CRUD tools never belong here
+READONLY_ANALYSIS_TOOLS = [
+    find_duplicates_tool,
+    suggest_category_tool,
+    monthly_summary_tool,
+    compare_periods_tool,
+    spend_forecast_tool,
+    find_recurring_tool,
+]

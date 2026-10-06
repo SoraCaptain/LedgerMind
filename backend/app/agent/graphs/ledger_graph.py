@@ -23,6 +23,7 @@ from app.agent.graphs.nodes.accounts import (
     tool_node,
     update_account_node,
 )
+from app.agent.graphs.nodes.analyst import analyst_node
 from app.agent.graphs.nodes.ledgers import (
     create_ledger_node,
     delete_ledger_node,
@@ -59,6 +60,7 @@ __all__ = [
     "build_ledger_graph",
     "INTENT_PROMPT",
     "intent_classifier_node",
+    "analyst_node",
     "record_transaction_node",
     "query_transactions_node",
     "update_or_delete_node",

@@ -56,6 +56,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 22. query_accounts → {{"action":"list|types|balance","account":"","type":"","name_contains":"","min_balance":null,"max_balance":null}}  (用户想查询/浏览自己的账户或账户元信息时触发。action=types：问可以添加哪些类型的账户；action=list：列出自己的账户，可用条件过滤：type（信用卡→credit_card、借记卡→debit_card、储蓄卡→savings_card、支付宝→alipay、微信→wechat、现金→cash、银行→bank、投资→investment、其他→other）、name_contains（名称模糊匹配）、min_balance/max_balance（余额范围，基准货币）；action=balance：查某个账户的余额，如「支付宝余额多少」「招商银行还剩多少钱」，account填账户名（支持模糊），用户没提具体账户时留空。用户没提的条件必须留空/null)
 
 23. delete_account → {{"name":"账户名"}}  (用户想删除/移除某个支付账户时触发，如「删除支付宝账户」。注意与删除账本(delete_ledger)、删除单笔交易(update_or_delete_transaction)区分。删除账户是高危操作，系统会另行确认，name填用户提到的账户名（可模糊）)
+24. analysis → {{}}  (自由分析/对比/趋势/预测/挖掘/计算类问题——需要组合多个数据或经过计算才能回答，如「这个月和上个月哪个分类花得多」「按现在的速度月底会花多少」「我有哪些订阅」「帮我算一下AA每人多少」。注意边界：单纯问「本月/今天花了多少」是report_summary，「上个月的报告」是report_period，只有需要对比、预测、找规律、或纯计算时才用analysis)
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 
