@@ -12,7 +12,7 @@ from app.agent.config import settings as agent_settings
 from app.agent.graphs.ledger_graph import build_ledger_graph
 from app.agent.graphs.resolvers import _resolve_category
 from app.agent.memory.memory_manager import MemoryManager
-from app.agent.observability import get_tracing_handler
+from app.agent.observability import trace_span
 from app.agent.tools.tool_registry import ToolRegistry
 from app.agent.tools.transactions_tools import update_transaction
 from app.database import SessionLocal
@@ -157,16 +157,12 @@ class LedgerGraphRuntime:
         return mem
 
     async def _invoke(self, state: dict, user_id: int, sender: str | None) -> dict:
-        """Run the graph with a per-call tracing handler as a langgraph
-        callback, then shut its langfuse client down: the handler and its
-        consumer threads live exactly as long as this invocation."""
-        handler = get_tracing_handler(user_id, sender=sender)
-        try:
-            config = {"callbacks": [handler]} if handler else None
+        """Run the graph; when tracing is enabled, the invocation runs inside
+        an enclosing Langfuse observation with propagated attributes so every
+        child observation carries user/session (see observability.tracing
+        for the v4 delivery contract)."""
+        with trace_span(user_id, sender=sender) as config:
             return await self.app.ainvoke(state, config=config)
-        finally:
-            if handler:
-                await asyncio.to_thread(handler.langfuse.shutdown)
 
     async def chat(
         self,

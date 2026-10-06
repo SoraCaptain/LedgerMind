@@ -1,5 +1,5 @@
 """Langfuse tracing — optional callback handler wired into graph invocations."""
 
-from app.agent.observability.tracing import get_tracing_handler
+from app.agent.observability.tracing import shutdown_tracing, trace_span
 
-__all__ = ["get_tracing_handler"]
+__all__ = ["shutdown_tracing", "trace_span"]

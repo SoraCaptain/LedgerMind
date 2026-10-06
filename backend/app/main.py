@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import AsyncGenerator
@@ -29,6 +30,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         logger.warning("agent_runtime_init_failed", error=str(exc))
     logger.info("ledgermind_ready")
     yield
+    # Flush pending Langfuse spans and reap the client's background threads
+    # (shutdown joins exporter queues — off the event loop)
+    from app.agent.observability import shutdown_tracing
+
+    await asyncio.to_thread(shutdown_tracing)
     logger.info("ledgermind_shutdown")
 
 

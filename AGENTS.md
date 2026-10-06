@@ -32,7 +32,7 @@ app/agent/
 ├── skills/                 # BaseSkill + SkillRegistry
 ├── mcp_clients/            # Vision MCP bridge (stub)
 ├── mcp_servers/            # Vision bridge FastMCP server (stub)
-└── observability/          # tracing.py — Langfuse CallbackHandler factory（v2, ENABLE_LANGFUSE 开关）
+└── observability/          # tracing.py — Langfuse v4（OTel）trace_config 工厂：全局单例 client + per-call handler，`langfuse_*` metadata 键传播；shutdown 后进程内不可复活
 ```
 
 Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`).
