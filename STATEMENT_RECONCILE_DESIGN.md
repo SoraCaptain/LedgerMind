@@ -54,6 +54,8 @@ PDF 文件
 
 依赖：`uv add pymupdf`（AGPL——自托管个人项目无分发，可用；若介意换 pypdfium2 Apache-2.0，API 稍糙）。
 
+**托管推理模型注意**（实测 deepseek-flash）：thinking 不关会吃光 token 预算（finish=length 且可见输出 0 字节，重跑结果随机）——抽取请求需带 `thinking: {"type": "disabled"}`（或 `reasoning_effort: "none"`）；本地 vLLM 对应用 `chat_template_kwargs.enable_thinking=false`（现有 OCR_SKIP_THINKING 机制）。
+
 ### 3.1 STATEMENT_EXTRACTION_PROMPT（prompts.py）
 
 输出 schema（单 JSON，**逐行转录，禁止汇总/跳行/并单**）：

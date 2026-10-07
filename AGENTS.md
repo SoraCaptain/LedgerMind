@@ -35,7 +35,7 @@ app/agent/
 └── observability/          # tracing.py — Langfuse v4（OTel）trace_config 工厂：全局单例 client + per-call handler，`langfuse_*` metadata 键传播；shutdown 后进程内不可复活
 ```
 
-Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`).
+Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`). Chat accepts `file_path` (statement PDF) alongside `image_path` (receipt) — a PDF deterministically routes to the reconcile intent (`nodes/statements.py`, design in `STATEMENT_RECONCILE_DESIGN.md`): `services/pdf_extract.py` (text layer via pymupdf `sort=True`, scanned fallback to per-page OCR, password HITL) → LLM extraction → `services/reconciliation.py` (normalize + tier-1 greedy match + six confirm-gated mismatch kinds) → report → action round (序号补记 / 改A / 删B / 填C / 忽略) — every data change requires user confirmation. Eyeball tool: `cd backend && uv run python scripts/inspect_statement.py <file.pdf>`.
 
 ### HITL mechanism
 
@@ -173,6 +173,11 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |
 | `LANGFUSE_HOST` | (empty) | Langfuse server 地址；空 = https://cloud.langfuse.com |
 | `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
+| `RECONCILE_DATE_BUFFER_DAYS` | 2 | 对账匹配日期窗口（有交易日的条目） |
+| `RECONCILE_POST_DATE_BUFFER_DAYS` | 5 | 仅过账日条目的宽窗口（过账滞后容差） |
+| `RECONCILE_MAX_ENTRIES` | 100 | 单份月结单条目上限 |
+| `RECONCILE_MAX_PAGES` | 12 | 扫描版逐页 OCR 页数上限 |
+| `MERCHANT_FUZZY_THRESHOLD` | 0.6 | 记错配对的商户模糊阈值 |
 | `ANALYST_MAX_TOOL_ROUNDS` | 8 | 分析节点工具调用轮数上限（只在 LLM 持续调工具时生效，简单问题首轮即出；同参数重复调用会提前断路） |
 | `SECRET_KEY` | (empty) | Auth token HMAC key；空 = 随机生成，重启后 token 全失效（生产必设） |
 | `ENABLE_SIGNAL_WEBHOOK` | false | 挂载 `/api/v1/webhook/signal`；默认关（公网部署）。Jetson compose 里显式设 1 |
