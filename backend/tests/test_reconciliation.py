@@ -303,3 +303,330 @@ def test_out_of_period_entry_flagged():
     ]))
     assert res.entries[0].out_of_period
     assert not res.entries[1].out_of_period
+
+
+# ═════════════════════ match_statement (step 2b) ════════════════════════════
+
+from datetime import datetime  # noqa: E402
+
+from app.models.account import Account, AccountType  # noqa: E402
+from app.models.transaction import Transaction  # noqa: E402
+from app.services.reconciliation import match_statement  # noqa: E402
+
+UID = 1  # seeded test user
+
+
+def _mk_account(db, name, currency="HKD", atype=AccountType.credit_card):
+    acc = Account(user_id=UID, name=name, type=atype, default_currency=currency)
+    db.add(acc)
+    db.flush()
+    return acc.id
+
+
+def _mk_txn(db, account_id, *, type="expense", amount="128.00", currency="HKD",
+            date="2026-09-28", merchant="", title=""):
+    tx = Transaction(
+        user_id=UID, ledger_id=1, account_id=account_id, type=type,
+        original_amount=Decimal(amount), currency=currency,
+        base_amount=Decimal(amount), base_currency=currency,
+        txn_date=datetime.fromisoformat(date), merchant=merchant, title=title,
+    )
+    db.add(tx)
+    db.flush()
+    return tx.id
+
+
+def _stmt(entries, doc_type="credit_card_statement"):
+    return normalize_statement_entries(_ext(entries, doc_type=doc_type))
+
+
+def test_exact_match_with_two_day_buffer(db):
+    acc = _mk_account(db, "Red")
+    t_same = _mk_txn(db, acc, amount="128.00", date="2026-09-28")
+    t_edge = _mk_txn(db, acc, amount="49.25", date="2026-09-26")
+    t_far = _mk_txn(db, acc, amount="29.32", date="2026-09-25")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "W"},
+        {"trade_date": "2026-09-28", "raw_amount": "49.25", "merchant": "W"},
+        {"trade_date": "2026-09-28", "raw_amount": "29.32", "merchant": "W"},
+    ]), stmt_account_id=acc)
+
+    matched_ids = {p.txn.id for p in res.matched}
+    assert matched_ids == {t_same, t_edge}      # 2d in, 3d out
+    assert [e.amount for e in res.missing] == [Decimal("29.32")]
+
+
+def test_post_only_entry_uses_wide_window(db):
+    acc = _mk_account(db, "Red")
+    t5 = _mk_txn(db, acc, amount="500.00", date="2026-10-03")
+    _mk_txn(db, acc, amount="91.60", date="2026-10-04")
+
+    res = match_statement(db, UID, _stmt([
+        {"post_date": "2026-09-28", "raw_amount": "500.00", "merchant": "O"},
+        {"post_date": "2026-09-28", "raw_amount": "91.60", "merchant": "O"},
+    ]), stmt_account_id=acc)
+
+    assert {p.txn.id for p in res.matched} == {t5}   # 5d lag matches
+    assert len(res.missing) == 1                      # 6d lag does not
+
+
+def test_same_amount_greedy_one_to_one(db):
+    acc = _mk_account(db, "Red")
+    t_a = _mk_txn(db, acc, amount="5.37", date="2026-09-10", merchant="macaubus")
+    t_b = _mk_txn(db, acc, amount="5.37", date="2026-09-12", merchant="macaubus")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-10", "raw_amount": "5.37", "merchant": "AlipayHK*macaubus"},
+        {"trade_date": "2026-09-12", "raw_amount": "5.37", "merchant": "AlipayHK*macaubus"},
+    ]), stmt_account_id=acc)
+
+    assert {p.txn.id for p in res.matched} == {t_a, t_b}
+    assert not res.missing
+
+
+def test_direction_mismatch(db):
+    acc = _mk_account(db, "Red")
+    t = _mk_txn(db, acc, type="expense", amount="500.00", date="2026-09-15")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-15", "raw_amount": "500.00", "col_direction": "income",
+         "merchant": "REFUND"},
+    ]), stmt_account_id=acc)
+
+    (m,) = res.mismatches
+    assert m.kind == "direction"
+    assert m.txn.id == t
+    assert m.fix == {"type": "income"}
+
+
+def test_currency_mismatch(db):
+    acc = _mk_account(db, "Red")
+    t = _mk_txn(db, acc, amount="128.00", currency="CNY", date="2026-09-28")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "128.00", "currency": "HKD",
+         "merchant": "W"},
+    ]), stmt_account_id=acc)
+
+    (m,) = res.mismatches
+    assert m.kind == "currency"
+    assert m.fix == {"currency": "HKD"}
+
+
+def test_amount_mismatch_needs_merchant_evidence(db):
+    acc = _mk_account(db, "Red")
+    _mk_txn(db, acc, amount="182.00", date="2026-09-28", merchant="WECHAT PAY HK")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "WeChat Pay Hong Kong"},
+        {"trade_date": "2026-09-28", "raw_amount": "99.00", "merchant": "MTR"},
+    ]), stmt_account_id=acc)
+
+    (m,) = res.mismatches
+    assert m.kind == "amount"
+    assert m.fix == {"original_amount": Decimal("128.00")}
+    # no merchant overlap → no amount pairing, falls to missing
+    assert [e.amount for e in res.missing] == [Decimal("99.00")]
+
+
+def test_date_mismatch_requires_unique_candidate(db):
+    acc = _mk_account(db, "Red")
+    _mk_txn(db, acc, amount="250.00", date="2026-09-10", merchant="OCTOPUS CARDS LTD")
+    _mk_txn(db, acc, amount="250.00", date="2026-09-20", merchant="OCTOPUS CARDS LTD")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
+    ]), stmt_account_id=acc)
+
+    # two same-amount candidates outside the window (recurring top-ups) →
+    # no date-correction suggestion, stays missing
+    assert not res.mismatches
+    assert len(res.missing) == 1
+
+
+def test_date_mismatch_unique(db):
+    acc = _mk_account(db, "Red")
+    t = _mk_txn(db, acc, amount="250.00", date="2026-09-10", merchant="OCTOPUS CARDS LTD")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "Octopus Cards Ltd"},
+    ]), stmt_account_id=acc)
+
+    (m,) = res.mismatches
+    assert m.kind == "date"
+    assert m.txn.id == t
+    assert m.fix["txn_date"] == datetime(2026, 9, 28, 0, 0)
+
+
+def test_duplicate_detection(db):
+    acc = _mk_account(db, "Red")
+    _mk_txn(db, acc, amount="250.00", date="2026-09-28", merchant="OCTOPUS CARDS LTD")
+    t_dup = _mk_txn(db, acc, amount="250.00", date="2026-09-28", merchant="OCTOPUS CARDS LTD")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
+    ]), stmt_account_id=acc)
+
+    (m,) = res.mismatches
+    assert m.kind == "duplicate"
+    assert m.fix == {"delete": t_dup}
+
+
+def test_account_mismatch_demotion(db):
+    card = _mk_account(db, "Red")
+    wechat = _mk_account(db, "微信", atype=AccountType.wechat)
+    t_wrong = _mk_txn(db, wechat, amount="38.00", date="2026-09-28", title="西瓜")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "38.00", "merchant": "WECHAT PAY"},
+    ]), stmt_account_id=card)
+
+    (m,) = res.mismatches
+    assert m.kind == "account"
+    assert m.txn.id == t_wrong
+    assert m.fix == {"account_id": card}
+    assert not res.matched
+
+
+def test_reverse_diff_scoping_and_labels(db):
+    card = _mk_account(db, "Red")
+    other = _mk_account(db, "现金", atype=AccountType.cash)
+    _mk_txn(db, card, amount="10.00", date="2026-09-10")                 # plain
+    _mk_txn(db, card, amount="20.00", date="2026-09-27")                 # tail → next_statement
+    _mk_txn(db, card, amount="30.00", date="2026-08-28")                 # before period → boundary
+    _mk_txn(db, card, amount="40.00", date="2026-10-01")                 # after period → dropped
+    _mk_txn(db, other, amount="50.00", date="2026-09-10")                # other account → dropped
+    db.add(Transaction(
+        user_id=UID, ledger_id=1, account_id=card, type="transfer",
+        original_amount=Decimal("60.00"), currency="HKD",
+        base_amount=Decimal("60.00"), base_currency="HKD",
+        txn_date=datetime.fromisoformat("2026-09-10"),
+    ))                                                                    # transfer → dropped
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "W"},
+    ]), stmt_account_id=card)
+
+    labels = {t.amount: label for t, label in res.reverse_diff}
+    assert labels == {
+        Decimal("10.00"): "unmatched",
+        Decimal("20.00"): "next_statement",
+        Decimal("30.00"): "boundary",
+    }
+
+
+def test_suspect_entry_goes_uncertain_not_matched(db):
+    acc = _mk_account(db, "Red")
+    _mk_txn(db, acc, amount="70.00", date="2026-09-08")
+
+    res = match_statement(db, UID, _stmt([
+        # column says deposit, flag says DR → dir_conflict
+        {"trade_date": "2026-09-08", "raw_amount": "70.00",
+         "col_direction": "income", "flag": "DR", "merchant": "X"},
+    ]), stmt_account_id=acc)
+
+    assert not res.matched
+    reason = res.uncertain[0][1]
+    assert reason == "方向信号冲突"
+
+
+def test_enrichment_candidates(db):
+    acc = _mk_account(db, "Red")
+    _mk_txn(db, acc, amount="11.73", date="2026-09-11", merchant="", title="便利店")
+    _mk_txn(db, acc, amount="26.97", date="2026-09-11", merchant="7-11", title="")
+    _mk_txn(db, acc, amount="91.60", date="2026-09-18", merchant="SEVEN", title="")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-11", "raw_amount": "11.73", "merchant": "7-ELEVEN, HK"},
+        {"trade_date": "2026-09-11", "raw_amount": "26.97", "merchant": "7-ELEVEN, HK"},
+        {"trade_date": "2026-09-18", "raw_amount": "91.60", "merchant": ""},
+    ]), stmt_account_id=acc)
+
+    modes = {(c.txn.amount, c.mode) for c in res.enrichment}
+    assert modes == {(Decimal("11.73"), "fill"), (Decimal("26.97"), "note")}
+
+
+def test_no_period_marks_everything_uncertain(db):
+    res = match_statement(None, UID, normalize_statement_entries({
+        "doc_type": "bank_statement",
+        "statement_meta": {},
+        "entries": [{"raw_amount": "-10.00", "merchant": "X"}],
+    }))
+
+    assert res.uncertain[0][1] == "账期未知，无法圈定查询窗口"
+    assert not res.matched and not res.missing
+
+
+def test_no_double_reporting_in_reverse_diff(db):
+    card = _mk_account(db, "Red")
+    # consumed via a direction mismatch...
+    t_dir = _mk_txn(db, card, type="expense", amount="99.10", currency="HKD",
+                    date="2026-09-15")
+    # ...and merely referenced by a near-currency uncertain pairing
+    t_near = _mk_txn(db, card, amount="99.10", currency="CNY", date="2026-09-15")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-15", "raw_amount": "99.10", "col_direction": "income",
+         "merchant": "R"},
+        {"trade_date": "2026-09-15", "raw_amount": "99.00", "merchant": "S"},
+    ]), stmt_account_id=card)
+
+    assert [m.kind for m in res.mismatches] == ["direction"]
+    assert any("近似金额" in reason for _, reason in res.uncertain)
+    reverse_ids = {t.id for t, _ in res.reverse_diff}
+    assert t_dir not in reverse_ids and t_near not in reverse_ids
+
+
+def test_post_only_entry_with_lagged_same_amount_is_uncertain(db):
+    card = _mk_account(db, "Red")
+    _mk_txn(db, card, amount="250.00", date="2026-09-20", merchant="OCTOPUS CARDS LTD")
+
+    res = match_statement(db, UID, _stmt([
+        {"post_date": "2026-09-28", "raw_amount": "250.00",
+         "merchant": "OCTOPUS CARDS LTD"},
+    ]), stmt_account_id=card)
+
+    # 8d beyond the wide window, same amount inside the period — posting lag
+    # beyond expectation vs a real miss is ambiguous: uncertain, no suggestion
+    assert not res.matched and not res.mismatches and not res.missing
+    assert "滞后或漏记待确认" in res.uncertain[0][1]
+    assert not res.reverse_diff   # the cited txn must not double-report
+
+
+def test_direction_kind_requires_exact_amount(db):
+    card = _mk_account(db, "Red")
+    _mk_txn(db, card, type="expense", amount="499.00", date="2026-09-15")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-15", "raw_amount": "500.00", "col_direction": "income",
+         "merchant": "R"},
+    ]), stmt_account_id=card)
+
+    assert not res.mismatches           # near-equal opposite-type ≠ direction kind
+    assert len(res.missing) == 1
+
+
+def test_duplicate_kind_requires_merchant_similarity(db):
+    card = _mk_account(db, "Red")
+    _mk_txn(db, card, amount="250.00", date="2026-09-28", merchant="OCTOPUS CARDS LTD")
+    _mk_txn(db, card, amount="250.00", date="2026-09-28", merchant="STARBUCKS HK")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
+    ]), stmt_account_id=card)
+
+    assert not res.mismatches           # leftover same-amount but alien merchant stays
+    reverse_ids = {t.id for t, _ in res.reverse_diff}
+    assert len(reverse_ids) == 1        # only the starbucks row is unaccounted for
+
+
+def test_same_account_match_is_not_demoted(db):
+    card = _mk_account(db, "Red")
+    _mk_txn(db, card, amount="38.00", date="2026-09-28", title="西瓜")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "38.00", "merchant": "WECHAT PAY"},
+    ]), stmt_account_id=card)
+
+    assert len(res.matched) == 1 and not res.mismatches

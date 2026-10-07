@@ -13,11 +13,14 @@ card balance rising is new debt (expense).
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from app.models.transaction import Transaction
 
 # kind values that never take part in expense/income matching — repayment is
 # transfer semantics, fees/interest get their own handling (design §4)
@@ -340,3 +343,373 @@ def _infer_direction(entry: StmtEntry, delta: int, is_credit_card: bool,
     entry.type = primary
     if any(direction != primary for _, direction in signals):
         entry.dir_conflict = True
+
+
+# ═════════════════════════════ match layer (step 2b) ═════════════════════════
+
+
+@dataclass
+class TxnSnap:
+    """Read-only snapshot of one user transaction (pool rows outlive the db
+    session — the node formats these after match_statement returns)."""
+
+    id: int
+    type: str
+    txn_date: date
+    amount: Decimal
+    currency: str
+    base_amount: Decimal | None
+    merchant: str
+    title: str
+    account_id: int | None
+
+
+@dataclass
+class MatchPair:
+    entry: StmtEntry
+    txn: TxnSnap
+
+
+@dataclass
+class MismatchCandidate:
+    kind: str            # direction|currency|amount|date|duplicate|account
+    entry: StmtEntry
+    txn: TxnSnap
+    detail: str          # one-line 账单 vs 记录 summary for the report
+    fix: dict[str, Any]  # proposed update payload — applied only on confirm
+
+
+@dataclass
+class EnrichmentCandidate:
+    txn: TxnSnap
+    mode: str            # "fill" (merchant empty) | "note" (differs, keep both)
+    merchant: str
+
+
+@dataclass
+class MatchResult:
+    matched: list[MatchPair] = field(default_factory=list)
+    missing: list[StmtEntry] = field(default_factory=list)
+    mismatches: list[MismatchCandidate] = field(default_factory=list)
+    uncertain: list[tuple[StmtEntry, str]] = field(default_factory=list)
+    reverse_diff: list[tuple[TxnSnap, str]] = field(default_factory=list)
+    enrichment: list[EnrichmentCandidate] = field(default_factory=list)
+
+
+def _snap(t: Transaction) -> TxnSnap:
+    return TxnSnap(
+        id=t.id,
+        type=t.type,
+        txn_date=t.txn_date.date(),
+        amount=t.original_amount,
+        currency=(t.currency or "").upper(),
+        base_amount=t.base_amount,
+        merchant=(t.merchant or "").strip(),
+        title=(t.title or "").strip(),
+        account_id=t.account_id,
+    )
+
+
+def _norm_label(s: str | None) -> str:
+    return re.sub(r"[\s\W]+", "", (s or "").lower(), flags=re.UNICODE)
+
+
+def _merchant_sim(entry: StmtEntry, txn: TxnSnap) -> float:
+    """Best fuzzy similarity between the statement merchant and the record's
+    merchant/title labels; 0 when either side has nothing to compare."""
+    probe = _norm_label(entry.merchant)
+    if not probe:
+        return 0.0
+    return max(
+        (difflib.SequenceMatcher(None, probe, _norm_label(lbl)).ratio()
+         for lbl in (txn.merchant, txn.title) if _norm_label(lbl)),
+        default=0.0,
+    )
+
+
+def _days_apart(a: date, b: date) -> int:
+    return abs((a - b).days)
+
+
+def _window_days(entry: StmtEntry, date_buffer: int, post_buffer: int) -> int:
+    # user records trade dates: entries dated by post date only get the wide
+    # window — posting lag is not an error (design §4)
+    return post_buffer if entry.trade_date is None else date_buffer
+
+
+def _suspect_reason(e: StmtEntry) -> str:
+    if e.dir_conflict:
+        return "方向信号冲突"
+    if e.balance_mismatch:
+        return "余额校验不符"
+    if e.currency_missing:
+        return "币种缺失"
+    if e.date_unparsed:
+        return "日期无法解析"
+    return "超出账期范围"
+
+
+def match_statement(
+    db: Any,
+    user_id: int,
+    normalized: NormalizedStatement,
+    stmt_account_id: int | None = None,
+    *,
+    date_buffer_days: int = 2,
+    post_date_buffer_days: int = 5,
+    merchant_threshold: float = 0.6,
+) -> MatchResult:
+    """Match normalized statement entries against the user's records.
+
+    Any data change surfaces as a candidate — nothing here writes; the node
+    applies fixes only after user confirmation. stmt_account_id scopes the
+    reverse-diff and the account-mismatch demotion; matching itself is
+    account-agnostic (商户/账户都是弱信号, design §4).
+    """
+    result = MatchResult()
+    if normalized.period_start is None or normalized.period_end is None:
+        for e in normalized.entries:
+            result.uncertain.append((e, "账期未知，无法圈定查询窗口"))
+        return result
+
+    pool_start = datetime.combine(
+        normalized.period_start - timedelta(days=max(post_date_buffer_days, PERIOD_TOLERANCE_DAYS)),
+        time.min,
+    )
+    pool_end = datetime.combine(
+        normalized.period_end + timedelta(days=max(post_date_buffer_days, PERIOD_TOLERANCE_DAYS)),
+        time.max,
+    )
+    pool = [
+        _snap(t)
+        for t in db.query(Transaction)
+        .filter(
+            Transaction.user_id == user_id,
+            Transaction.type.in_(("expense", "income")),
+            Transaction.txn_date >= pool_start,
+            Transaction.txn_date <= pool_end,
+        )
+        .order_by(Transaction.id)
+        .all()
+    ]
+    consumed: set[int] = set()
+    # txns cited by uncertain pairings — excluded from reverse-diff but NOT
+    # consumed: a near-match must stay pairable for a later exact entry
+    referenced: set[int] = set()
+
+    clean: list[StmtEntry] = []
+    for e in normalized.entries:
+        if e.suspect:
+            result.uncertain.append((e, _suspect_reason(e)))
+        else:
+            clean.append(e)
+
+    def tier1_candidates(e: StmtEntry) -> list[TxnSnap]:
+        w = _window_days(e, date_buffer_days, post_date_buffer_days)
+        return [
+            t for t in pool
+            if t.id not in consumed
+            and t.type == e.type
+            and t.currency == e.currency
+            and t.amount == e.amount
+            and _days_apart(t.txn_date, e.date) <= w
+        ]
+
+    # ── Tier-1: exact (amount+currency+type) greedy one-to-one ──
+    # fewest candidates first — the most identifiable entries claim their txns
+    for e in sorted(clean, key=lambda e: (len(tier1_candidates(e)), e.date)):
+        cands = tier1_candidates(e)
+        if not cands:
+            continue
+        best = max(
+            cands,
+            key=lambda t: (-_days_apart(t.txn_date, e.date), _merchant_sim(e, t)),
+        )
+        consumed.add(best.id)
+        result.matched.append(MatchPair(e, best))
+
+    # ── account-mismatch demotion: a cross-account exact match on the
+    # statement's own entry is the wrong-account record signal (记在微信、
+    # 实际走了卡) — demote from matched to a confirm-gated fix candidate
+    if stmt_account_id is not None:
+        kept: list[MatchPair] = []
+        for p in result.matched:
+            if p.txn.account_id != stmt_account_id:
+                result.mismatches.append(MismatchCandidate(
+                    kind="account", entry=p.entry, txn=p.txn,
+                    detail=f"账单走本账户，记录挂在其他账户（#{p.txn.id}）",
+                    fix={"account_id": stmt_account_id},
+                ))
+            else:
+                kept.append(p)
+        result.matched = kept
+
+    paired_entries = {id(p.entry) for p in result.matched} | {
+        id(m.entry) for m in result.mismatches
+    }
+
+    # ── duplicate detection: leftover txn same amount+window+merchant as a
+    # tier-1 pair → the record probably exists twice
+    for p in result.matched:
+        w = _window_days(p.entry, date_buffer_days, post_date_buffer_days)
+        leftovers = [
+            t for t in pool
+            if t.id not in consumed
+            and t.type == p.entry.type
+            and t.currency == p.entry.currency
+            and t.amount == p.entry.amount
+            and _days_apart(t.txn_date, p.entry.date) <= w
+            and _merchant_sim(p.entry, t) >= merchant_threshold
+        ]
+        for t in leftovers:
+            consumed.add(t.id)
+            result.mismatches.append(MismatchCandidate(
+                kind="duplicate", entry=p.entry, txn=t,
+                detail=f"与 #{p.txn.id} 同额同商户疑似重复记录",
+                fix={"delete": t.id},
+            ))
+
+    # ── mismatch pairing: unmatched entries × unconsumed txns ──
+    available = [t for t in pool if t.id not in consumed]
+    for e in clean:
+        if id(e) in paired_entries:
+            continue
+        cand = _find_mismatch(
+            e, available, normalized,
+            date_buffer_days=date_buffer_days,
+            post_date_buffer_days=post_date_buffer_days,
+            merchant_threshold=merchant_threshold,
+        )
+        if cand is not None:
+            consumed.add(cand.txn.id)
+            available = [t for t in available if t.id != cand.txn.id]
+            paired_entries.add(id(e))
+            result.mismatches.append(cand)
+            continue
+        w = _window_days(e, date_buffer_days, post_date_buffer_days)
+        near = [
+            t for t in available
+            if t.type == e.type
+            and t.currency != e.currency
+            and _days_apart(t.txn_date, e.date) <= w
+            and t.amount and e.amount
+            and abs(t.amount - e.amount) / max(e.amount, Decimal("0.01")) <= Decimal("0.005")
+        ]
+        if near:
+            referenced.add(near[0].id)
+            paired_entries.add(id(e))
+            result.uncertain.append((e, f"有近似金额 #{near[0].id} 但币种不同，待确认"))
+        elif e.trade_date is None:
+            # post-dated entry, same-amount record inside the period but beyond
+            # the wide window: posting lag beyond expectation or a real miss —
+            # ambiguous, keep it out of the record-suggestion path
+            lagged = [
+                t for t in available
+                if t.type == e.type and t.currency == e.currency and t.amount == e.amount
+                and normalized.period_start <= t.txn_date <= normalized.period_end
+            ]
+            if lagged:
+                referenced.add(lagged[0].id)
+                paired_entries.add(id(e))
+                result.uncertain.append((e, f"仅过账日且窗口外有同额记录 #{lagged[0].id}，滞后或漏记待确认"))
+            else:
+                result.missing.append(e)
+        else:
+            result.missing.append(e)
+
+    # ── reverse-diff: recorded on the statement account, inside the period,
+    # consumed by nothing — informational only (design §4) ──
+    if stmt_account_id is not None:
+        lo = normalized.period_start - timedelta(days=post_date_buffer_days)
+        hi = normalized.period_end
+        tail_start = normalized.period_end - timedelta(days=post_date_buffer_days)
+        for t in pool:
+            if t.id in consumed or t.id in referenced or t.account_id != stmt_account_id:
+                continue
+            if not (lo <= t.txn_date <= hi):
+                continue  # after period end = next statement's business
+            if t.txn_date < normalized.period_start:
+                label = "boundary"       # 边界过账，可能属上/本期
+            elif t.txn_date >= tail_start:
+                label = "next_statement"  # 月末交易可能延至下期入账
+            else:
+                label = "unmatched"
+            result.reverse_diff.append((t, label))
+    result.reverse_diff.sort(key=lambda p: p[0].txn_date)
+
+    # ── enrichment candidates: fill-if-empty merchant, note-if-different ──
+    for p in result.matched:
+        m = p.entry.merchant
+        if not m:
+            continue
+        if not p.txn.merchant:
+            result.enrichment.append(EnrichmentCandidate(p.txn, "fill", m))
+        elif _norm_label(m) != _norm_label(p.txn.merchant):
+            result.enrichment.append(EnrichmentCandidate(p.txn, "note", m))
+
+    return result
+
+
+def _find_mismatch(
+    e: StmtEntry,
+    txns: list[TxnSnap],
+    normalized: NormalizedStatement,
+    *,
+    date_buffer_days: int,
+    post_date_buffer_days: int,
+    merchant_threshold: float,
+) -> MismatchCandidate | None:
+    """Best wrong-field pairing for one unmatched entry (design §4 table).
+    Strong (exact-amount) kinds first; the weak date kind demands a unique
+    candidate — recurring same-amount subscriptions must not misfire."""
+    w = _window_days(e, date_buffer_days, post_date_buffer_days)
+    window_txns = [t for t in txns if _days_apart(t.txn_date, e.date) <= w]
+
+    for t in window_txns:
+        if t.type != e.type and t.currency == e.currency and t.amount == e.amount:
+            return MismatchCandidate(
+                kind="direction", entry=e, txn=t,
+                detail=f"账单为{e.type}、记录为{t.type}（#{t.id}）",
+                fix={"type": e.type},
+            )
+    for t in window_txns:
+        if (
+            t.type == e.type and t.currency != e.currency and t.amount == e.amount
+            and e.currency
+        ):
+            return MismatchCandidate(
+                kind="currency", entry=e, txn=t,
+                detail=f"账单 {e.amount} {e.currency}、记录 {t.amount} {t.currency}（#{t.id}）",
+                fix={"currency": e.currency},
+            )
+    scored = [
+        (t, _merchant_sim(e, t))
+        for t in window_txns
+        if t.type == e.type and t.currency == e.currency and t.amount != e.amount
+    ]
+    scored = [(t, s) for t, s in scored if s >= merchant_threshold]
+    if scored:
+        t, sim = max(scored, key=lambda ts: (ts[1], -_days_apart(ts[0].txn_date, e.date)))
+        return MismatchCandidate(
+            kind="amount", entry=e, txn=t,
+            detail=f"账单 {e.amount}、记录 {t.amount} {t.currency}（#{t.id}）",
+            fix={"original_amount": e.amount},
+        )
+
+    # weak: same amount+merchant, date outside the window but inside the
+    # period, exactly one candidate, trade-dated entry only
+    if e.trade_date is not None and e.merchant:
+        outside = [
+            t for t in txns
+            if t.type == e.type and t.currency == e.currency and t.amount == e.amount
+            and normalized.period_start <= t.txn_date <= normalized.period_end
+            and _merchant_sim(e, t) >= merchant_threshold
+        ]
+        if len(outside) == 1:
+            t = outside[0]
+            return MismatchCandidate(
+                kind="date", entry=e, txn=t,
+                detail=f"账单日期 {e.date}、记录日期 {t.txn_date}（#{t.id}）",
+                fix={"txn_date": datetime.combine(e.date, time.min)},
+            )
+    return None

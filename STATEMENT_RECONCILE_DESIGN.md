@@ -113,7 +113,7 @@ PDF 文件
 | Tier-1 中一笔 S 消耗了 T₁，剩余 T₂ 同额同窗口且商户相似 | **重复记录** | 提示删除 T₂（确认后 delete） |
 | entry 无候选 + 另一**非账单账户**上的 txn 金额/币种/type 精确相等且日期在窗口 | **账户记错**（记在微信/现金，实际走了这张卡；同日同额双付的巧合由确认制兜底） | update account_id → 账单账户 |
 
-记错配对全部进 **mismatch** 桶，回复中并列展示账单值 vs 记录值，**必须用户确认才改**（走现有 update_transaction / delete_transaction 逻辑）。未配上的才落 missing。
+记错配对全部进 **mismatch** 桶，回复中并列展示账单值 vs 记录值，**必须用户确认才改**（走现有 update_transaction / delete_transaction 逻辑）。配对窗口同 Tier-1（trade ±2d / 仅过账日 ±5d）。未配上的才落 missing；仅过账日条目若窗口外存在期内同额同币种记录 → uncertain（滞后超预期或漏记待确认，不作补记建议）。
 
 **账期（statement_meta.period）的利用**——period 一律以 PDF 为准（信用卡 cycle 常非自然月，绝不假设日历月）：
 1. 匹配 T-pool 查询窗口的锚点：`[period_start - buffer, period_end + buffer]`；
