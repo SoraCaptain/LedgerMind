@@ -169,8 +169,12 @@ def _build_report(
         for t, label in match.reverse_diff[:8]:
             lines.append(f"  · {t.txn_date} {t.merchant or t.title or '?'} {t.amount} {t.currency}（{_LABELS_CN.get(label, label)}）")
     if normalized.excluded:
-        kinds = "、".join(sorted({e.kind for e in normalized.excluded}))
-        lines.append(f"⚠️ 未核对 {len(normalized.excluded)} 笔（{kinds}，还款/手续费暂不自动处理）")
+        lines.append(f"⚠️ 未核对 {len(normalized.excluded)} 笔（还款/手续费/利息是转账或专项语义，不进收支匹配）：")
+        for e in normalized.excluded[:8]:
+            kind_cn = {"repayment": "还款", "fee": "手续费", "interest": "利息"}.get(e.kind, e.kind)
+            lines.append(f"  · {_entry_line(e)}（{kind_cn}）")
+        if len(normalized.excluded) > 8:
+            lines.append(f"  …另有 {len(normalized.excluded) - 8} 笔")
 
     actionable = bool(match.missing or payload["fixes"] or payload["fills"])
     if actionable:

@@ -147,6 +147,7 @@ async def test_happy_path_report_and_pending(monkeypatch, tmp_path, seeded_accou
     assert "月结单对账" in report and "SampleCard" in report
     assert "疑似漏记 2 笔" in report and "1. 2026-09-28 WECHAT PAY 128.00 HKD" in report
     assert "未核对 1 笔" in report            # repayment excluded
+    assert "AUTOPAY PYMT" in report and "6618.44" in report   # details listed
     assert "全部补记" in r["interrupt_payload"]["options"][0]["value"]
     payload = r["preliminary_data"]
     assert payload["stage"] == "actions"
