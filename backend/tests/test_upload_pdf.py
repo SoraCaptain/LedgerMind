@@ -65,40 +65,48 @@ def test_upload_fake_pdf_rejected(client, tmp_path, monkeypatch):
     assert resp.status_code == 422
 
 
-async def test_main_path_interrupt_preserves_file_path(monkeypatch, db):
-    """The MAIN fresh-run HITL save (missing-account interrupt) must carry
-    file_path into pending state — regression: 3 of 4 save points were
-    patched and this, the only path ledger users hit, dropped it."""
+async def test_main_path_interrupt_preserves_file_path(monkeypatch, db, tmp_path):
+    """The MAIN fresh-run HITL save must carry file_path into pending state —
+    regression: 3 of 4 save points were patched and this, the only path
+    ledger users hit, dropped it. Exercised via the statement node's
+    password interrupt (with a PDF attached, the classifier deterministically
+    routes parse_statement — design §2.4)."""
+    import app.agent.graphs.nodes.statements as stmt_mod
     from app.agent.runtime import agent_runtime
+    from app.services.pdf_extract import ExtractResult
 
-    uid = "1"
-    agent_runtime.memory_managers.pop(f"user:{uid}", None)
-    agent_runtime._pending.pop(uid, None)
+    pdf = tmp_path / "enc.pdf"
+    pdf.write_bytes(b"%PDF-x")
+    monkeypatch.setattr(stmt_mod, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        stmt_mod, "extract_pdf_text",
+        lambda *a, **kw: ExtractResult(needs_pass=True, total_pages=1),
+    )
 
     class _FakeLLM:
         async def ainvoke(self, messages):
             class _Resp:
-                content = (
-                    '{"intent": "record_transaction", "confidence": 0.9, '
-                    '"answers_pending": false, "data": {"type": "expense", '
-                    '"amount": 50, "currency": null}, "detected_currency": null, '
-                    '"currency_mismatch": false}'
-                )
+                content = '{"intent": "record_transaction", "confidence": 0.9}'
             return _Resp()
 
     monkeypatch.setattr(
         "app.agent.graphs.classifier.get_text_llm",
         lambda temperature=0.0: _FakeLLM(),
     )
+
+    uid = "1"
+    agent_runtime.memory_managers.pop(f"user:{uid}", None)
+    agent_runtime._pending.pop(uid, None)
     if agent_runtime.app is None:
         await agent_runtime.initialize()
     try:
         r = await agent_runtime.chat(
-            text="记个午餐 50", user_id=1, file_path="/srv/uploads/beef.pdf",
+            text="对账", user_id=1, file_path=str(pdf),
         )
+        assert "密码" in r["reply"]
         state = agent_runtime._pending.get(uid)
         assert state is not None, "expected a HITL interrupt on the main path"
-        assert state["state"].get("file_path") == "/srv/uploads/beef.pdf"
+        assert state["state"].get("file_path") == str(pdf)
     finally:
         agent_runtime._pending.pop(uid, None)
         agent_runtime.memory_managers.pop(f"user:{uid}", None)

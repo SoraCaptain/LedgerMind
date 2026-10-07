@@ -21,6 +21,7 @@ from app.agent.graphs.nodes.ledgers import (
     update_ledger_node,
 )
 from app.agent.graphs.nodes.receipts import parse_receipt_node
+from app.agent.graphs.nodes.statements import parse_statement_node
 from app.agent.graphs.nodes.reports import (
     budget_node,
     report_period_node,
@@ -52,6 +53,7 @@ NODE_SPECS: tuple[NodeSpec, ...] = (
     NodeSpec("update_or_delete", update_or_delete_node, ("update_or_delete_transaction",)),
     NodeSpec("analyst", analyst_node, ("analysis",)),
     NodeSpec("parse_receipt", parse_receipt_node, ("parse_receipt",)),
+    NodeSpec("parse_statement", parse_statement_node, ("parse_statement",)),
     NodeSpec("create_ledger", create_ledger_node, ("create_ledger",)),
     NodeSpec("update_ledger", update_ledger_node, ("update_ledger",)),
     NodeSpec("delete_ledger", delete_ledger_node, ("delete_ledger",)),

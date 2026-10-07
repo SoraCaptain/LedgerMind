@@ -30,6 +30,7 @@ from app.agent.graphs.nodes.ledgers import (
     update_ledger_node,
 )
 from app.agent.graphs.nodes.receipts import _build_receipt_clarify, parse_receipt_node
+from app.agent.graphs.nodes.statements import parse_statement_node
 from app.agent.graphs.nodes.reports import (
     budget_node,
     report_period_node,
@@ -65,6 +66,7 @@ __all__ = [
     "query_transactions_node",
     "update_or_delete_node",
     "parse_receipt_node",
+    "parse_statement_node",
     "report_summary_node",
     "report_period_node",
     "budget_node",

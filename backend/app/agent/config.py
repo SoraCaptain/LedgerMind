@@ -45,6 +45,13 @@ class AgentSettings(BaseSettings):
     habit_lookback_days: int = 90
     habit_cache_ttl_sec: int = 300
 
+    # Statement reconcile (monthly PDF) — buffers per STATEMENT_RECONCILE_DESIGN §8
+    reconcile_max_pages: int = 12
+    reconcile_max_entries: int = 100
+    reconcile_date_buffer_days: int = 2
+    reconcile_post_date_buffer_days: int = 5
+    merchant_fuzzy_threshold: float = 0.6
+
     # Graph
     pending_interrupt_ttl_min: int = 10
 

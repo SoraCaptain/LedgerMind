@@ -57,6 +57,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 
 23. delete_account → {{"name":"账户名"}}  (用户想删除/移除某个支付账户时触发，如「删除支付宝账户」。注意与删除账本(delete_ledger)、删除单笔交易(update_or_delete_transaction)区分。删除账户是高危操作，系统会另行确认，name填用户提到的账户名（可模糊）)
 24. analysis → {{}}  (自由分析/对比/趋势/预测/挖掘/计算类问题——需要组合多个数据或经过计算才能回答，如「这个月和上个月哪个分类花得多」「按现在的速度月底会花多少」「我有哪些订阅」「帮我算一下AA每人多少」。注意边界：单纯问「本月/今天花了多少」是report_summary，「上个月的报告」是report_period，只有需要对比、预测、找规律、或纯计算时才用analysis)
+25. parse_statement → {{}}  (用户发送银行/信用卡月结单 PDF 文件，或明确要求对账/核对账单/核对月结单。data 为空，交易明细从 PDF 提取。注意：「9月账单」这类要看某月消费报告的是 report_period，不是本意图)
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 
@@ -70,6 +71,22 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     # classified it as help, and OCR never ran.)
     if state.get("image_path") and not (state.get("text") or "").strip():
         return {"intent": "parse_receipt", "intent_confidence": 1.0, "preliminary_data": {}}
+
+    # A statement PDF with no accompanying text is unambiguous too
+    if state.get("file_path") and not (state.get("text") or "").strip():
+        return {"intent": "parse_statement", "intent_confidence": 1.0, "preliminary_data": {}}
+
+    # Statement-flow answers (序号/改A/填C/密码/账户名/全部/忽略) carry no
+    # classifiable meaning — a password is opaque, an account name would
+    # re-route to query_accounts. Always hand them back to the asking node;
+    # the node rejects unparseable answers instead of hijacking new topics.
+    if (state.get("pending_question") or "").strip() and state.get("intent") == "parse_statement":
+        return {
+            "intent": "parse_statement",
+            "intent_confidence": 1.0,
+            "answers_pending": True,
+            "preliminary_data": state.get("preliminary_data") or {},
+        }
 
     # Menu-style answers (①②③/1/2/3/yes/no…) to a pending question go back
     # to the node that ASKED the question. The free-form classifier keeps
@@ -113,7 +130,11 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     pending_question = (state.get("pending_question") or "").strip()
     hitl_data = state.get("hitl_data") or {}
     image_note = ""
-    if state.get("image_path"):
+    # text + statement PDF: the note is supplementary (account hint) — the
+    # file itself always means reconcile (deterministic override below)
+    if state.get("file_path"):
+        image_note = "注意：用户本条消息附带了一份月结单 PDF 文件，附言仅作账户提示。intent 必须是 parse_statement。\n"
+    elif state.get("image_path"):
         # text + image: recording-flavored text means "record THIS receipt" —
         # parse_receipt (amount from OCR), not record_transaction
         image_note = "注意：用户本条消息附带了一张图片。只要文本是记账/记录/金额/消费类含义（如「记账」「午餐」「日元旅游」），intent 必须是 parse_receipt——金额等字段从图片提取，不向用户追问金额。除非文本明确表达了其他意图（如查询、改账本），才选其他 intent。\n"
@@ -163,6 +184,8 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         "update_or_delete_transaction", "create_account",
     ):
         intent = "parse_receipt"
+    if state.get("file_path") and intent != "parse_statement":
+        intent = "parse_statement"
 
     return {
         "intent": intent,

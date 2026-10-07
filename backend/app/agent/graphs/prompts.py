@@ -24,3 +24,33 @@ OCR文本：
 
 严格JSON：{{"type":"","amount":0,"currency":"","category":"","account":"","merchant":"","title":"","notes":"","date":null,"item_lines":[]}}
 若无法提取的字段设null或默认值。"""
+
+
+# No str.format placeholders — the PDF text and user note are appended by
+# the node, so JSON braces below need no escaping.
+STATEMENT_EXTRACTION_PROMPT = """你是一个银行/信用卡月结单解析器。从PDF文本中逐行提取交易明细，输出JSON。
+
+字段说明：
+- doc_type: "bank_statement"（储蓄/综合账户）| "credit_card_statement"（信用卡）| "other"
+- statement_meta: {"bank":"银行名","card_last4":"卡号后4位","currency":"主要货币码","period_start":"YYYY-MM-DD","period_end":"YYYY-MM-DD","has_running_balance":true/false}
+  账期以PDF印刷为准（信用卡 cycle 常非自然月）；没印则填 null。
+- entries: 交易明细列表，每条：
+  - trade_date: 交易日期（按表头识别，不是按列位置——各银行列序相反）；原样保留（如 "14 AUG 2026"、"14AUG"、"29 Sep"、"09-28"），无法识别填 null
+  - post_date: 记账/过账日期（若表里有两列日期）；没有填 null
+  - raw_amount: 金额原样保留符号和后缀（如 "-123.45"、"1,571.90-"、"6,618.44CR"、"2,383.80DR"）
+  - flag: "DR"|"CR"|"-"|"+"|null（金额旁的标记）
+  - col_direction: 该行金额所在列的方向（表头是 Deposit/存入/收入 → "income"；Withdrawal/支出/借/取 → "expense"）；无分列填 null
+  - currency: 该条货币码——多币种子表（如 Foreign Currency Savings）必须逐条取子表/CCY列的货币，不能用整份账单的单一货币
+  - merchant: 商户/交易描述（含城市后缀如 "HONG KONG HK" 保留）
+  - balance_after: 该行打印的余额（原样含负号/DR）；没有填 null
+  - kind: "purchase"（消费）|"refund"（退款）|"repayment"（还款/卡数支付，如 AUTOPAY PYMT、CREDIT CARD PAYMENT）|"fee"（手续费）|"interest"（利息）|"other"
+
+提取规则：
+1. 逐行转录全部交易，禁止汇总、跳行、并单；一个日期组下多笔交易各自成条。
+2. 无日期前缀的行继承上方最近的日期（日期列纵向合并是常见排版）。
+3. 商户续行（如 "APPLE PAY-MOBILE:5339"、"OCTOPUS CARD: ..." 这类无日期无金额的缩进行）并入上一条的 merchant，不独立成条。
+4. 期初/期末余额行（B/F BALANCE、C/F BALANCE、OPENING/CLOSING、PREVIOUS BALANCE）、Transaction Summary 汇总行、营销与说明文字不进 entries。
+5. 参考号内嵌的日期（如 "26SEP"）不是列日期，留在 merchant 里。
+6. 储蓄账户通常分列 Deposit/Withdrawal（col_direction）；信用卡通常金额无符号（消费=默认）或带 CR/尾缀负号（还款/退款）。
+
+严格JSON输出。"""
