@@ -87,6 +87,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
         "acc_type": acc_type or "other",
         "currency": currency,
         "off_book": bool(data.get("off_book")),
+        "number": (data.get("number") or "").strip() or None,
         "user_id": state.get("user_id") or 1,
     }))
     if r.get("ok"):
@@ -158,6 +159,11 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                     change_lines.append(f"名称 {old}→{candidate}")
                     new_name = candidate
                     account.name = candidate
+            elif key == "number":
+                num = str(value or "").strip().replace(" ", "")
+                if num != (account.number or ""):
+                    account.number = num or None
+                    change_lines.append(f"卡号 {'→ ' + num if num else '已清除'}")
             elif key == "aliases":
                 # replaces the whole alias list; [] clears them
                 raw_list = value if isinstance(value, (list, tuple)) else [value]

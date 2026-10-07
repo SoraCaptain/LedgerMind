@@ -432,3 +432,34 @@ class TestReorderAccounts:
             json={"account_ids": [acc["id"], acc["id"]]},
         )
         assert resp.status_code == 422
+
+
+class TestAccountNumber:
+    """卡号/账号 field — statement auto-match key (spaces stripped, not unique)."""
+
+    def test_create_and_update_number_roundtrip(self, client):
+        acc = client.post("/api/v1/accounts/", json={
+            "name": "NumberBank", "type": "bank", "default_currency": "HKD",
+            "number": "123-456789-001",
+        }).json()
+        assert acc["number"] == "123-456789-001"
+
+        # spaces are stripped on both create and update
+        acc2 = client.post("/api/v1/accounts/", json={
+            "name": "SpaceCard", "type": "credit_card", "default_currency": "HKD",
+            "number": "4557 0000 0000 0002",
+        }).json()
+        assert acc2["number"] == "4557000000000002"
+
+        upd = client.put(f"/api/v1/accounts/{acc['id']}", json={"number": ""})
+        assert upd.status_code == 200
+        assert upd.json()["number"] is None
+
+    def test_same_number_different_currencies_allowed(self, client):
+        a = client.post("/api/v1/accounts/", json={
+            "name": "同号HKD", "type": "bank", "default_currency": "HKD",
+            "number": "123456789001"}).json()
+        b = client.post("/api/v1/accounts/", json={
+            "name": "同号JPY", "type": "bank", "default_currency": "JPY",
+            "number": "123-456789-001"}).json()
+        assert a["id"] != b["id"]      # not a uniqueness key

@@ -28,6 +28,7 @@ type Account = {
   type: string;
   default_currency: string;
   notes?: string | null;
+  number?: string | null;
   sort_order?: number | null;
   off_book?: boolean;
 };
@@ -164,7 +165,7 @@ export function Accounts() {
   const isMobile = useIsMobile();
   const { data: accounts } = useQuery<Account[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data } = useQuery<BalanceRow[]>({ queryKey: ['balances'], queryFn: () => api.get<BalanceRow[]>('/reports/balance') });
-  const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', off_book: false });
+  const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', number: '', off_book: false });
   const [error, setError] = useState<string | null>(null);
   const nameInvalid = form.name.trim() === '';
   const balanceInvalid = form.balance.trim() !== '' && !Number.isFinite(Number(form.balance));
@@ -175,7 +176,7 @@ export function Accounts() {
       setError(null);
       qc.invalidateQueries({ queryKey: ['accounts'] });
       qc.invalidateQueries({ queryKey: ['balances'] });
-      setForm({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', off_book: false });
+      setForm({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', number: '', off_book: false });
     },
     onError: (e) => setError(parseApiError(e)),
   });
@@ -335,6 +336,7 @@ export function Accounts() {
             onChange={e => setForm(f => ({ ...f, balance: e.target.value }))}
           />
           <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="卡号 (可选，月结单自动匹配)" value={form.number} onChange={e => setForm(f => ({ ...f, number: e.target.value }))} />
           <label className="flex items-center gap-2 text-sm text-gray-400 md:col-span-2">
             <input type="checkbox" checked={form.off_book} onChange={e => setForm(f => ({ ...f, off_book: e.target.checked }))} />
             表外账户（公司卡/代付等 — 资金不是我的，交易不计入收支统计和资产合计）

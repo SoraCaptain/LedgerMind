@@ -41,6 +41,10 @@ class Account(Base):
     # name match always wins, so an alias never hijacks a real account name.
     # Seeded defaults carry bilingual aliases (see create_ledger_node).
     aliases: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Card/account number (卡号) for statement auto-match — display plus the
+    # reconcile flow's exact-number resolution. Not unique: the same number
+    # legally exists on different currencies (HKD + JPY sub-accounts).
+    number: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # Off-book account: its funds are not the user's (公司卡/代付…). Txns
     # paying FROM it are excluded from income/expense stats and asset totals
     # by default (include_off_book=true opts in); its own balance still

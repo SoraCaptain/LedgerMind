@@ -34,7 +34,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 
 2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
 3. report_summary → {{"period":"today|week|month|year"}}  (用户要【当前时段】汇总时触发：今天/本周/本月/今年花了多少、收支如何)
-4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":""}}
+4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"","number":""}}  (number=卡号/账号，用户提到卡号或账号数字时填，如「新建账户 汇丰银行 HKD 123-456789-001」)
    currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。
 5. manage_categories → {{"action":"create|list","name":"","type":"expense|income|transfer"}}
 6. add_currency → {{"code":"","name":""}}
@@ -49,7 +49,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 15. parse_receipt → {{}}  (当用户发送了图片或提到图片时触发。data为空，实际字段从OCR/VLM提取)
 16. create_ledger → {{"name":"账本名称","currency":"3位货币码"}}  (用户想创建/新建/添加账本时触发。从自然语言提取账本名字和3位货币码；自然语言映射：日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP)
 17. adjust_balance → {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因(可选,用户没提就不要编)"}}  (用户想修改/调整账户余额时触发。mode=set：amount是目标余额，如「汇丰银行修改余额为1000」「余额改成5000」「设置余额8000」；mode=add：amount是相对增减量(可负,如-50或+100)，如「余额加500」「调低100」「余额减少50」。用户说“修改/改成/设为某个数值”而没有加/减/调高/调低等增减字眼时，mode必须填set)
-18. update_account → {{"name":"","updates":{{"currency":"","name":"","type":"","off_book":true或false}}}}  (用户想修改/更新已有账户的属性（默认货币/改名/账户类型/表外状态）时触发。updates 只包含用户明确要改的字段。off_book=true 的说法包括：表外、非个人账户、非本人账户、公司的钱/公账、代付账户、报销账户、不是我的钱——如「把公司卡设为表外」「这张卡是非个人账户」「这是公司的钱」；说成个人账户/我自己的账户/转回普通 则填false)
+18. update_account → {{"name":"","updates":{{"currency":"","name":"","type":"","number":"","off_book":true或false}}}}  (用户想修改/更新已有账户的属性（默认货币/改名/账户类型/卡号/表外状态）。number=卡号/账号，如「把汇丰银行的卡号设为123-456789-001」；「清除卡号」填空串时触发。updates 只包含用户明确要改的字段。off_book=true 的说法包括：表外、非个人账户、非本人账户、公司的钱/公账、代付账户、报销账户、不是我的钱——如「把公司卡设为表外」「这张卡是非个人账户」「这是公司的钱」；说成个人账户/我自己的账户/转回普通 则填false)
 19. update_ledger → {{"target_name":"原账本名","new_name":"新账本名"}}  (用户想给账本改名/重命名时触发。账本货币不可修改，只改名字)
 20. delete_ledger → {{"target_name":"要删除的账本名","target_currency":""}}  (用户想删除/移除整个账本时触发，注意与删除单笔交易(update_or_delete_transaction)区分。删除账本是高危操作，系统会另行确认)
 21. query_ledger_currency → {{"target_name":"账本名","target_currency":""}}  (用户想查询某账本用的货币/币种时触发，如「日常账本用什么货币」。不指定账本时 target_name 留空表示查当前账本)

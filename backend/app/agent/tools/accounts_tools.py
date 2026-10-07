@@ -66,7 +66,7 @@ def _sess() -> Session:
 
 
 @tool
-def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, off_book: bool = False, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, off_book: bool = False, number: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
     """Create a new payment account (bank, alipay, wechat, cash, etc.) for a user.
     Optionally set an initial balance. off_book=True marks an off-book account
     (公司卡/代付 — funds not the user's): its txns are excluded from income/
@@ -82,6 +82,7 @@ def create_account_tool(name: str, acc_type: str, currency: str | None = None, i
             user_id=user_id,
             name=name, type=_normalize_account_type(acc_type), default_currency=normalized_currency,
             balance=Decimal(str(initial_balance)), notes=notes, off_book=bool(off_book),
+            number=(number or "").replace(" ", "") or None,
         )
         db.add(acc)
         db.commit()

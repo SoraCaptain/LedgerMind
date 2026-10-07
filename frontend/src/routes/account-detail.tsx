@@ -12,6 +12,7 @@ type Account = {
   type: string;
   default_currency: string;
   notes?: string | null;
+  number?: string | null;
   off_book?: boolean;
 };
 
@@ -132,10 +133,22 @@ export function AccountDetail() {
   // 表外/普通切换 — stats membership of this account's txns flips with it
   const toggleOffBook = useMutation({
     mutationFn: (offBook: boolean) => api.put(`/accounts/${accountId}`, { off_book: offBook }),
-      onSuccess: () => {
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['account', accountId] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
       qc.invalidateQueries({ queryKey: ['balances'] });
+    },
+  });
+
+  // 卡号编辑 — 月结单自动匹配的 key
+  const [editingNumber, setEditingNumber] = useState(false);
+  const [numberDraft, setNumberDraft] = useState('');
+  const saveNumber = useMutation({
+    mutationFn: (number: string) => api.put(`/accounts/${accountId}`, { number }),
+    onSuccess: () => {
+      setEditingNumber(false);
+      qc.invalidateQueries({ queryKey: ['account', accountId] });
+      qc.invalidateQueries({ queryKey: ['accounts'] });
     },
   });
 
@@ -174,6 +187,39 @@ export function AccountDetail() {
         <h2 className="text-xl md:text-2xl font-bold truncate">🏦 {account?.name ?? `Account #${accountId}`}</h2>
         {account && (
           <span className="px-2 py-0.5 border border-border rounded text-xs text-gray-400">{account.type}</span>
+        )}
+        {account && !editingNumber && (
+          <span
+            className="px-2 py-0.5 border border-border rounded text-xs text-gray-400 cursor-pointer hover:text-gray-200 hover:border-gray-500"
+            title="点击修改卡号（月结单自动匹配用）"
+            onClick={() => { setNumberDraft(account.number ?? ''); setEditingNumber(true); }}
+          >
+            {account.number ? `··${account.number.slice(-4)}` : '卡号：未设置 ✏️'}
+          </span>
+        )}
+        {account && editingNumber && (
+          <span className="flex items-center gap-1">
+            <input
+              autoFocus
+              className="bg-surface border border-border rounded px-2 py-1 text-xs w-44"
+              placeholder="卡号 (如 123-456789-001)"
+              value={numberDraft}
+              onChange={e => setNumberDraft(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') saveNumber.mutate(numberDraft);
+                if (e.key === 'Escape') setEditingNumber(false);
+              }}
+            />
+            <button
+              className="px-2 py-1 rounded text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
+              disabled={saveNumber.isPending}
+              onClick={() => saveNumber.mutate(numberDraft)}
+            >保存</button>
+            <button
+              className="px-2 py-1 rounded text-xs text-gray-400 hover:text-gray-200"
+              onClick={() => setEditingNumber(false)}
+            >取消</button>
+          </span>
         )}
         {account?.off_book && (
           <span className="px-2 py-0.5 rounded text-xs bg-amber-500/15 text-amber-400 border border-amber-500/30" title="表外账户：不计入你的统计和资产">

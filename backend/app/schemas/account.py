@@ -30,6 +30,8 @@ class AccountBase(BaseModel):
     balance: Decimal = Decimal("0.00")
     notes: Optional[str] = None
     aliases: Optional[List[str]] = None
+    # card/account number for statement auto-match; spaces stripped
+    number: Optional[str] = None
     # off-book: funds not the user's — txns paying from this account are
     # excluded from stats/asset totals unless explicitly included
     off_book: bool = False
@@ -38,6 +40,12 @@ class AccountBase(BaseModel):
     @classmethod
     def validate_aliases(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         return normalize_aliases(v)
+
+    @field_validator("number")
+    @classmethod
+    def validate_number(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip() or None
+        return v.replace(" ", "") if v else v
 
     @field_validator("default_currency")
     @classmethod
@@ -58,11 +66,18 @@ class AccountUpdate(BaseModel):
     notes: Optional[str] = None
     aliases: Optional[List[str]] = None
     off_book: Optional[bool] = None
+    number: Optional[str] = None
 
     @field_validator("aliases")
     @classmethod
     def validate_aliases(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         return normalize_aliases(v)
+
+    @field_validator("number")
+    @classmethod
+    def validate_number(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip() or None
+        return v.replace(" ", "") if v else v
 
     @field_validator("default_currency")
     @classmethod
