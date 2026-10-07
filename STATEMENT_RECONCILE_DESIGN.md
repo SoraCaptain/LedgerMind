@@ -89,7 +89,7 @@ PDF 文件
 2. **金额**：去千分位/货币符号，`Decimal`（小数位灵活：`751.2`、零小数币种的整数 `40,232` 都合法）；amount = abs(raw)。符号形态：前缀 `-`、尾缀 `-`（`1571.90-`）、`CR` 后缀、分列 Deposit/Withdrawal 均按方向规则归一。
 3. **日期**：解析 2026年9月28日 / 2026/9/28 / 28.09.2026 / 14 AUG 2026 / 14AUG 紧凑式 / 09-28（无年份 → period 推断，跨年：月份 > 当前月+1 取上一年）；匹配用 `trade_date ?? post_date`，另一个进 notes。
    **用户记录惯例 = 交易日期（已确认）**：trade_date 是对账锚点；只有 post_date 的条目用宽窗口匹配（§4）——过账滞后不是记错。
-4. **余额校验**（has_running_balance）：相邻 balance 差 == 带方向金额，不一致条目标 `balance_mismatch=true` → uncertain（OCR/解析错读的兜底，不静默丢）。
+4. **余额校验**（has_running_balance）：相邻 balance 差 == 带方向金额，不一致条目标 `balance_mismatch=true` → uncertain（OCR/解析错读的兜底，不静默丢）。余额符号：前缀负号、储蓄 DR 后缀 / 信用卡 CR 后缀 = 负（透支/溢缴），方向推断与校验均用带符号余额。
 5. **过滤**：`kind ∈ {repayment, fee, interest}` → excluded 组。
 6. 条目上限 `RECONCILE_MAX_ENTRIES`（默认 100，PDF 整月没问题）。
 
