@@ -7,19 +7,30 @@ round. Step 5b parses the user's action reply (补记/改/删/填) from that
 payload — every data change stays confirm-gated.
 """
 
+import json
 import os
+import re
+from datetime import datetime, time
+from decimal import Decimal
 
 import structlog
 
 from app.agent.config import settings as agent_settings
 from app.agent.graphs.prompts import STATEMENT_EXTRACTION_PROMPT
-from app.agent.graphs.resolvers import _resolve_account
+from app.agent.graphs.resolvers import _resolve_account, _resolve_category
 from app.agent.graphs.utils import _safe_json, merge_resume_fields
 from app.agent.local_models import get_text_llm
-from app.agent.tools.transactions_tools import _get_session
+from app.agent.tools.transactions_tools import (
+    _compute_base,
+    _get_session,
+    delete_transaction,
+    update_transaction,
+)
 from app.agent.tools.vision_tools import _ocr_via_vllm
 from app.models.account import Account
+from app.models.transaction import Transaction
 from app.routers.upload import UPLOAD_DIR
+from app.schemas.transaction import normalize_txn_date
 from app.services.pdf_extract import extract_pdf_text
 from app.services.reconciliation import (
     MatchResult,
@@ -171,6 +182,13 @@ def _build_report(
 
 
 async def parse_statement_node(state: dict) -> dict:
+    data = merge_resume_fields(state)
+    stage = data.get("stage")
+
+    # the action round executes against the parked payload — no file needed
+    if stage == "actions":
+        return await _execute_actions(state, data)
+
     file_path = state.get("file_path")
     if not file_path:
         return {"reply": "请发送银行/信用卡的月结单 PDF 文件，我来帮你对账。", "intent": "parse_statement"}
@@ -180,8 +198,6 @@ async def parse_statement_node(state: dict) -> dict:
         return {"reply": "收到的文件无效，请通过聊天窗口重新上传 PDF。", "intent": "parse_statement"}
 
     asked = state.get("asked_count", 0)
-    data = merge_resume_fields(state)
-    stage = data.get("stage")
     user_note = (state.get("text") or "").strip()
     pages_truncated = bool(data.get("pages_truncated"))
     text_truncated = bool(data.get("text_truncated"))
@@ -320,5 +336,274 @@ def _ask_account(
         "pending_interrupt_reason": f"这份月结单（{normalized.bank or '未知银行'}）是哪个账户的？\n可用账户：{names}{warn}\n回复账户名即可。",
         "interrupt_payload": {"options": [
             {"label": a.name, "value": a.name} for a in accounts[:6]
+        ]},
+    }
+
+
+# ═════════════════════════ action round (step 5b) ═══════════════════════════
+
+_ACTION_NUM = re.compile(r"^(\d+)(?:-(\d+))?$")
+_ACTION_FIX = re.compile(r"^([改删])([A-Z]+)$")
+_ACTION_FILL = re.compile(r"^填([A-Z]+)$")
+_IGNORE_WORDS = frozenset({"忽略", "忽略本次", "不用了"})
+
+
+def _parse_actions(text: str, payload: dict) -> dict:
+    """Parse the user's action reply against the parked payload.
+
+    Returns {missing: set[int], fixes: dict[key→verb], fills: set[str],
+    ignore: bool, bad: list[str]} — indices are 1-based over payload["missing"].
+    """
+    missing: set[int] = set()
+    fixes: dict[str, str] = {}
+    fills: set[str] = set()
+    bad: list[str] = []
+    ignore = False
+    total = len(payload.get("missing") or [])
+
+    tokens = re.split(r"[\s,，]+", (text or "").strip())
+    for tok in tokens:
+        if not tok:
+            continue
+        if tok in _IGNORE_WORDS:
+            ignore = True
+        elif tok in ("全部补记", "全部"):
+            missing.update(range(1, total + 1))
+        elif m := _ACTION_NUM.match(tok):
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            if 1 <= a <= b <= total:
+                missing.update(range(a, b + 1))
+            else:
+                bad.append(tok)
+        elif m := _ACTION_FIX.match(tok):
+            fixes[m.group(2)] = m.group(1)
+        elif m := _ACTION_FILL.match(tok):
+            fills.add(m.group(1))
+        else:
+            bad.append(tok)
+    return {"missing": missing, "fixes": fixes, "fills": fills, "ignore": ignore, "bad": bad}
+
+
+def _record_missing(db, item: dict, uid: int, ledger_id, account_id, ledger_currency: str):
+    """Insert one confirmed missing entry via the standard recording shape."""
+    cat = _resolve_category(db, "其它", uid)
+    amt = Decimal(str(item["amount"]))
+    cur = (item.get("currency") or ledger_currency).upper()
+    raw_date = item.get("date")
+    txn_dt = normalize_txn_date(datetime.combine(raw_date, time.min)) if raw_date else None
+    on_date = raw_date.isoformat() if raw_date and raw_date < datetime.utcnow().date() else None
+    rate, base = _compute_base(amt, cur, ledger_currency, None, on_date)
+    notes = "账单对账补记"
+    if item.get("notes"):
+        notes += f"；{item['notes']}"
+    tx = Transaction(
+        type=item["type"], ledger_id=ledger_id, category_id=cat.id if cat else None,
+        user_id=uid, account_id=account_id,
+        original_amount=amt, currency=cur,
+        exchange_rate=rate, base_amount=base, base_currency=ledger_currency,
+        title=(item.get("merchant") or "账单补记")[:120],
+        merchant=(item.get("merchant") or "")[:120] or None,
+        notes=notes, txn_date=txn_dt,
+    )
+    db.add(tx)
+    db.commit()
+    db.refresh(tx)
+    return tx
+
+
+def _apply_fix(fix: dict, uid: int) -> tuple[bool, str]:
+    """One confirm-gated fix. Amount/currency/date go through the standard
+    update tool (base recompute + ownership); account moves are a direct
+    column update; duplicates delete."""
+    def _tool_ok(raw: str) -> bool:
+        try:
+            return bool(json.loads(raw).get("ok"))
+        except (json.JSONDecodeError, AttributeError):
+            return False
+
+    if "delete" in fix:
+        r = delete_transaction.invoke({"tx_id": fix["delete"], "user_id": uid})
+        return _tool_ok(r), r
+    if "account_id" in fix:
+        db = _get_session()
+        try:
+            tx = db.get(Transaction, fix.get("txn_id"))
+            if not tx or tx.user_id != uid:
+                return False, f"Transaction not found"
+            tx.account_id = fix["account_id"]
+            db.commit()
+            return True, f"#{tx.id}"
+        except Exception as e:
+            db.rollback()
+            return False, str(e)
+        finally:
+            db.close()
+    args = {"tx_id": fix.get("txn_id"), "user_id": uid}
+    if "type" in fix:
+        args["tx_type"] = fix["type"]
+    if "currency" in fix:
+        args["currency"] = fix["currency"]
+    if "original_amount" in fix:
+        args["original_amount"] = float(fix["original_amount"])
+    if "txn_date" in fix:
+        args["txn_date"] = fix["txn_date"].isoformat()
+    r = update_transaction.invoke(args)
+    return _tool_ok(r), r
+
+
+def _apply_fill(fill: dict, uid: int) -> tuple[bool, int]:
+    db = _get_session()
+    try:
+        tx = db.get(Transaction, fill["txn_id"])
+        if not tx or tx.user_id != uid:
+            return False, 0
+        if fill["mode"] == "fill":
+            tx.merchant = fill["merchant"][:120]
+        else:  # keep both spellings — the record's own label stays untouched
+            extra = f"账单商户: {fill['merchant']}"
+            tx.notes = f"{tx.notes} | {extra}" if tx.notes else extra
+        db.commit()
+        return True, tx.id
+    except Exception:
+        db.rollback()
+        return False, 0
+    finally:
+        db.close()
+
+
+async def _execute_actions(state: dict, payload: dict) -> dict:
+    uid = state.get("user_id")
+    asked = state.get("asked_count", 0)
+    ledger_id = state.get("current_ledger_id")
+    ledger_currency = state.get("current_ledger_currency") or "HKD"
+
+    missing = payload.get("missing") or []
+    fixes = {f["key"]: f for f in payload.get("fixes") or []}
+    fills = {f["key"]: f for f in payload.get("fills") or []}
+    parsed = _parse_actions(state.get("text") or "", payload)
+
+    lines: list[str] = []
+    errors: list[str] = list(parsed["bad"])
+    done_missing: set[int] = set()
+    done_fixes: set[str] = set()
+    done_fills: set[str] = set()
+
+    if parsed["ignore"] and (parsed["missing"] or parsed["fixes"] or parsed["fills"]):
+        return {
+            "intent": "parse_statement",
+            "asked_count": asked + 1,
+            "preliminary_data": payload,
+            "pending_interrupt_reason": "「忽略」不能与其他操作混用——本轮未执行任何操作。继续回复操作，或单独回复「忽略」结束。",
+        }
+    if parsed["ignore"]:
+        return {"reply": "已忽略本次对账。可删除原 PDF 消息以清理文件。", "intent": "parse_statement"}
+
+    if not any((parsed["missing"], parsed["fixes"], parsed["fills"])):
+        guidance = "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「改A」修正、「删B」删重复、「填C」补充商户，或「忽略」。"
+        return {
+            "intent": "parse_statement",
+            "asked_count": asked + 1,
+            "preliminary_data": payload,
+            "pending_interrupt_reason": guidance,
+            "interrupt_payload": {"options": [
+                {"label": "全部补记", "value": "全部补记"},
+                {"label": "忽略", "value": "忽略"},
+            ]},
+        }
+
+    # validate references before executing anything
+    for key, verb in parsed["fixes"].items():
+        if key not in fixes:
+            errors.append(f"没有 {key} 这一项")
+        elif verb == "删" and fixes[key]["kind"] != "duplicate":
+            errors.append(f"「删」只用于重复记录，{key} 请用「改{key}」")
+        elif verb == "改" and fixes[key]["kind"] == "duplicate":
+            errors.append(f"{key} 是重复记录，请用「删{key}」")
+    for key in parsed["fills"]:
+        if key not in fills:
+            errors.append(f"没有 {key} 这一项")
+    if parsed["missing"] and not ledger_id:
+        return {"reply": "找不到当前账本，无法补记。请先切换到目标账本再回复。", "intent": "parse_statement"}
+
+    if parsed["missing"]:
+        db = _get_session()
+        try:
+            recorded = []
+            for idx in sorted(parsed["missing"]):
+                tx = _record_missing(
+                    db, missing[idx - 1], uid, ledger_id,
+                    payload.get("account_id"), ledger_currency,
+                )
+                recorded.append(f"#{tx.id} {missing[idx - 1].get('merchant') or ''}")
+                done_missing.add(idx)
+            lines.append(f"✅ 已补记 {len(recorded)} 笔（分类默认「其它」，可稍后修改）：" + "、".join(recorded))
+        except Exception as e:
+            db.rollback()
+            errors.append(f"补记失败: {e}")
+        finally:
+            db.close()
+
+    for key, verb in parsed["fixes"].items():
+        item = fixes.get(key)
+        if item is None or (verb == "删") != (item["kind"] == "duplicate"):
+            continue  # already reported above
+        fix = dict(item["fix"])
+        fix["txn_id"] = item["txn_id"]
+        ok, detail = _apply_fix(fix, uid)
+        if ok:
+            done_fixes.add(key)
+            verb_cn = "已删除" if item["kind"] == "duplicate" else "已修正"
+            lines.append(f"{verb_cn} {key}：#{item['txn_id']} {item['detail']}")
+        else:
+            errors.append(f"{key} 执行失败: {detail}")
+
+    for key in parsed["fills"]:
+        item = fills.get(key)
+        if item is None:
+            continue
+        ok, tx_id = _apply_fill(item, uid)
+        if ok:
+            done_fills.add(key)
+            action = "已填入商户" if item["mode"] == "fill" else "已在备注追加账单商户"
+            lines.append(f"📄 {key} {action}（#{tx_id}）")
+        else:
+            errors.append(f"{key} 执行失败")
+
+    if errors:
+        lines.append("❌ 未执行：" + "；".join(errors))
+
+    remaining_missing = [m for i, m in enumerate(missing, 1) if i not in done_missing]
+    remaining_fixes = [f for f in payload.get("fixes") or [] if f["key"] not in done_fixes]
+    remaining_fills = [f for f in payload.get("fills") or [] if f["key"] not in done_fills]
+    remaining = bool(remaining_missing or remaining_fixes or remaining_fills)
+
+    reply = "\n".join(lines)
+    if not remaining:
+        return {"reply": reply + "\n本次对账完成。可删除原 PDF 消息以清理文件。", "intent": "parse_statement"}
+
+    parts = []
+    if remaining_missing:
+        parts.append(f"漏记 {len(remaining_missing)} 笔（序号 1-{len(remaining_missing)}）")
+    if remaining_fixes:
+        parts.append("修正 " + "、".join(f["key"] for f in remaining_fixes))
+    if remaining_fills:
+        parts.append("补商户 " + "、".join(f["key"] for f in remaining_fills))
+    reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
+    return {
+        "intent": "parse_statement",
+        "asked_count": asked + 1,
+        "preliminary_data": {
+            "stage": "actions",
+            "account_id": payload.get("account_id"),
+            "account_name": payload.get("account_name"),
+            "period": payload.get("period"),
+            "missing": remaining_missing,
+            "fixes": remaining_fixes,
+            "fills": remaining_fills,
+        },
+        "pending_interrupt_reason": reply,
+        "interrupt_payload": {"options": [
+            {"label": "全部补记", "value": "全部补记"},
+            {"label": "忽略", "value": "忽略"},
         ]},
     }

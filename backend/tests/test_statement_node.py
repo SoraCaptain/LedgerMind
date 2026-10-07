@@ -336,3 +336,257 @@ async def test_letter_pool_extends_past_26(monkeypatch, tmp_path, seeded_account
     assert len(keys) == 30
     assert keys[25] == "Z" and keys[26] == "AA" and keys[29] == "AD"
     assert "AD." in r["pending_interrupt_reason"]
+
+
+# ── action round (5b): parse + execute + remaining re-park ──────────────────
+
+from datetime import date as _date  # noqa: E402
+
+
+def _actions_state(payload, text, asked=1):
+    return {
+        "user_id": UID, "text": text, "file_path": "/u/x.pdf",
+        "current_ledger_id": 1, "current_ledger_currency": "HKD",
+        "asked_count": asked, "hitl_data": payload, "pending_question": "…",
+        "answers_pending": True,
+    }
+
+
+def _payload(missing=None, fixes=None, fills=None, account_id=1):
+    return {
+        "stage": "actions", "account_id": account_id, "account_name": "SampleCard",
+        "period": ["2026-09-01", "2026-09-30"],
+        "missing": missing or [], "fixes": fixes or [], "fills": fills or [],
+    }
+
+
+def _find_txns(merchant):
+    db = SessionLocal()
+    try:
+        return db.query(Transaction).filter(
+            Transaction.user_id == UID, Transaction.merchant == merchant
+        ).all()
+    finally:
+        db.close()
+
+
+def _del_txns(merchant):
+    db = SessionLocal()
+    try:
+        db.query(Transaction).filter(
+            Transaction.user_id == UID, Transaction.merchant == merchant
+        ).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+async def test_actions_record_missing(monkeypatch, tmp_path, seeded_account):
+    payload = _payload(missing=[
+        {"type": "expense", "amount": 128, "currency": "HKD",
+         "date": _date(2026, 9, 28), "merchant": "WECHAT PAY", "notes": ""},
+        {"type": "expense", "amount": 1234, "currency": "HKD",
+         "date": _date(2026, 9, 30), "merchant": "AMZN MKTPLACE", "notes": "入账 2026-10-01"},
+    ], account_id=seeded_account.id)
+    try:
+        r = await parse_statement_node(_actions_state(payload, "1"))
+
+        txns = _find_txns("WECHAT PAY")
+        assert len(txns) == 1
+        tx = txns[0]
+        assert tx.account_id == seeded_account.id and tx.type == "expense"
+        assert tx.original_amount == 128 and tx.currency == "HKD"
+        assert tx.txn_date.date() == _date(2026, 9, 28)
+        assert tx.title == "WECHAT PAY" and "账单对账补记" in tx.notes
+        assert f"#{tx.id}" in r["pending_interrupt_reason"]
+        # one entry remains → re-parked with the remaining payload
+        assert len(r["preliminary_data"]["missing"]) == 1
+        assert r["preliminary_data"]["missing"][0]["merchant"] == "AMZN MKTPLACE"
+    finally:
+        _del_txns("WECHAT PAY")
+
+
+async def test_actions_record_all_and_close(monkeypatch, tmp_path, seeded_account):
+    payload = _payload(missing=[
+        {"type": "expense", "amount": 55, "currency": "HKD",
+         "date": _date(2026, 9, 20), "merchant": "SEVEN", "notes": ""},
+    ], account_id=seeded_account.id)
+    try:
+        r = await parse_statement_node(_actions_state(payload, "全部补记"))
+
+        assert len(_find_txns("SEVEN")) == 1
+        assert "对账完成" in r["reply"] and "删除原 PDF" in r["reply"]
+        assert "pending_interrupt_reason" not in r      # nothing left → closed
+    finally:
+        _del_txns("SEVEN")
+
+
+async def test_actions_apply_amount_fix(monkeypatch, tmp_path, seeded_account):
+    tx_id = _mk_txn(seeded_account.id, 182, "2026-09-28", "WECHAT PAY")
+    payload = _payload(fixes=[{
+        "key": "A", "kind": "amount", "txn_id": tx_id,
+        "fix": {"original_amount": 128}, "detail": "账单 128、记录 182",
+    }])
+    try:
+        r = await parse_statement_node(_actions_state(payload, "改A"))
+
+        db = SessionLocal()
+        try:
+            tx = db.get(Transaction, tx_id)
+            assert tx.original_amount == 128
+            assert tx.base_amount == tx.original_amount  # HKD ledger → 1:1
+        finally:
+            db.close()
+        assert f"#{tx_id}" in r["reply"]
+        # the only fix was consumed → the round closes with no parked payload
+        assert "对账完成" in r["reply"]
+        assert "pending_interrupt_reason" not in r
+    finally:
+        _del_txns("WECHAT PAY")
+
+
+async def test_actions_delete_duplicate(monkeypatch, tmp_path, seeded_account):
+    keep = _mk_txn(seeded_account.id, 250, "2026-09-28", "OCTOPUS DUP")
+    dup = _mk_txn(seeded_account.id, 250, "2026-09-28", "OCTOPUS DUP")
+    payload = _payload(fixes=[{
+        "key": "A", "kind": "duplicate", "txn_id": keep,
+        "fix": {"delete": dup}, "detail": "重复",
+    }])
+    try:
+        r = await parse_statement_node(_actions_state(payload, "删A"))
+
+        db = SessionLocal()
+        try:
+            assert db.get(Transaction, dup) is None
+            assert db.get(Transaction, keep) is not None
+        finally:
+            db.close()
+        # 改 on a duplicate is rejected with guidance
+        r2 = await parse_statement_node(_actions_state(payload, "改A"))
+        assert "请用「删A」" in r2["pending_interrupt_reason"]
+    finally:
+        _del_txns("OCTOPUS DUP")
+
+
+async def test_actions_fill_merchant(monkeypatch, tmp_path, seeded_account):
+    tx_id = _mk_txn(seeded_account.id, 11.73, "2026-09-11", "", title="便利店")
+    payload = _payload(fills=[{
+        "key": "C", "txn_id": tx_id, "mode": "fill", "merchant": "7-ELEVEN, HK",
+    }])
+    try:
+        r = await parse_statement_node(_actions_state(payload, "填C"))
+
+        db = SessionLocal()
+        try:
+            tx = db.get(Transaction, tx_id)
+            assert tx.merchant == "7-ELEVEN, HK"
+        finally:
+            db.close()
+        assert "已填入商户" in r["reply"]
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.title == "便利店").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_actions_mixed_with_invalid_tokens(monkeypatch, tmp_path, seeded_account):
+    tx_id = _mk_txn(seeded_account.id, 300, "2026-09-15", "MTR FIX")
+    payload = _payload(
+        missing=[{"type": "expense", "amount": 42, "currency": "HKD",
+                  "date": _date(2026, 9, 15), "merchant": "MTR NEW", "notes": ""}],
+        fixes=[{"key": "A", "kind": "direction", "txn_id": tx_id,
+                "fix": {"type": "income"}, "detail": "方向反"}],
+        account_id=seeded_account.id,
+    )
+    try:
+        r = await parse_statement_node(_actions_state(payload, "1 改A 改Z 填Q 随便"))
+
+        assert len(_find_txns("MTR NEW")) == 1
+        db = SessionLocal()
+        try:
+            assert db.get(Transaction, tx_id).type == "income"
+        finally:
+            db.close()
+        reply = r["reply"]
+        assert "没有 Z" in reply and "没有 Q" in reply and "随便" in reply
+        # everything actionable was consumed → the round closes
+        assert "对账完成" in reply
+        assert "pending_interrupt_reason" not in r
+    finally:
+        _del_txns("MTR NEW")
+        _del_txns("MTR FIX")
+
+
+async def test_actions_range_and_ignore(monkeypatch, tmp_path, seeded_account):
+    missing = [
+        {"type": "expense", "amount": 10 + i, "currency": "HKD",
+         "date": _date(2026, 9, 10 + i), "merchant": f"RANGE{i}", "notes": ""}
+        for i in range(3)
+    ]
+    payload = _payload(missing=missing, account_id=seeded_account.id)
+    try:
+        r = await parse_statement_node(_actions_state(payload, "1-2"))
+        assert len(_find_txns("RANGE0")) + len(_find_txns("RANGE1")) == 2
+        assert len(_find_txns("RANGE2")) == 0
+        assert len(r["preliminary_data"]["missing"]) == 1
+
+        r2 = await parse_statement_node(_actions_state(r["preliminary_data"], "忽略"))
+        assert "已忽略" in r2["reply"]
+        assert "pending_interrupt_reason" not in r2
+    finally:
+        for i in range(3):
+            _del_txns(f"RANGE{i}")
+
+
+async def test_actions_unparseable_keeps_pending(monkeypatch, tmp_path, seeded_account):
+    payload = _payload(missing=[
+        {"type": "expense", "amount": 9, "currency": "HKD",
+         "date": _date(2026, 9, 9), "merchant": "KEEPME", "notes": ""},
+    ])
+    r = await parse_statement_node(_actions_state(payload, "abc"))
+
+    assert "没看懂" in r["pending_interrupt_reason"]
+    assert r["preliminary_data"]["missing"][0]["merchant"] == "KEEPME"
+    assert len(_find_txns("KEEPME")) == 0
+
+
+async def test_actions_apply_account_fix(monkeypatch, tmp_path, seeded_account):
+    """The account-kind fix moves the record to the statement account — the
+    only fix branch that bypasses update_transaction (no account param)."""
+    db = SessionLocal()
+    try:
+        wechat = Account(user_id=UID, name="微信", type=AccountType.wechat,
+                         default_currency="HKD")
+        db.add(wechat)
+        db.commit()
+        db.refresh(wechat)
+        wechat_id = wechat.id
+    finally:
+        db.close()
+    tx_id = _mk_txn(wechat_id, 38, "2026-09-28", "西瓜账户fix", title="西瓜")
+    payload = _payload(fixes=[{
+        "key": "A", "kind": "account", "txn_id": tx_id,
+        "fix": {"account_id": seeded_account.id}, "detail": "记录挂在其他账户",
+    }])
+    try:
+        r = await parse_statement_node(_actions_state(payload, "改A"))
+
+        db = SessionLocal()
+        try:
+            tx = db.get(Transaction, tx_id)
+            assert tx.account_id == seeded_account.id
+        finally:
+            db.close()
+        assert f"#{tx_id}" in r["reply"]
+    finally:
+        _del_txns("西瓜账户fix")
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID, Account.name == "微信").delete()
+            db.commit()
+        finally:
+            db.close()
