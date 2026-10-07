@@ -63,7 +63,7 @@ PDF 文件
 ```json
 {
   "doc_type": "bank_statement|credit_card_statement|other",
-  "statement_meta": {"bank": "", "card_last4": "", "currency": "HKD",
+  "statement_meta": {"bank": "", "account_number": "", "card_last4": "", "currency": "HKD",
     "period_start": "2026-09-01", "period_end": "2026-09-30", "has_running_balance": true},
   "entries": [
     {"trade_date": "2026-09-28", "post_date": null, "raw_amount": "-123.45",
@@ -84,6 +84,7 @@ PDF 文件
 - 期初/期末余额、汇总行、营销页文字不进 entries。
 - kind 标记还款/手续费/利息（进 excluded）。
 - 附言（"汇丰 对账"）作为账户 hint 拼进 prompt。
+- **同日期组严禁并单**（实测 HSBC One 24 Aug 两笔 2,000 被并成一笔）：金额列出现多个数字 = 多笔交易；换汇/购金腿（"购入金/外汇支出"或裸参考号行）是普通交易照常提取。
 
 ### 3.2 normalize_statement_entries()（services/reconciliation.py，纯代码不信 LLM 推断）
 
@@ -94,6 +95,19 @@ PDF 文件
 4. **余额校验**（has_running_balance）：相邻 balance 差 == 带方向金额，不一致条目标 `balance_mismatch=true` → uncertain（OCR/解析错读的兜底，不静默丢）。余额符号：前缀负号、储蓄 DR 后缀 / 信用卡 CR 后缀 = 负（透支/溢缴），方向推断与校验均用带符号余额。
 5. **过滤**：`kind ∈ {repayment, fee, interest}` → excluded 组。
 6. 条目上限 `RECONCILE_MAX_ENTRIES`（默认 100，PDF 整月没问题）。
+
+### 3.2b 账户自动匹配（卡号）——G2 增补
+
+- `accounts.number`（"卡号"，全类型可空、不唯一——同号不同币合法，G1 加列）
+- 抽取升级：`statement_meta.account_number` 取**完整号码**（银行 `123-456789-001`、卡 `4557 2810 0531 8824`），比较时空格/横线归一
+- 解析顺序：**卡号精确匹配 → 匹配不到就问用户**（不做银行名静默模糊自动匹配）；同号多账户（HKD+JPY）按**条目币种分流**到对应货币账户
+- 某币种在同号账户中无对应货币账户 → 该币种条目进**未核对（币种无对应账户）**，列出明细，不进补记建议——不让人误记换汇腿
+- reverse-diff / 账户记错降级的作用域 = 本次对账匹配到的账户集合（可能多个）
+- 信用卡单卡多币（DCC）按卡匹配不拆账户
+- **抽取端点 = OCR_* 三件套**（云端 DeepSeek / Jetson 本地 vLLM），托管推理模型关 thinking + 400 回退本地参数
+- **防并单三层**：prompt 具体例子（HSBC One 24 Aug）+ `opening_balances` 期初锚（首行组也可校验）+ 余额校验失败触发**一次证据驱动修复轮**（列出对不上的条目要求重抽；修不好保留 uncertain 标记可见）
+- **补记账本按条目币种，与激活账本解耦**：唯一同币种账本直接用；**没有或多于一个 → 询问**（列候选账本）；激活账本不参与
+- **换汇对 → 转账（H2）**：同一月结单内不同货币的支出+收入配对（信号：kind=fx【购入金/外汇支出/外币兑换/FX】或同日组（±1d）裸 `DEPOSIT` 外币入账的确定性兜底）→ 报告列「🔁 疑似换汇转账」，动词 `转<字母>` → 一笔 transfer：from=支出币种账户、to=入账币种账户、original_amount=支出腿实际值、to_amount=入账腿实际值（不折算）、账本=**支出币种**的账本；已存在的同额转账（同账户对+日期窗）自动消耗不重复建议；配对腿不再出现在漏记里
 
 ## 4. 匹配与"记错"检测 match_statement()
 
@@ -157,7 +171,7 @@ PDF 文件
 ## 6. HITL 阶段（最多三段，都是现有机制）
 
 1. **密码**：pymupdf 打开失败且 `needs_pass` → 追问"PDF 有密码，请回复密码"；重试一次仍错则放弃（密码不落日志、不持久化）。
-2. **账户**：statement_meta.bank / card_last4 / 附言 → `_resolve_account()`（含 alias + typo 容忍）；未命中/多义 → 反问 + 账户按钮 options；币种与账单不符在问题里提醒（双币卡）。账户决定补记的 account、reverse-diff 范围，不影响匹配。
+2. **账户**（§3.2b）：`statement_meta.account_number` 卡号精确匹配（空格/横线归一）→ 同号多账户按条目币种分流 → 匹配不到 → 反问 + 账户按钮 options。账户决定补记的 account（逐币种）、reverse-diff 范围（账户集合），不影响匹配。
 3. **操作选择**（§5）。
 
 ## 7. 补记 / 修正 / enrichment

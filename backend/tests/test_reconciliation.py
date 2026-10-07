@@ -228,11 +228,11 @@ def test_first_row_without_any_date_is_flagged():
 
 def test_multicurrency_entries_and_separate_balance_chains():
     res = normalize_statement_entries(_ext([
-        {"raw_amount": "-2,000.00", "currency": "HKD", "balance_after": "401,005.73",
+        {"raw_amount": "-2,000.00", "currency": "HKD", "balance_after": "401,000.00",
          "merchant": "FUND"},
         {"raw_amount": "40,232", "currency": "JPY", "balance_after": "62,505",
          "merchant": "DEPOSIT"},
-        {"raw_amount": "-800.00", "currency": "HKD", "balance_after": "400,205.73",
+        {"raw_amount": "-800.00", "currency": "HKD", "balance_after": "400,200.00",
          "merchant": "AFTER"},
     ]))
     currencies = [e.currency for e in res.entries]
@@ -350,7 +350,7 @@ def test_exact_match_with_two_day_buffer(db):
         {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "W"},
         {"trade_date": "2026-09-28", "raw_amount": "49.25", "merchant": "W"},
         {"trade_date": "2026-09-28", "raw_amount": "29.32", "merchant": "W"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     matched_ids = {p.txn.id for p in res.matched}
     assert matched_ids == {t_same, t_edge}      # 2d in, 3d out
@@ -365,7 +365,7 @@ def test_post_only_entry_uses_wide_window(db):
     res = match_statement(db, UID, _stmt([
         {"post_date": "2026-09-28", "raw_amount": "500.00", "merchant": "O"},
         {"post_date": "2026-09-28", "raw_amount": "91.60", "merchant": "O"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     assert {p.txn.id for p in res.matched} == {t5}   # 5d lag matches
     assert len(res.missing) == 1                      # 6d lag does not
@@ -379,7 +379,7 @@ def test_same_amount_greedy_one_to_one(db):
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-10", "raw_amount": "5.37", "merchant": "AlipayHK*macaubus"},
         {"trade_date": "2026-09-12", "raw_amount": "5.37", "merchant": "AlipayHK*macaubus"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     assert {p.txn.id for p in res.matched} == {t_a, t_b}
     assert not res.missing
@@ -392,7 +392,7 @@ def test_direction_mismatch(db):
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-15", "raw_amount": "500.00", "col_direction": "income",
          "merchant": "REFUND"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     (m,) = res.mismatches
     assert m.kind == "direction"
@@ -407,7 +407,7 @@ def test_currency_mismatch(db):
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "128.00", "currency": "HKD",
          "merchant": "W"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     (m,) = res.mismatches
     assert m.kind == "currency"
@@ -421,7 +421,7 @@ def test_amount_mismatch_needs_merchant_evidence(db):
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "WeChat Pay Hong Kong"},
         {"trade_date": "2026-09-28", "raw_amount": "99.00", "merchant": "MTR"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     (m,) = res.mismatches
     assert m.kind == "amount"
@@ -437,7 +437,7 @@ def test_date_mismatch_requires_unique_candidate(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     # two same-amount candidates outside the window (recurring top-ups) →
     # no date-correction suggestion, stays missing
@@ -451,7 +451,7 @@ def test_date_mismatch_unique(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "Octopus Cards Ltd"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     (m,) = res.mismatches
     assert m.kind == "date"
@@ -466,7 +466,7 @@ def test_duplicate_detection(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     (m,) = res.mismatches
     assert m.kind == "duplicate"
@@ -480,12 +480,12 @@ def test_account_mismatch_demotion(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "38.00", "merchant": "WECHAT PAY"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     (m,) = res.mismatches
     assert m.kind == "account"
     assert m.txn.id == t_wrong
-    assert m.fix == {"account_id": card}
+    assert m.fix == {"account_move": True}   # target resolved per-currency at execution
     assert not res.matched
 
 
@@ -506,7 +506,7 @@ def test_reverse_diff_scoping_and_labels(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "W"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     labels = {t.amount: label for t, label in res.reverse_diff}
     assert labels == {
@@ -524,7 +524,7 @@ def test_suspect_entry_goes_uncertain_not_matched(db):
         # column says deposit, flag says DR → dir_conflict
         {"trade_date": "2026-09-08", "raw_amount": "70.00",
          "col_direction": "income", "flag": "DR", "merchant": "X"},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     assert not res.matched
     reason = res.uncertain[0][1]
@@ -541,7 +541,7 @@ def test_enrichment_candidates(db):
         {"trade_date": "2026-09-11", "raw_amount": "11.73", "merchant": "7-ELEVEN, HK"},
         {"trade_date": "2026-09-11", "raw_amount": "26.97", "merchant": "7-ELEVEN, HK"},
         {"trade_date": "2026-09-18", "raw_amount": "91.60", "merchant": ""},
-    ]), stmt_account_id=acc)
+    ]), stmt_account_ids={acc})
 
     modes = {(c.txn.amount, c.mode) for c in res.enrichment}
     assert modes == {(Decimal("11.73"), "fill"), (Decimal("26.97"), "note")}
@@ -570,7 +570,7 @@ def test_no_double_reporting_in_reverse_diff(db):
         {"trade_date": "2026-09-15", "raw_amount": "99.10", "col_direction": "income",
          "merchant": "R"},
         {"trade_date": "2026-09-15", "raw_amount": "99.00", "merchant": "S"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     assert [m.kind for m in res.mismatches] == ["direction"]
     assert any("近似金额" in reason for _, reason in res.uncertain)
@@ -585,7 +585,7 @@ def test_post_only_entry_with_lagged_same_amount_is_uncertain(db):
     res = match_statement(db, UID, _stmt([
         {"post_date": "2026-09-28", "raw_amount": "250.00",
          "merchant": "OCTOPUS CARDS LTD"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     # 8d beyond the wide window, same amount inside the period — posting lag
     # beyond expectation vs a real miss is ambiguous: uncertain, no suggestion
@@ -601,7 +601,7 @@ def test_direction_kind_requires_exact_amount(db):
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-15", "raw_amount": "500.00", "col_direction": "income",
          "merchant": "R"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     assert not res.mismatches           # near-equal opposite-type ≠ direction kind
     assert len(res.missing) == 1
@@ -614,7 +614,7 @@ def test_duplicate_kind_requires_merchant_similarity(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     assert not res.mismatches           # leftover same-amount but alien merchant stays
     reverse_ids = {t.id for t, _ in res.reverse_diff}
@@ -627,6 +627,65 @@ def test_same_account_match_is_not_demoted(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "38.00", "merchant": "WECHAT PAY"},
-    ]), stmt_account_id=card)
+    ]), stmt_account_ids={card})
 
     assert len(res.matched) == 1 and not res.mismatches
+
+
+# ── opening-balance anchor + sparse-group validation (anti-merge) ───────────
+
+def test_opening_balance_anchors_first_row():
+    # merged 24-Aug group: ONE 2,000 entry carrying the group's printed
+    # balance — with the B/F anchor the 4,000 delta mismatch fires
+    res = normalize_statement_entries({
+        "doc_type": "bank_statement",
+        "statement_meta": {"period_start": "2026-08-17", "period_end": "2026-09-17",
+                           "currency": "HKD",
+                           "opening_balances": {"HKD": "405000.00"}},
+        "entries": [
+            {"trade_date": "24 Aug 2026", "raw_amount": "2,000.00",
+             "col_direction": "expense", "currency": "HKD",
+             "merchant": "MERGED FUND+FX", "balance_after": "401,000.00"},
+        ],
+    })
+    assert res.entries[0].balance_mismatch       # 405000.00-2000 ≠ 401000.00
+
+
+def test_sparse_group_spans_two_rows_cleanly():
+    # the correct split: fund row prints amount only, fx row prints the
+    # group's balance — carried amounts make the delta check pass
+    res = normalize_statement_entries({
+        "doc_type": "bank_statement",
+        "statement_meta": {"period_start": "2026-08-17", "period_end": "2026-09-17",
+                           "currency": "HKD",
+                           "opening_balances": {"HKD": "405000.00"}},
+        "entries": [
+            {"trade_date": "24 Aug 2026", "raw_amount": "2,000.00",
+             "col_direction": "expense", "currency": "HKD",
+             "merchant": "FUND", "balance_after": None},
+            {"trade_date": "24 Aug 2026", "raw_amount": "2,000.00",
+             "col_direction": "expense", "currency": "HKD",
+             "merchant": "FX LEG", "balance_after": "401,000.00"},
+        ],
+    })
+    assert not any(e.balance_mismatch for e in res.entries)
+    assert all(e.type == "expense" for e in res.entries)
+
+
+def test_group_direction_from_solo_balance_only():
+    # a group's second row must NOT borrow the group-sum delta as its own
+    # direction signal (col_direction still applies)
+    res = normalize_statement_entries({
+        "doc_type": "bank_statement",
+        "statement_meta": {"period_start": "2026-08-17", "period_end": "2026-09-17"},
+        "entries": [
+            {"trade_date": "24 Aug 2026", "raw_amount": "70.00",
+             "col_direction": "income", "currency": "HKD", "merchant": "A",
+             "balance_after": None},
+            {"trade_date": "24 Aug 2026", "raw_amount": "50.00",
+             "col_direction": "income", "currency": "HKD", "merchant": "B",
+             "balance_after": "120.00"},
+        ],
+    })
+    assert [e.type for e in res.entries] == ["income", "income"]
+    assert not any(e.dir_conflict for e in res.entries)

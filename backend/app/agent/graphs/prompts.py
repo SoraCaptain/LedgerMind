@@ -32,7 +32,8 @@ STATEMENT_EXTRACTION_PROMPT = """你是一个银行/信用卡月结单解析器�
 
 字段说明：
 - doc_type: "bank_statement"（储蓄/综合账户）| "credit_card_statement"（信用卡）| "other"
-- statement_meta: {"bank":"银行名","card_last4":"卡号后4位","currency":"主要货币码","period_start":"YYYY-MM-DD","period_end":"YYYY-MM-DD","has_running_balance":true/false}
+- statement_meta: {"bank":"银行名","account_number":"完整卡号/账号（去空格、保留横线，如 "123-456789-001"、"4557000000000002"）","card_last4":"卡号后4位","currency":"主要货币码","period_start":"YYYY-MM-DD","period_end":"YYYY-MM-DD","has_running_balance":true/false,"opening_balances":{"HKD":"405000.00"}}
+  opening_balances：各币种子表的期初余额（B/F BALANCE / OPENING BALANCE 行的值，含 FCY 子表）；B/F 行本身不进 entries，但值必须进这里；没有填 {}。
   账期以PDF印刷为准（信用卡 cycle 常非自然月）；没印则填 null。
 - entries: 交易明细列表，每条：
   - trade_date: 交易日期（按表头识别，不是按列位置——各银行列序相反）；原样保留（如 "14 AUG 2026"、"14AUG"、"29 Sep"、"09-28"），无法识别填 null
@@ -43,10 +44,12 @@ STATEMENT_EXTRACTION_PROMPT = """你是一个银行/信用卡月结单解析器�
   - currency: 该条货币码——多币种子表（如 Foreign Currency Savings）必须逐条取子表/CCY列的货币，不能用整份账单的单一货币
   - merchant: 商户/交易描述（含城市后缀如 "HONG KONG HK" 保留）
   - balance_after: 该行打印的余额（原样含负号/DR）；没有填 null
-  - kind: "purchase"（消费）|"refund"（退款）|"repayment"（还款/卡数支付，如 AUTOPAY PYMT、CREDIT CARD PAYMENT）|"fee"（手续费）|"interest"（利息）|"other"
+  - kind: "purchase"（消费）|"refund"（退款）|"repayment"（还款/卡数支付，如 AUTOPAY PYMT、CREDIT CARD PAYMENT）|"fee"（手续费）|"interest"（利息）|"fx"（换汇/购金腿：如「购入金/外汇支出」「外币兑换」「FX」，以及紧随其后同日的外币子表 DEPOSIT 入账——两条都标 fx）|"other"
 
 提取规则：
-1. 逐行转录全部交易，禁止汇总、跳行、并单；一个日期组下多笔交易各自成条。
+1. 逐行转录全部交易，禁止汇总、跳行、并单；一个日期组下多笔交易各自成条。**金额列出现多个数字 = 多笔独立交易**。真实例子（HSBC One 24 Aug 组）：
+   24 Aug  HSBC PRO FUND TRU HK / 489000111222333444 / N82300000001 (23AUG26)   2,000.00   2,000.00   401,000.00
+   ↑金额列有两个 2,000.00 = 两笔独立支出（第二笔是购入金/外汇支出），必须输出两条 entries（第一条 balance_after=null，第二条=401,000.00）。换汇/购金的腿（「购入金/外汇支出」或裸参考号行）是普通交易，照常提取。
 2. 无日期前缀的行继承上方最近的日期（日期列纵向合并是常见排版）。
 3. 商户续行（如 "APPLE PAY-MOBILE:5339"、"OCTOPUS CARD: ..." 这类无日期无金额的缩进行）并入上一条的 merchant，不独立成条。
 4. 期初/期末余额行（B/F BALANCE、C/F BALANCE、OPENING/CLOSING、PREVIOUS BALANCE）、Transaction Summary 汇总行、营销与说明文字不进 entries。

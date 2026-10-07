@@ -20,6 +20,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.models.account import Account
 from app.models.transaction import Transaction
 
 # kind values that never take part in expense/income matching — repayment is
@@ -90,6 +91,7 @@ class NormalizedStatement:
     period_start: date | None
     period_end: date | None
     period_derived: bool
+    number: str | None = None   # full card/account number, spaces stripped
     entries: list[StmtEntry] = field(default_factory=list)
     excluded: list[StmtEntry] = field(default_factory=list)
     truncated_entries: bool = False
@@ -216,6 +218,7 @@ def normalize_statement_entries(
         is_credit_card=is_credit_card,
         bank=(meta.get("bank") or "").strip(),
         card_last4=(meta.get("card_last4") or "").strip()[-4:],
+        number=(meta.get("account_number") or "").replace(" ", "").strip() or None,
         period_start=p_start,
         period_end=p_end,
         period_derived=False,
@@ -224,8 +227,16 @@ def normalize_statement_entries(
     raw_entries = extraction.get("entries") or []
     kept = 0
     # running balance per currency chain — advances on EVERY kept row
-    # (excluded included) so a skipped repayment doesn't tear the chain
+    # (excluded included); B/F opening balances anchor the FIRST row
     seen: dict[str, Decimal] = {}
+    for _cur, _raw in (meta.get("opening_balances") or {}).items():
+        _bal = _signed_balance(_raw, is_credit_card)
+        if _bal is not None:
+            seen[str(_cur).upper()] = _bal
+    # amounts since the last printed balance cell — sparse tables print one
+    # balance per row GROUP, so a row's delta covers everything since the
+    # previous printed balance (design §3.2, HSBC One 24-Aug group)
+    pending: dict[str, Decimal] = {}
     prev_date: date | None = None
 
     for raw in raw_entries:
@@ -272,21 +283,37 @@ def normalize_statement_entries(
         balance_raw = raw.get("balance_after")
         balance = _signed_balance(balance_raw, is_credit_card)
         prev_balance = seen.get(entry.currency) if (balance is not None and entry.currency) else None
+        carried = pending.get(entry.currency, Decimal("0")) if entry.currency else Decimal("0")
+        # the balance tier only decides direction for a SOLO row — when the
+        # printed balance spans a multi-row group, its delta is the group sum
+        solo_row = balance is not None and carried == 0
         delta = 0
-        if balance is not None and entry.currency and prev_balance is not None and amount > 0:
+        if solo_row and prev_balance is not None and amount > 0:
             delta = 1 if balance > prev_balance else (-1 if balance < prev_balance else 0)
 
         if entry.kind in EXCLUDED_KINDS:
             result.excluded.append(entry)
+            # excluded rows still move the chain — provisional direction from
+            # column/flag signals (no balance tier available for them)
+            t = entry.raw.get("col_direction")
+            if t not in ("income", "expense"):
+                t = _direction_from_flag(entry.raw.get("flag")) or _direction_from_flag(amount_flag) or "expense"
         else:
             result.entries.append(entry)
             _infer_direction(entry, delta, is_credit_card, amount_flag)
-            if prev_balance is not None and amount > 0:
-                expected = entry.amount * _balance_delta_sign(entry.type, is_credit_card)
-                if abs((balance - prev_balance) - expected) > _BALANCE_TOLERANCE:
-                    entry.balance_mismatch = True
-        if balance is not None and entry.currency:
-            seen[entry.currency] = balance
+            t = entry.type
+        signed = amount * _balance_delta_sign(t, is_credit_card) if amount else Decimal("0")
+        if entry.currency:
+            if balance is not None:
+                if prev_balance is not None and amount > 0:
+                    # sparse tables: this printed balance covers the whole
+                    # group since the previous printed balance
+                    if abs((balance - prev_balance) - (carried + signed)) > _BALANCE_TOLERANCE:
+                        entry.balance_mismatch = True
+                seen[entry.currency] = balance
+                pending[entry.currency] = Decimal("0")
+            else:
+                pending[entry.currency] = carried + signed
 
     if period is None and result.entries:
         dates = [e.date for e in result.entries if e.date]
@@ -362,6 +389,7 @@ class TxnSnap:
     merchant: str
     title: str
     account_id: int | None
+    account_name: str = ""   # display only (mismatch details name both sides)
 
 
 @dataclass
@@ -453,7 +481,7 @@ def match_statement(
     db: Any,
     user_id: int,
     normalized: NormalizedStatement,
-    stmt_account_id: int | None = None,
+    stmt_account_ids: set[int] | None = None,
     *,
     date_buffer_days: int = 2,
     post_date_buffer_days: int = 5,
@@ -462,8 +490,9 @@ def match_statement(
     """Match normalized statement entries against the user's records.
 
     Any data change surfaces as a candidate — nothing here writes; the node
-    applies fixes only after user confirmation. stmt_account_id scopes the
-    reverse-diff and the account-mismatch demotion; matching itself is
+    applies fixes only after user confirmation. stmt_account_ids scopes the
+    reverse-diff and the account-mismatch demotion (multi-currency statements
+    resolve to several accounts, design §3.2b); matching itself stays
     account-agnostic (商户/账户都是弱信号, design §4).
     """
     result = MatchResult()
@@ -492,6 +521,9 @@ def match_statement(
         .order_by(Transaction.id)
         .all()
     ]
+    _names = {a.id: a.name for a in db.query(Account).filter(Account.user_id == user_id).all()}
+    for _t in pool:
+        _t.account_name = _names.get(_t.account_id or -1, "")
     consumed: set[int] = set()
     # txns cited by uncertain pairings — excluded from reverse-diff but NOT
     # consumed: a near-match must stay pairable for a later exact entry
@@ -531,14 +563,14 @@ def match_statement(
     # ── account-mismatch demotion: a cross-account exact match on the
     # statement's own entry is the wrong-account record signal (记在微信、
     # 实际走了卡) — demote from matched to a confirm-gated fix candidate
-    if stmt_account_id is not None:
+    if stmt_account_ids:
         kept: list[MatchPair] = []
         for p in result.matched:
-            if p.txn.account_id != stmt_account_id:
+            if p.txn.account_id not in stmt_account_ids:
                 result.mismatches.append(MismatchCandidate(
                     kind="account", entry=p.entry, txn=p.txn,
                     detail=f"账单走本账户，记录挂在其他账户（#{p.txn.id}）",
-                    fix={"account_id": stmt_account_id},
+                    fix={"account_move": True},
                 ))
             else:
                 kept.append(p)
@@ -619,12 +651,12 @@ def match_statement(
 
     # ── reverse-diff: recorded on the statement account, inside the period,
     # consumed by nothing — informational only (design §4) ──
-    if stmt_account_id is not None:
+    if stmt_account_ids:
         lo = normalized.period_start - timedelta(days=post_date_buffer_days)
         hi = normalized.period_end
         tail_start = normalized.period_end - timedelta(days=post_date_buffer_days)
         for t in pool:
-            if t.id in consumed or t.id in referenced or t.account_id != stmt_account_id:
+            if t.id in consumed or t.id in referenced or t.account_id not in stmt_account_ids:
                 continue
             if not (lo <= t.txn_date <= hi):
                 continue  # after period end = next statement's business

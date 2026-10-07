@@ -20,7 +20,8 @@ UID = 1
 EXTRACTION = {
     "doc_type": "credit_card_statement",
     "statement_meta": {
-        "bank": "SAMPLE BANK", "card_last4": "1234", "currency": "HKD",
+        "bank": "SAMPLE BANK", "account_number": "5289000000000001",
+        "card_last4": "1234", "currency": "HKD",
         "period_start": "2026-09-01", "period_end": "2026-09-30",
         "has_running_balance": False,
     },
@@ -35,34 +36,30 @@ EXTRACTION = {
 }
 
 
-def _extraction_json(bank: str = "SAMPLE BANK") -> str:
+def _extraction_json(bank: str = "SAMPLE BANK", number: str | None = "5289000000000001") -> str:
     import copy
     ext = copy.deepcopy(EXTRACTION)
     ext["statement_meta"]["bank"] = bank
+    ext["statement_meta"]["account_number"] = number
     return json.dumps(ext, ensure_ascii=False)
 
 
-class _Resp:
-    def __init__(self, content):
-        self.content = content
-
-
-class _FakeLLM:
-    def __init__(self, bank: str = "SAMPLE BANK"):
-        self._content = _extraction_json(bank)
-
-    async def ainvoke(self, messages):
-        return _Resp(self._content)
+def _extract_fn(bank: str = "SAMPLE BANK", number: str | None = "5289000000000001"):
+    """Callable standing in for the DeepSeek extraction call."""
+    content = _extraction_json(bank, number)
+    return lambda prompt_text: content
 
 
 def _patch(monkeypatch, extract_result=None, llm=None):
     if extract_result is None:
         extract_result = ExtractResult(text="anything", pages=1, total_pages=1)
     monkeypatch.setattr(stmt_mod, "extract_pdf_text", lambda *a, **kw: extract_result)
-    monkeypatch.setattr(
-        "app.agent.graphs.nodes.statements.get_text_llm",
-        lambda temperature=0.0: llm or _FakeLLM(),
-    )
+    sync_fn = llm or _extract_fn()
+
+    async def _async_extract(prompt_text):   # node awaits the real HTTP call
+        return sync_fn(prompt_text)
+
+    monkeypatch.setattr(stmt_mod, "_llm_extract_raw", _async_extract)
     return llm
 
 
@@ -81,11 +78,30 @@ def upload_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def seeded_account():
+def seeded_ledgers():
+    """Statement currencies resolve ledgers independently of the CNY
+    TestLedger — unique HKD/JPY ledgers keep the flow silent."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        made = [Ledger(owner_id=UID, name="对账港币本", currency="HKD"),
+                Ledger(owner_id=UID, name="对账日圆本", currency="JPY")]
+        db.add_all(made)
+        db.commit()
+        yield made
+    finally:
+        db.query(Ledger).filter(Ledger.owner_id == UID,
+                                Ledger.name.in_(["对账港币本", "对账日圆本"])).delete()
+        db.commit()
+        db.close()
+
+
+@pytest.fixture()
+def seeded_account(seeded_ledgers):
     db = SessionLocal()
     try:
         acc = Account(user_id=UID, name="SampleCard", type=AccountType.credit_card,
-                      default_currency="HKD")
+                      default_currency="HKD", number="5289 0000 0000 0001")
         db.add(acc)
         db.commit()
         db.refresh(acc)
@@ -96,14 +112,14 @@ def seeded_account():
         db.close()
 
 
-def _mk_txn(account_id, amount, date_str, merchant, title=""):
+def _mk_txn(account_id, amount, date_str, merchant, title="", currency="HKD", type_="expense"):
     from datetime import datetime
     db = SessionLocal()
     try:
         tx = Transaction(
-            user_id=UID, ledger_id=1, account_id=account_id, type="expense",
-            original_amount=amount, currency="HKD", base_amount=amount,
-            base_currency="HKD", merchant=merchant, title=title,
+            user_id=UID, ledger_id=1, account_id=account_id, type=type_,
+            original_amount=amount, currency=currency, base_amount=amount,
+            base_currency=currency, merchant=merchant, title=title,
             txn_date=datetime.fromisoformat(date_str),
         )
         db.add(tx)
@@ -180,10 +196,9 @@ async def test_password_roundtrip(monkeypatch, tmp_path, seeded_account):
         return ExtractResult(text="ok", pages=1, total_pages=1)
 
     monkeypatch.setattr(stmt_mod, "extract_pdf_text", fake_extract)
-    monkeypatch.setattr(
-        "app.agent.graphs.nodes.statements.get_text_llm",
-        lambda temperature=0.0: _FakeLLM(),
-    )
+    async def _async_extract(prompt_text):
+        return _extract_fn()(prompt_text)
+    monkeypatch.setattr(stmt_mod, "_llm_extract_raw", _async_extract)
     try:
         first = await parse_statement_node(_state(tmp_path))
         assert first["pending_interrupt_reason"] and "密码" in first["pending_interrupt_reason"]
@@ -214,7 +229,7 @@ async def test_account_interrupt_and_resume(monkeypatch, tmp_path, seeded_accoun
     finally:
         db.close()
     # QQ BANK resolves to no account → interrupt; extraction carried for resume
-    _patch(monkeypatch, llm=_FakeLLM(bank="QQ BANK"))
+    _patch(monkeypatch, llm=_extract_fn(bank="QQ BANK", number=None))
     try:
         first = await parse_statement_node(_state(tmp_path))
         assert "是哪个账户" in first["pending_interrupt_reason"]
@@ -241,11 +256,7 @@ async def test_account_interrupt_and_resume(monkeypatch, tmp_path, seeded_accoun
 
 
 async def test_summary_only_pdf(monkeypatch, tmp_path, seeded_account):
-    class _EmptyLLM:
-        async def ainvoke(self, messages):
-            return _Resp('{"doc_type": "other", "statement_meta": {}, "entries": []}')
-
-    _patch(monkeypatch, llm=_EmptyLLM())
+    _patch(monkeypatch, llm=lambda prompt_text: '{"doc_type": "other", "statement_meta": {}, "entries": []}')
     r = await parse_statement_node(_state(tmp_path))
     assert "组合摘要" in r["reply"]
     assert "pending_interrupt_reason" not in r
@@ -278,7 +289,9 @@ async def test_classifier_pdf_forces_statement_over_text_intent(monkeypatch):
 
     class _FakeLLM:
         async def ainvoke(self, messages):
-            return _Resp('{"intent": "record_transaction", "confidence": 0.9}')
+            class _R:
+                content = '{"intent": "record_transaction", "confidence": 0.9}'
+            return _R()
 
     monkeypatch.setattr(clf, "get_text_llm", lambda temperature=0.0: _FakeLLM())
     r = await clf.intent_classifier_node({
@@ -306,22 +319,23 @@ async def test_letter_pool_extends_past_26(monkeypatch, tmp_path, seeded_account
     finally:
         db.close()
 
-    class _WideLLM:
-        async def ainvoke(self, messages):
-            return _Resp(json.dumps({
-                "doc_type": "credit_card_statement",
-                "statement_meta": {"bank": "SAMPLE BANK", "card_last4": "1234",
-                                   "currency": "HKD",
-                                   "period_start": "2026-09-01",
-                                   "period_end": "2026-09-30"},
-                "entries": [
-                    {"trade_date": f"2026-09-{1 + i % 28:02d}", "raw_amount": str(10 + i),
-                     "currency": "HKD", "merchant": f"MERCHANT {i}", "kind": "purchase"}
-                    for i in range(30)
-                ],
-            }))
+    def _wide(prompt_text):
+        return json.dumps({
+            "doc_type": "credit_card_statement",
+            "statement_meta": {"bank": "SAMPLE BANK",
+                               "account_number": "5289000000000001",
+                               "card_last4": "1234",
+                               "currency": "HKD",
+                               "period_start": "2026-09-01",
+                               "period_end": "2026-09-30"},
+            "entries": [
+                {"trade_date": f"2026-09-{1 + i % 28:02d}", "raw_amount": str(10 + i),
+                 "currency": "HKD", "merchant": f"MERCHANT {i}", "kind": "purchase"}
+                for i in range(30)
+            ],
+        })
 
-    _patch(monkeypatch, llm=_WideLLM())
+    _patch(monkeypatch, llm=_wide)
     try:
         r = await parse_statement_node(_state(tmp_path))
     finally:
@@ -591,3 +605,757 @@ async def test_actions_apply_account_fix(monkeypatch, tmp_path, seeded_account):
             db.commit()
         finally:
             db.close()
+
+
+# ── G2: number-first resolution, per-currency split, orphan currencies ──────
+
+def _bank_llm(entries, number="123-456789-001", bank="HSBC"):
+    content = json.dumps({
+        "doc_type": "bank_statement",
+        "statement_meta": {"bank": bank, "account_number": number,
+                           "currency": "HKD",
+                           "period_start": "2026-08-17", "period_end": "2026-09-17"},
+        "entries": entries,
+    }, ensure_ascii=False)
+    return lambda prompt_text: content
+
+
+_BANK_ENTRIES = [
+    {"trade_date": "2026-08-24", "raw_amount": "2,000.00", "col_direction": "expense",
+     "currency": "HKD", "merchant": "FX LEG", "kind": "other"},
+    {"trade_date": "2026-08-24", "raw_amount": "2,000.00", "col_direction": "expense",
+     "currency": "HKD", "merchant": "FUND", "kind": "other"},
+    {"trade_date": "2026-08-24", "raw_amount": "40,232", "col_direction": "income",
+     "currency": "JPY", "merchant": "DEPOSIT", "kind": "other"},
+]
+
+
+@pytest.fixture()
+def dual_currency_accounts(seeded_account):
+    db = SessionLocal()
+    try:
+        jpy = Account(user_id=UID, name="汇丰日圆", type=AccountType.bank,
+                      default_currency="JPY", number="123456789001")
+        db.add(jpy)
+        hkd = Account(user_id=UID, name="汇丰港元", type=AccountType.bank,
+                      default_currency="HKD", number="123-456789-001")
+        db.add(hkd)
+        db.commit()
+        db.refresh(jpy); db.refresh(hkd)
+        yield hkd.id, jpy.id
+    finally:
+        db.query(Account).filter(Account.user_id == UID,
+                                 Account.name.in_(["汇丰日圆", "汇丰港元"])).delete()
+        db.commit()
+        db.close()
+
+
+async def test_same_number_multi_currency_split_and_fx_transfer(monkeypatch, tmp_path, dual_currency_accounts):
+    """The one_account shape: the FX leg + JPY DEPOSIT pair into ONE
+    suggested transfer (转), the FUND leg stays a plain missing entry."""
+    hkd_id, jpy_id = dual_currency_accounts
+    _patch(monkeypatch, llm=_bank_llm(_BANK_ENTRIES))
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+
+        report = r["pending_interrupt_reason"]
+        assert "汇丰港元(HKD)" in report and "汇丰日圆(JPY)" in report
+        payload = r["preliminary_data"]
+        assert payload["accounts"]["HKD"]["id"] == hkd_id
+        assert payload["accounts"]["JPY"]["id"] == jpy_id
+        assert "币种无对应账户" not in report
+        assert [m["merchant"] for m in payload["missing"]] == ["FUND"]   # FX legs paired off
+        fx = [f for f in payload["fixes"] if f["kind"] == "fx_transfer"]
+        assert len(fx) == 1 and fx[0]["fix"]["from_amount"] == "2000.00"
+        assert fx[0]["fix"]["to_amount"] == "40232"
+        assert "疑似换汇转账 1 笔" in report and "转" in report
+        assert payload["ledgers"]["HKD"] and payload["ledgers"]["JPY"]
+
+        # 转 creates the transfer: 2000 HKD → 40232 JPY, ledger = OUT currency's
+        r2 = await parse_statement_node(_actions_state(payload, f"转{fx[0]['key']}"))
+        db = SessionLocal()
+        try:
+            from app.models.ledger import Ledger
+            tx = db.query(Transaction).filter(
+                Transaction.user_id == UID, Transaction.type == "transfer").one()
+            assert tx.original_amount == 2000 and tx.currency == "HKD"
+            assert tx.to_amount == 40232 and tx.to_currency == "JPY"
+            assert tx.account_id == hkd_id and tx.to_account_id == jpy_id
+            hkd_ledger = db.query(Ledger).filter(
+                Ledger.owner_id == UID, Ledger.currency == "HKD").one()
+            assert tx.ledger_id == hkd_ledger.id
+            assert tx.base_currency == "HKD"
+        finally:
+            db.close()
+        assert "已记转账" in r2["pending_interrupt_reason"]
+    finally:
+        _del_txns("FUND")
+        db = SessionLocal()
+        try:
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.type == "transfer").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_orphan_currency_not_recordable(monkeypatch, tmp_path, seeded_account):
+    # same number, but ONLY an HKD account exists — the JPY leg is an orphan
+    db = SessionLocal()
+    try:
+        hkd = Account(user_id=UID, name="汇丰港元", type=AccountType.bank,
+                      default_currency="HKD", number="123-456789-001")
+        db.add(hkd); db.commit(); db.refresh(hkd)
+        hkd_id = hkd.id
+    finally:
+        db.close()
+    _patch(monkeypatch, llm=_bank_llm(_BANK_ENTRIES))
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+
+        report = r["pending_interrupt_reason"]
+        assert "币种无对应账户" in report and "DEPOSIT" in report and "40232" in report
+        payload = r["preliminary_data"]
+        assert len(payload["missing"]) == 2               # HKD legs only
+        assert all(m["currency"] == "HKD" for m in payload["missing"])
+
+        r2 = await parse_statement_node(_actions_state(payload, "全部补记"))
+        db = SessionLocal()
+        try:
+            assert db.query(Transaction).filter(
+                Transaction.user_id == UID, Transaction.merchant == "DEPOSIT").count() == 0
+        finally:
+            db.close()
+        assert "对账完成" in r2["reply"]
+    finally:
+        _del_txns("FX LEG"); _del_txns("FUND")
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID, Account.name == "汇丰港元").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_create_account_node_passes_number(db):
+    from app.agent.graphs.nodes.accounts import create_account_node
+    from app.database import SessionLocal
+
+    r = await create_account_node({
+        "user_id": UID,
+        "preliminary_data": {"name": "卡号测试户", "type": "bank", "currency": "HKD",
+                             "number": "4557 0000 0000 0002"},
+    })
+    assert "已创建" in r["reply"]
+    db2 = SessionLocal()
+    try:
+        acc = db2.query(Account).filter(Account.user_id == UID,
+                                        Account.name == "卡号测试户").one()
+        assert acc.number == "4557000000000002"     # spaces stripped
+    finally:
+        db2.query(Account).filter(Account.user_id == UID, Account.name == "卡号测试户").delete()
+        db2.commit()
+        db2.close()
+
+
+async def test_duplicate_same_number_same_currency_asks(monkeypatch, tmp_path, seeded_account):
+    """Two HKD accounts sharing one number is a setup typo — never pick one
+    silently, ask the user (regression: next() picked the lower id)."""
+    db = SessionLocal()
+    try:
+        for name in ("汇丰A", "汇丰B"):
+            db.add(Account(user_id=UID, name=name, type=AccountType.bank,
+                           default_currency="HKD", number="123-456789-001"))
+        db.commit()
+    finally:
+        db.close()
+    _patch(monkeypatch, llm=_bank_llm(_BANK_ENTRIES))
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+        assert "是哪个账户的" in r["pending_interrupt_reason"]
+        assert not r.get("preliminary_data", {}).get("accounts")
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID,
+                                     Account.name.in_(["汇丰A", "汇丰B"])).delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_update_account_number_via_agent(db):
+    from app.agent.graphs.nodes.accounts import update_account_node
+
+    db2 = SessionLocal()
+    try:
+        acc = Account(user_id=UID, name="卡号更新测试", type=AccountType.bank,
+                      default_currency="HKD")
+        db2.add(acc); db2.commit(); db2.refresh(acc)
+        acc_id = acc.id
+    finally:
+        db2.close()
+
+    r = await update_account_node({
+        "user_id": UID,
+        "preliminary_data": {"name": "卡号更新测试",
+                             "updates": {"number": "123 456789 001"}},
+    })
+    assert "卡号" in r["reply"]
+    r2 = await update_account_node({
+        "user_id": UID,
+        "preliminary_data": {"name": "卡号更新测试", "updates": {"number": ""}},
+    })
+    db2 = SessionLocal()
+    try:
+        acc = db2.get(Account, acc_id)
+        assert acc.number is None           # 空串 = 清除
+    finally:
+        db2.query(Account).filter(Account.user_id == UID, Account.name == "卡号更新测试").delete()
+        db2.commit()
+        db2.close()
+
+
+# ── anti-merge: opening-balance anchor + evidence-backed repair round ──────
+
+_MERGED_EXTRACTION = {
+    "doc_type": "bank_statement",
+    "statement_meta": {"bank": "HSBC", "account_number": "123-456789-001",
+                       "currency": "HKD", "period_start": "2026-08-17",
+                       "period_end": "2026-09-17",
+                       "opening_balances": {"HKD": "405000.00"}},
+    "entries": [
+        {"trade_date": "24 Aug 2026", "raw_amount": "2,000.00",
+         "col_direction": "expense", "currency": "HKD",
+         "merchant": "FUND+FX MERGED", "balance_after": "401,000.00"},
+        {"trade_date": "2026-09-07", "raw_amount": "30,000.00",
+         "col_direction": "income", "currency": "HKD",
+         "merchant": "CHEQUE IN", "balance_after": "431,000.00"},
+    ],
+}
+
+_SPLIT_EXTRACTION = {
+    **_MERGED_EXTRACTION,
+    "entries": [
+        {"trade_date": "24 Aug 2026", "raw_amount": "2,000.00",
+         "col_direction": "expense", "currency": "HKD",
+         "merchant": "FUND", "balance_after": None},
+        {"trade_date": "24 Aug 2026", "raw_amount": "2,000.00",
+         "col_direction": "expense", "currency": "HKD",
+         "merchant": "FX LEG", "balance_after": "401,000.00"},
+        {"trade_date": "2026-09-07", "raw_amount": "30,000.00",
+         "col_direction": "income", "currency": "HKD",
+         "merchant": "CHEQUE IN", "balance_after": "431,000.00"},
+    ],
+}
+
+
+async def test_merged_group_repaired_by_second_round(monkeypatch, tmp_path, dual_currency_accounts):
+    calls = []
+
+    def fake(prompt_text):
+        calls.append(prompt_text)
+        return json.dumps(_MERGED_EXTRACTION if len(calls) == 1 else _SPLIT_EXTRACTION,
+                          ensure_ascii=False)
+
+    _patch(monkeypatch, llm=fake)
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+
+        assert len(calls) == 2                       # repair round fired
+        assert "余额校验" in calls[1] or "并成了一笔" in calls[1]   # evidence in the nudge
+        merchants = [m["merchant"] for m in r["preliminary_data"]["missing"]]
+        assert "FUND" in merchants and "FX LEG" in merchants
+    finally:
+        _del_txns("FUND"); _del_txns("FX LEG"); _del_txns("CHEQUE IN")
+
+
+async def test_repair_failure_keeps_flags_visible(monkeypatch, tmp_path, dual_currency_accounts):
+    def always_merged(prompt_text):
+        return json.dumps(_MERGED_EXTRACTION, ensure_ascii=False)
+
+    _patch(monkeypatch, llm=always_merged)
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+
+        # repair couldn't fix it — the mismatched row surfaces as 待确认
+        report = r["pending_interrupt_reason"]
+        assert "余额校验不符" in report
+        merchants = [m["merchant"] for m in r["preliminary_data"]["missing"]]
+        assert "FUND+FX MERGED" not in merchants       # mismatched row is uncertain, not a record suggestion
+    finally:
+        _del_txns("CHEQUE IN")
+
+
+async def test_record_missing_lands_in_currency_ledger(monkeypatch, tmp_path, seeded_account, seeded_ledgers):
+    """Ledger choice is decoupled from the ACTIVE ledger: the payload's
+    per-currency resolution wins (active CNY TestLedger never claims them)."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        hkd_id = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "对账港币本").one().id
+        jpy_id = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "对账日圆本").one().id
+    finally:
+        db.close()
+
+    payload = _payload(missing=[
+        {"type": "expense", "amount": 2000, "currency": "HKD",
+         "date": _date(2026, 8, 24), "merchant": "LEDGER FX", "notes": ""},
+        {"type": "income", "amount": 40232, "currency": "JPY",
+         "date": _date(2026, 8, 24), "merchant": "LEDGER JPY", "notes": ""},
+    ], account_id=seeded_account.id)
+    payload["ledgers"] = {"HKD": hkd_id, "JPY": jpy_id}
+    state = _actions_state(payload, "1-2")
+    state["current_ledger_id"] = 1                 # ACTIVE ledger is CNY
+    state["current_ledger_currency"] = "CNY"
+    try:
+        await parse_statement_node(state)
+
+        db = SessionLocal()
+        try:
+            fx = db.query(Transaction).filter(Transaction.user_id == UID,
+                                              Transaction.merchant == "LEDGER FX").one()
+            jpy_tx = db.query(Transaction).filter(Transaction.user_id == UID,
+                                                  Transaction.merchant == "LEDGER JPY").one()
+            assert fx.ledger_id == hkd_id
+            assert fx.base_currency == "HKD" and fx.base_amount == fx.original_amount
+            assert jpy_tx.ledger_id == jpy_id
+        finally:
+            db.close()
+    finally:
+        _del_txns("LEDGER FX"); _del_txns("LEDGER JPY")
+
+
+async def test_match_on_statement_account_not_demoted(monkeypatch, tmp_path, dual_currency_accounts):
+    """Regression: the node passed a set of Account OBJECTS where int ids were
+    compared — every tier-1 match got falsely demoted to 账户记错 and 改A
+    rewrote the same account_id (looked like nothing changed)."""
+    hkd_id, jpy_id = dual_currency_accounts
+    _mk_txn(jpy_id, 40232, "2026-08-24", "已入账日圆", currency="JPY", type_="income")
+    entries = [
+        {"trade_date": "2026-08-24", "raw_amount": "40,232", "col_direction": "income",
+         "currency": "JPY", "merchant": "DEPOSIT", "kind": "other"},
+    ]
+    _patch(monkeypatch, llm=_bank_llm(entries))
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+
+        assert "已记录 1 笔" in r["pending_interrupt_reason"]
+        assert not r["preliminary_data"]["fixes"]           # no false account mismatch
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.merchant == "已入账日圆").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_account_mismatch_detail_names_both_accounts(monkeypatch, tmp_path, seeded_account):
+    """The 记错 detail must say WHICH accounts (账单走「X」，记录挂在「Y」) —
+    not 本账户/其他账户."""
+    db = SessionLocal()
+    try:
+        wrong = Account(user_id=UID, name="现金", type=AccountType.cash, default_currency="JPY")
+        db.add(wrong); db.commit(); db.refresh(wrong)
+        wrong_id = wrong.id
+    finally:
+        db.close()
+    tx_id = _mk_txn(wrong_id, 40232, "2026-08-24", "挂错户")
+    payload = _payload(fixes=[{
+        "key": "A", "kind": "account", "txn_id": tx_id,
+        "fix": {"account_id": seeded_account.id},
+        "detail": "记录挂在「现金」，月结单显示应为「SampleCard」（#%d）" % tx_id,
+    }])
+    try:
+        r = await parse_statement_node(_actions_state(payload, "改A"))
+        db = SessionLocal()
+        try:
+            assert db.get(Transaction, tx_id).account_id == seeded_account.id
+        finally:
+            db.close()
+        assert "现金" in r["reply"] and "SampleCard" in r["reply"]
+    finally:
+        _del_txns("挂错户")
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID, Account.name == "现金",
+                                     Account.id == wrong_id).delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_ambiguous_currency_ledger_asks_then_resumes(monkeypatch, tmp_path, dual_currency_accounts, seeded_ledgers):
+    """Two JPY ledgers → ask which one; the answer rides into the payload's
+    ledgers map (decoupled from the ACTIVE ledger)."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        extra = Ledger(owner_id=UID, name="日本旅游", currency="JPY")
+        db.add(extra); db.commit(); db.refresh(extra)
+        extra_id = extra.id
+    finally:
+        db.close()
+
+    entries = [{"trade_date": "2026-08-24", "raw_amount": "40,232",
+                "col_direction": "income", "currency": "JPY",
+                "merchant": "纯入账", "kind": "other"}]
+    _patch(monkeypatch, llm=_bank_llm(entries))
+    try:
+        first = await parse_statement_node(_state(tmp_path))
+        q = first["pending_interrupt_reason"]
+        assert "JPY" in q and "对账日圆本" in q and "日本旅游" in q
+        assert first["preliminary_data"]["stage"] == "ledger"
+
+        resume = _state(tmp_path, text="日本旅游")
+        resume.update({"asked_count": 1,
+                       "hitl_data": first["preliminary_data"],
+                       "pending_question": q})
+        r = await parse_statement_node(resume)
+        payload = r["preliminary_data"]
+        assert payload["ledgers"]["JPY"] == extra_id
+        assert [m["merchant"] for m in payload["missing"]] == ["纯入账"]
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Ledger).filter(Ledger.owner_id == UID, Ledger.name == "日本旅游").delete()
+            db.commit()
+        finally:
+            db.close()
+        _del_txns("纯入账")
+
+
+async def test_booked_fx_transfer_consumed_without_false_repair(
+        monkeypatch, tmp_path, dual_currency_accounts):
+    """An already-booked transfer consumes its legs silently; a second
+    fx-looking deposit within ±1d must NOT re-pair with the spent out leg
+    (no false 转X suggestion) — it stays a plain missing entry."""
+    from datetime import datetime
+    hkd_id, jpy_id = dual_currency_accounts
+    db = SessionLocal()
+    try:
+        db.add(Transaction(user_id=UID, ledger_id=1, type="transfer",
+                           account_id=hkd_id, to_account_id=jpy_id,
+                           original_amount=2000, currency="HKD",
+                           to_amount=40232, to_currency="JPY",
+                           base_amount=2000, base_currency="HKD",
+                           merchant="BOOKED FX", txn_date=datetime(2026, 8, 24)))
+        db.commit()
+    finally:
+        db.close()
+
+    entries = [
+        {"trade_date": "2026-08-24", "raw_amount": "2,000.00", "col_direction": "expense",
+         "currency": "HKD", "merchant": "FX LEG", "kind": "fx"},
+        {"trade_date": "2026-08-24", "raw_amount": "40,232", "col_direction": "income",
+         "currency": "JPY", "merchant": "DEPOSIT", "kind": "fx"},
+        {"trade_date": "2026-08-24", "raw_amount": "50,000", "col_direction": "income",
+         "currency": "JPY", "merchant": "DEPOSIT", "kind": "fx"},
+    ]
+    _patch(monkeypatch, llm=_bank_llm(entries))
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+        report = r["pending_interrupt_reason"]
+        assert "疑似换汇转账" not in report
+        payload = r["preliminary_data"]
+        assert not [f for f in payload["fixes"] if f["kind"] == "fx_transfer"]
+        assert [m["merchant"] for m in payload["missing"]] == ["DEPOSIT"]
+        assert str(payload["missing"][0]["amount"]) == "50000"
+    finally:
+        _del_txns("BOOKED FX")
+
+
+async def test_two_round_actions_keep_currency_ledger_mapping(
+        monkeypatch, tmp_path, dual_currency_accounts, seeded_ledgers):
+    """The re-parked action payload must carry the per-currency account and
+    ledger maps: a JPY entry confirmed in round 2 lands in the JPY ledger and
+    JPY account — not the active (HKD) pair."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        hkd_lg = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "对账港币本").one().id
+        jpy_lg = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "对账日圆本").one().id
+    finally:
+        db.close()
+    hkd_id, jpy_id = dual_currency_accounts
+
+    payload = _payload(missing=[
+        {"type": "expense", "amount": 100, "currency": "HKD",
+         "date": _date(2026, 8, 24), "merchant": "ROUND1 HKD", "notes": ""},
+        {"type": "income", "amount": 5000, "currency": "JPY",
+         "date": _date(2026, 8, 24), "merchant": "ROUND2 JPY", "notes": ""},
+    ], account_id=hkd_id)
+    payload["accounts"] = {"HKD": {"id": hkd_id, "name": "汇丰港元"},
+                           "JPY": {"id": jpy_id, "name": "汇丰日圆"}}
+    payload["primary_id"] = hkd_id
+    payload["ledgers"] = {"HKD": hkd_lg, "JPY": jpy_lg}
+
+    try:
+        r1 = await parse_statement_node(_actions_state(payload, "1"))
+        re_parked = r1["preliminary_data"]
+        assert re_parked["ledgers"] == payload["ledgers"]
+        assert re_parked["accounts"] == payload["accounts"]
+
+        r2 = await parse_statement_node(_actions_state(re_parked, "1"))
+        assert "对账完成" in r2["reply"]
+        db = SessionLocal()
+        try:
+            jpy_tx = db.query(Transaction).filter(
+                Transaction.user_id == UID, Transaction.merchant == "ROUND2 JPY").one()
+            assert jpy_tx.ledger_id == jpy_lg
+            assert jpy_tx.account_id == jpy_id
+            assert jpy_tx.currency == "JPY"
+        finally:
+            db.close()
+    finally:
+        _del_txns("ROUND1 HKD"); _del_txns("ROUND2 JPY")
+
+
+async def test_ledger_ask_loops_over_currencies(
+        monkeypatch, tmp_path, dual_currency_accounts, seeded_ledgers):
+    """Two ambiguous currencies ask one at a time; both answers land in the
+    payload's ledgers map."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        extra = [Ledger(owner_id=UID, name="港币二号", currency="HKD"),
+                 Ledger(owner_id=UID, name="日本旅游", currency="JPY")]
+        db.add_all(extra); db.commit(); db.refresh(extra[0]); db.refresh(extra[1])
+        hkd2, jpy2 = extra[0].id, extra[1].id
+    finally:
+        db.close()
+
+    entries = [
+        {"trade_date": "2026-08-24", "raw_amount": "100.00", "col_direction": "expense",
+         "currency": "HKD", "merchant": "DUAL HKD", "kind": "other"},
+        {"trade_date": "2026-08-24", "raw_amount": "5,000", "col_direction": "expense",
+         "currency": "JPY", "merchant": "DUAL JPY", "kind": "other"},
+    ]
+    _patch(monkeypatch, llm=_bank_llm(entries))
+    try:
+        first = await parse_statement_node(_state(tmp_path))
+        assert "HKD" in first["pending_interrupt_reason"]
+        resume1 = _state(tmp_path, text="港币二号")
+        resume1.update({"asked_count": 1, "hitl_data": first["preliminary_data"],
+                        "pending_question": first["pending_interrupt_reason"]})
+        second = await parse_statement_node(resume1)
+        assert "JPY" in second["pending_interrupt_reason"]
+        resume2 = _state(tmp_path, text="日本旅游")
+        resume2.update({"asked_count": 2, "hitl_data": second["preliminary_data"],
+                        "pending_question": second["pending_interrupt_reason"]})
+        r = await parse_statement_node(resume2)
+        payload = r["preliminary_data"]
+        assert payload["ledgers"] == {"HKD": hkd2, "JPY": jpy2}
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Ledger).filter(Ledger.owner_id == UID,
+                                    Ledger.name.in_(["港币二号", "日本旅游"])).delete()
+            db.commit()
+        finally:
+            db.close()
+        _del_txns("DUAL HKD"); _del_txns("DUAL JPY")
+
+
+async def test_ledger_resume_keeps_hint_resolved_account(
+        monkeypatch, tmp_path, seeded_account, seeded_ledgers):
+    """No card number on the PDF: the account came from the user's note. The
+    ledger answer must not be mistaken for an account hint and re-ask."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        extra = Ledger(owner_id=UID, name="港币二号", currency="HKD")
+        db.add(extra); db.commit(); db.refresh(extra)
+        extra_id = extra.id
+    finally:
+        db.close()
+
+    entries = [{"trade_date": "2026-08-24", "raw_amount": "88.00",
+                "col_direction": "expense", "currency": "HKD",
+                "merchant": "HINT LEG", "kind": "other"}]
+    _patch(monkeypatch, llm=_bank_llm(entries, number=None))
+    try:
+        first = await parse_statement_node(_state(tmp_path, text="SampleCard"))
+        assert "HKD" in first["pending_interrupt_reason"]   # ledger ask, not account
+        resume = _state(tmp_path, text="港币二号")
+        resume.update({"asked_count": 1, "hitl_data": first["preliminary_data"],
+                       "pending_question": first["pending_interrupt_reason"]})
+        r = await parse_statement_node(resume)
+        assert "是哪个账户" not in r["pending_interrupt_reason"]
+        payload = r["preliminary_data"]
+        assert payload["accounts"]["HKD"]["id"] == seeded_account.id
+        assert payload["ledgers"]["HKD"] == extra_id
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Ledger).filter(Ledger.owner_id == UID, Ledger.name == "港币二号").delete()
+            db.commit()
+        finally:
+            db.close()
+        _del_txns("HINT LEG")
+
+
+async def test_wrong_verb_on_fx_transfer_is_polite_not_crash(monkeypatch, tmp_path, seeded_account):
+    """Regression: 改A on an fx item crashed with 'str' has no isoformat —
+    the skip condition let it reach _apply_fix. Must be a polite error."""
+    payload = _payload(fixes=[{
+        "key": "A", "kind": "fx_transfer", "txn_id": None,
+        "fix": {"from_account_id": 1, "to_account_id": 2,
+                "from_amount": "2000.00", "from_currency": "HKD",
+                "to_amount": "40232", "to_currency": "JPY",
+                "txn_date": "2026-08-24"},
+        "detail": "换汇",
+    }])
+    r = await parse_statement_node(_actions_state(payload, "改A"))
+    reply = r["pending_interrupt_reason"]
+    assert "请用「转A」" in reply
+    assert "未执行" in reply
+
+
+async def test_bare_letter_uses_suggested_verb(monkeypatch, tmp_path, seeded_account, seeded_ledgers):
+    """Bare "A" executes the report's suggested verb — 转 for fx items,
+    删 for duplicates — instead of "没看懂"."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        hkd_id = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "对账港币本").one().id
+        jpy_acc = Account(user_id=UID, name="裸字母日圆户", type=AccountType.bank,
+                          default_currency="JPY")
+        db.add(jpy_acc); db.commit(); db.refresh(jpy_acc)
+        jpy_acc_id = jpy_acc.id
+    finally:
+        db.close()
+    payload = _payload(fixes=[{
+        "key": "A", "kind": "fx_transfer", "txn_id": None,
+        "fix": {"from_account_id": seeded_account.id, "to_account_id": jpy_acc_id,
+                "from_amount": "2000.00", "from_currency": "HKD",
+                "to_amount": "40232", "to_currency": "JPY",
+                "txn_date": "2026-08-24"},
+        "detail": "换汇",
+    }])
+    payload["ledgers"] = {"HKD": hkd_id}
+    try:
+        r = await parse_statement_node(_actions_state(payload, "A"))
+        assert "已记转账 A" in r["reply"]
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(
+                Transaction.user_id == UID, Transaction.type == "transfer").one()
+            assert tx.to_amount == 40232 and tx.to_currency == "JPY"
+        finally:
+            db.close()
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.type == "transfer").delete()
+            db.query(Account).filter(Account.user_id == UID,
+                                     Account.name == "裸字母日圆户").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_multi_unresolved_ledgers_ask_queue(monkeypatch, tmp_path, dual_currency_accounts, seeded_ledgers):
+    """Two currencies BOTH unresolved (ambiguous HKD, missing TWD) must ask
+    one by one — never silently fall back to the active ledger for the
+    second (regression: the queue only handled one)."""
+    from app.models.ledger import Ledger
+    db = SessionLocal()
+    try:
+        second_hkd = Ledger(owner_id=UID, name="第二个港币本", currency="HKD")
+        twd_acc = Account(user_id=UID, name="台币户", type=AccountType.bank,
+                          default_currency="TWD", number="123456789001")
+        db.add_all([second_hkd, twd_acc]); db.commit()
+        db.refresh(second_hkd); db.refresh(twd_acc)
+        second_hkd_id = second_hkd.id
+    finally:
+        db.close()
+
+    entries = [
+        {"trade_date": "2026-08-24", "raw_amount": "1,000.00", "col_direction": "expense",
+         "currency": "HKD", "merchant": "QUEUE HKD", "kind": "other"},
+        {"trade_date": "2026-08-25", "raw_amount": "5,000", "col_direction": "income",
+         "currency": "TWD", "merchant": "QUEUE TWD", "kind": "other"},
+    ]
+    _patch(monkeypatch, llm=_bank_llm(entries))
+    try:
+        first = await parse_statement_node(_state(tmp_path))
+        q1 = first["pending_interrupt_reason"]
+        assert "HKD" in q1 and "第二个港币本" in q1
+        carry = first["preliminary_data"]
+        assert carry["pending_currencies"] == ["HKD", "TWD"] and carry["pending_currency"] == "HKD"
+
+        resume1 = _state(tmp_path, text="第二个港币本")
+        resume1.update({"asked_count": 1, "hitl_data": carry, "pending_question": q1})
+        second = await parse_statement_node(resume1)
+        q2 = second["pending_interrupt_reason"]
+        assert "TWD" in q2                              # the NEXT currency asks
+        assert second["preliminary_data"]["ledgers"]["HKD"] == second_hkd_id
+
+        resume2 = _state(tmp_path, text="对账日圆本")   # any ledger answers TWD
+        resume2.update({"asked_count": 2, "hitl_data": second["preliminary_data"],
+                        "pending_question": q2})
+        r = await parse_statement_node(resume2)
+        payload = r["preliminary_data"]
+        assert payload["ledgers"]["TWD"] is not None
+        assert {m["merchant"] for m in payload["missing"]} == {"QUEUE HKD", "QUEUE TWD"}
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Ledger).filter(Ledger.owner_id == UID, Ledger.name == "第二个港币本").delete()
+            db.query(Account).filter(Account.user_id == UID, Account.name == "台币户").delete()
+            db.commit()
+        finally:
+            db.close()
+        _del_txns("QUEUE HKD"); _del_txns("QUEUE TWD")
+
+
+async def test_fx_pair_already_booked_consumes_legs(monkeypatch, tmp_path, dual_currency_accounts, seeded_ledgers):
+    """An existing transfer with the same amounts on the same account pair
+    consumes both legs silently — no 🔁 suggestion, no missing, counted as
+    已记录 (regression: the branch had zero coverage)."""
+    hkd_id, jpy_id = dual_currency_accounts
+    from datetime import datetime as _dt
+    db = SessionLocal()
+    try:
+        from app.models.ledger import Ledger
+        hkd_lg = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "对账港币本").one()
+        db.add(Transaction(
+            user_id=UID, ledger_id=hkd_lg.id, type="transfer",
+            account_id=hkd_id, to_account_id=jpy_id,
+            original_amount=2000, currency="HKD", to_amount=40232, to_currency="JPY",
+            base_amount=2000, base_currency="HKD",
+            txn_date=_dt(2026, 8, 24), title="已记的换汇",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    _patch(monkeypatch, llm=_bank_llm(_BANK_ENTRIES))
+    try:
+        r = await parse_statement_node(_state(tmp_path))
+        report = r["pending_interrupt_reason"]
+        assert "疑似换汇转账" not in report            # no duplicate suggestion
+        assert "DEPOSIT" not in report                  # both legs consumed
+        assert "已记录 1 笔" in report
+        payload = r["preliminary_data"]
+        assert [m["merchant"] for m in payload["missing"]] == ["FUND"]
+        assert not [f for f in payload["fixes"] if f["kind"] == "fx_transfer"]
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.title == "已记的换汇").delete()
+            db.commit()
+        finally:
+            db.close()
+        _del_txns("FUND")
