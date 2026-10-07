@@ -20,6 +20,7 @@ function installFetchStub(
   entities: unknown[] = [],
   hints: unknown[] = [],
   chatResponse: Record<string, unknown> = { reply: '已记录', user_msg_id: 1, assistant_msg_id: 2 },
+  uploadResponse: Record<string, unknown> = { path: '/srv/uploads/abc.jpeg', filename: 'abc.jpeg', url: '/api/v1/upload/abc.jpeg' },
 ): RecordedCall[] {
   const calls: RecordedCall[] = [];
   const route = (url: string): unknown => {
@@ -30,7 +31,7 @@ function installFetchStub(
     if (url.includes('/agent/suggestions/hints')) return hints;
     if (url.includes('/agent/suggestions')) return suggestions;
     if (url.includes('/upload')) {
-      return { path: '/srv/uploads/abc.jpeg', filename: 'abc.jpeg', url: '/api/v1/upload/abc.jpeg' };
+      return uploadResponse;
     }
     if (url.includes('/agent/chat')) return chatResponse;
     throw new Error(`unmocked url: ${url}`);
@@ -330,5 +331,64 @@ describe('Chat desktop layout', () => {
     expect(dialog.className).toContain('flex-1');
     expect(dialog.className).toContain('mx-auto');
     expect(dialog.className).toContain('max-w-[51rem]');
+  });
+});
+
+describe('Chat PDF upload (statement reconcile)', () => {
+  const pdfUpload = {
+    path: '/srv/uploads/def9012.pdf',
+    filename: 'def9012.pdf',
+    url: '/api/v1/upload/def9012.pdf',
+  };
+
+  async function sendPdf(calls: RecordedCall[]) {
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/agent/history?'))).toBe(true));
+
+    const fileInput = container.querySelector('input[type="file"]')!;
+    fireEvent.change(fileInput, {
+      target: { files: [new File([new Uint8Array([37, 80, 68, 70])], 'stmt.pdf', { type: 'application/pdf' })] },
+    });
+
+    // composer shows a chip (filename), never an <img> preview
+    await screen.findByText('stmt.pdf');
+    expect(container.querySelector('img[alt="Preview"]')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Send message'));
+  }
+
+  it('uploads the PDF and sends file_path (not image_path) to the agent', async () => {
+    const calls = installFetchStub([], [], [], undefined, pdfUpload);
+    await sendPdf(calls);
+
+    const upload = await waitFor(() => {
+      const c = calls.find((c) => c.url.includes('/upload') && c.init.method === 'POST');
+      expect(c).toBeDefined();
+      return c!;
+    });
+    expect(upload).toBeDefined();
+
+    const chat = await waitFor(() => {
+      const c = calls.find((c) => c.url.includes('/agent/chat'));
+      expect(c).toBeDefined();
+      return c!;
+    });
+    const body = JSON.parse(String(chat.init.body));
+    expect(body.file_path).toBe('/srv/uploads/def9012.pdf');
+    expect(body.image_path).toBeUndefined();
+  });
+
+  it('renders the sent PDF as a chip that opens in a new tab', async () => {
+    const calls = installFetchStub([], [], [], undefined, pdfUpload);
+    await sendPdf(calls);
+
+    const chip = await screen.findByText('月结单 PDF');
+    const link = chip.closest('a')!;
+    expect(link.getAttribute('href')).toBe('/api/v1/upload/def9012.pdf');
+    expect(link.getAttribute('target')).toBe('_blank');
   });
 });

@@ -380,23 +380,29 @@ export function Chat() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const isPdf = file.type === 'application/pdf';
     // Validate type
-    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
     if (!allowed.includes(file.type)) {
-      alert('Please select a JPEG, PNG, or WebP image.');
+      alert('Please select a JPEG, PNG, or WebP image, or a PDF statement.');
       return;
     }
 
-    // Validate size (10 MB)
-    if (file.size > 10 * 1024 * 1024) {
-      alert('Image must be smaller than 10 MB.');
+    // Validate size (images 10 MB, PDFs 20 MB)
+    const maxBytes = (isPdf ? 20 : 10) * 1024 * 1024;
+    if (file.size > maxBytes) {
+      alert(isPdf ? 'PDF must be smaller than 20 MB.' : 'Image must be smaller than 10 MB.');
       return;
     }
 
     setSelectedFile(file);
-    const reader = new FileReader();
-    reader.onload = (ev) => setImagePreview(ev.target?.result as string);
-    reader.readAsDataURL(file);
+    if (isPdf) {
+      setImagePreview(null);   // no local preview — composer renders a chip
+    } else {
+      const reader = new FileReader();
+      reader.onload = (ev) => setImagePreview(ev.target?.result as string);
+      reader.readAsDataURL(file);
+    }
 
     // Reset input so the same file can be reselected
     e.target.value = '';
@@ -432,12 +438,13 @@ export function Chat() {
 
     // Capture image data URL before clearing state
     const captureImageUrl = imagePreview;
+    const sendingPdf = selectedFile?.type === 'application/pdf';
 
     // Optimistically add the user message
     const userMessage: Message = {
       id: generateId(),
       role: 'user',
-      content: text || '(sent an image)',
+      content: text || (sendingPdf ? '(sent a PDF)' : '(sent an image)'),
       timestamp: Date.now(),
       imageUrl: captureImageUrl ?? undefined,
     };
@@ -490,7 +497,8 @@ export function Chat() {
       const res = await api.post<ChatResponse>('/agent/chat', {
         text: text || '',
         user_id: userId,
-        image_path: imagePath,
+        image_path: sendingPdf ? undefined : imagePath,
+        file_path: sendingPdf ? imagePath : undefined,
         tz_offset: TZ_OFFSET, // receipt-printed local times → stored as UTC
       });
 
@@ -831,7 +839,20 @@ export function Chat() {
                         )}
                       >
                         {/* Image attachment — thumbnail, click for full size */}
-                        {msg.imageUrl && (
+                        {msg.imageUrl && msg.imageUrl.endsWith('.pdf') ? (
+                          <div className="mb-2">
+                            <a
+                              href={msg.imageUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface-light text-sm hover:bg-surface-hover transition-colors"
+                            >
+                              <span>📄</span>
+                              <span className="text-blue-400">月结单 PDF</span>
+                              <span className="text-xs text-gray-400">点击打开</span>
+                            </a>
+                          </div>
+                        ) : msg.imageUrl && (
                           <div className="mb-2">
                             <img
                               src={`${msg.imageUrl}${msg.imageUrl.includes('?') ? '&' : '?'}size=thumb`}
@@ -966,14 +987,18 @@ export function Chat() {
           </div>
         )}
 
-        {/* Image preview bar */}
-        {imagePreview && (
+        {/* Attachment preview bar (image thumbnail or PDF chip) */}
+        {(imagePreview || selectedFile?.type === 'application/pdf') && (
           <div className="flex items-center gap-2.5 bg-surface-light border border-border rounded-lg p-2 animate-in fade-in">
-            <img
-              src={imagePreview}
-              alt="Preview"
-              className="h-11 w-11 rounded-md object-cover border border-border flex-shrink-0"
-            />
+            {imagePreview ? (
+              <img
+                src={imagePreview}
+                alt="Preview"
+                className="h-11 w-11 rounded-md object-cover border border-border flex-shrink-0"
+              />
+            ) : (
+              <span className="h-11 w-11 rounded-md border border-border bg-surface flex items-center justify-center flex-shrink-0">📄</span>
+            )}
             <span className="text-xs text-gray-400 truncate flex-1">
               {selectedFile?.name}
             </span>
@@ -1033,7 +1058,7 @@ export function Chat() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png,image/webp,application/pdf"
             onChange={handleFileSelect}
             className="hidden"
           />

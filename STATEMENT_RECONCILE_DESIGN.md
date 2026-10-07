@@ -29,7 +29,7 @@
 1. **`routers/upload.py`**：接受 `application/pdf`（不压缩，原样存 uploads 目录，上限 20MB），返回同样的 `UploadResponse.url`。
 2. **前端 `chat.tsx:384`**：MIME 白名单加 `application/pdf`；PDF 显示为 📄 chip（点击新窗口打开），不进 `<img>` 预览。历史消息里 `.pdf` 结尾的 image_url 同样渲染 chip。
 3. **`ChatRequest` / runtime / state**：新增 `file_path`（不复用 image_path——语义清晰，receipt 流完全不触发）。state 加 `file_path: Optional[str]`（LangGraph 需在 schema 声明，否则丢键）。
-4. **classifier**：`file_path` 存在 → intent 直接 `parse_statement`（无文本时短路，有文本时也以文件为主，附言作账户 hint）。图片照旧走 parse_receipt——**不做**图片账单路径（已废弃）。
+4. **classifier**：`file_path` 存在 → intent 直接 `parse_statement`（节点消费 file_path 前校验路径归属 UPLOAD_DIR，防 payload 直传任意服务器路径）（无文本时短路，有文本时也以文件为主，附言作账户 hint）。图片照旧走 parse_receipt——**不做**图片账单路径（已废弃）。
 5. **chat_messages.image_url** 存 PDF 的 url（列复用，前端按扩展名分流渲染）。
 6. **PDF 生命周期 = 消息生命周期**：删除对话框里发 PDF 的那条消息 → 复用现有引用计数清理（agent.py 删除端点：无人再引用则连文件一起删；`.pdf` 无 thumb 变体，现有分支天然容错），达到"对完账删消息即清文件省空间/去敏感数据"。pending 中的 resume 不依赖文件（entries 已进 state）；文件删了只影响回看，不影响对账。
 

@@ -170,6 +170,7 @@ class LedgerGraphRuntime:
         sender: str | None = None,
         user_id: int | None = None,
         image_path: str | None = None,
+        file_path: str | None = None,
         tz_offset: int | None = None,
     ) -> dict:
         if self.app is None:
@@ -217,8 +218,10 @@ class LedgerGraphRuntime:
         mem = self._get_memory(user_id)
         mem.set_current_image(image_path)
         mem.add_user_message(text)
-        # image → browser-servable URL so history can re-render the thumbnail
+        # image → browser-servable URL so history can re-render the thumbnail;
+        # PDFs reuse the same column and render as a chip client-side
         image_url = f"/api/v1/upload/{os.path.basename(image_path)}" if image_path else None
+        file_url = f"/api/v1/upload/{os.path.basename(file_path)}" if file_path else None
 
         # per-invocation persisted row ids, surfaced in the response so the
         # client can delete a JUST-SENT message without a history reload
@@ -227,7 +230,7 @@ class LedgerGraphRuntime:
         def _persist(role: str, content: str, **kw) -> None:
             ids[f"{role}_id"] = self._persist_chat(user_id, role, content, **kw)
 
-        _persist("user", text, image_url=image_url)
+        _persist("user", text, image_url=image_url or file_url)
 
         uid = str(user_id)
 
@@ -280,6 +283,7 @@ class LedgerGraphRuntime:
                         # keep the receipt image alive across HITL rounds —
                         # the final record step binds it to the txn
                         "image_path": saved.get("image_path"),
+                        "file_path": saved.get("file_path"),
                         "tz_offset": saved.get("tz_offset"),
                     }
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")
@@ -297,7 +301,8 @@ class LedgerGraphRuntime:
 
         # ── Fresh run ──
         initial_state = {
-            "text": text, "image_path": image_path, "sender": sender,
+            "text": text, "image_path": image_path, "file_path": file_path,
+            "sender": sender,
             "tz_offset": tz_offset,
             "user_id": user_id, "current_ledger_id": current_ledger_id,
             "current_ledger_currency": current_ledger.currency if current_ledger else None,
@@ -338,6 +343,7 @@ class LedgerGraphRuntime:
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                     "image_path": initial_state.get("image_path"),
+                    "file_path": initial_state.get("file_path"),
                     "tz_offset": initial_state.get("tz_offset"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
@@ -404,6 +410,7 @@ class LedgerGraphRuntime:
                     "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                     "image_path": initial_state.get("image_path"),
+                    "file_path": initial_state.get("file_path"),
                     "tz_offset": initial_state.get("tz_offset"),
                 }
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")

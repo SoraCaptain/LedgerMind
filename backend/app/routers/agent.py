@@ -27,6 +27,7 @@ class ChatRequest(BaseModel):
     user_id: Optional[int] = None
     sender: Optional[str] = None       # Signal phone number
     image_path: Optional[str] = None
+    file_path: Optional[str] = None    # PDF statement upload (reconcile flow)
     # JS getTimezoneOffset() convention (minutes to ADD to local to get UTC,
     # e.g. UTC+9 → -540): receipt-printed local times are stored as naive UTC
     tz_offset: Optional[int] = None
@@ -88,6 +89,7 @@ async def agent_chat(payload: ChatRequest, user: User = Depends(get_current_user
         sender=payload.sender,
         user_id=user.id,  # identity from the token, never the payload
         image_path=payload.image_path,
+        file_path=payload.file_path,
         tz_offset=payload.tz_offset,
     )
     return ChatResponse(**result)

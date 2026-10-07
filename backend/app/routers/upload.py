@@ -48,6 +48,9 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 THUMB_EDGE = 300
 
+# PDFs (bank statements) store as-is — no normalization, no thumbnail
+PDF_MAX_BYTES = 20 * 1024 * 1024
+
 _MIME_BY_EXT = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -55,6 +58,7 @@ _MIME_BY_EXT = {
     ".webp": "image/webp",
     ".heic": "image/heic",
     ".gif": "image/gif",
+    ".pdf": "application/pdf",
 }
 
 
@@ -77,6 +81,23 @@ def _variants(filename: str) -> tuple[str, str]:
 @router.post("/", response_model=UploadResponse)
 async def upload_image(file: UploadFile = File(...), user: User = Depends(get_current_user)):
     content = await file.read()
+
+    is_pdf = (file.content_type or "").lower() == "application/pdf" or \
+        (file.filename or "").lower().endswith(".pdf")
+    if is_pdf:
+        if not content.startswith(b"%PDF"):
+            raise HTTPException(status_code=422, detail="文件内容不是有效的 PDF")
+        if len(content) > PDF_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="PDF 太大（上限 20MB）")
+        name = f"{uuid.uuid4().hex}.pdf"
+        with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
+            f.write(content)
+        return UploadResponse(
+            path=os.path.abspath(os.path.join(UPLOAD_DIR, name)),
+            filename=name,
+            url=f"/api/v1/upload/{name}",
+        )
+
     try:
         img = normalize_image(Image.open(io.BytesIO(content)))
     except Exception:
