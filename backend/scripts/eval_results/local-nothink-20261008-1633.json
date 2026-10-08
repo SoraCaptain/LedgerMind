@@ -1,0 +1,696 @@
+{
+ "preset": "local-nothink",
+ "model": "Qwen/Qwen3.6-35B-A3B",
+ "ts": "2026-10-08",
+ "cases": [
+  {
+   "id": "simple-lunch",
+   "det": false,
+   "ms": 3639.4,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "income-salary",
+   "det": false,
+   "ms": 3515.6,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "month-summary",
+   "det": false,
+   "ms": 2075.1,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "recent-5",
+   "det": false,
+   "ms": 2241.4,
+   "intent_ok": true,
+   "got": "query_transactions",
+   "field_misses": []
+  },
+  {
+   "id": "edit-yesterday",
+   "det": false,
+   "ms": 2449.1,
+   "intent_ok": true,
+   "got": "update_or_delete_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "fx-query",
+   "det": false,
+   "ms": 2629.8,
+   "intent_ok": true,
+   "got": "exchange_rate_query",
+   "field_misses": []
+  },
+  {
+   "id": "create-jp-ledger",
+   "det": false,
+   "ms": 2023.6,
+   "intent_ok": true,
+   "got": "create_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "switch-usd",
+   "det": false,
+   "ms": 2276.9,
+   "intent_ok": true,
+   "got": "switch_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "octopus-topup",
+   "det": false,
+   "ms": 3444.1,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "budget-split",
+   "det": false,
+   "ms": 2918.4,
+   "intent_ok": true,
+   "got": "budget_set",
+   "field_misses": []
+  },
+  {
+   "id": "subway-note",
+   "det": false,
+   "ms": 3296.8,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "delete-tx",
+   "det": false,
+   "ms": 2736.4,
+   "intent_ok": true,
+   "got": "update_or_delete_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "adjust-minus",
+   "det": false,
+   "ms": 2453.9,
+   "intent_ok": true,
+   "got": "adjust_balance",
+   "field_misses": []
+  },
+  {
+   "id": "upd-acc-cur",
+   "det": false,
+   "ms": 2297.5,
+   "intent_ok": true,
+   "got": "update_account",
+   "field_misses": []
+  },
+  {
+   "id": "rename-ledger",
+   "det": false,
+   "ms": 1997.1,
+   "intent_ok": true,
+   "got": "update_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "resume-amount",
+   "det": false,
+   "ms": 3224.7,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "resume-currency",
+   "det": false,
+   "ms": 2618.8,
+   "intent_ok": false,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "fx-mismatch",
+   "det": false,
+   "ms": 3113.1,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "english-mixed",
+   "det": false,
+   "ms": 3169.2,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "nonsense",
+   "det": false,
+   "ms": 1545.5,
+   "intent_ok": true,
+   "got": "help",
+   "field_misses": []
+  },
+  {
+   "id": "analysis-compare",
+   "det": false,
+   "ms": 1537.8,
+   "intent_ok": true,
+   "got": "analysis",
+   "field_misses": []
+  },
+  {
+   "id": "analysis-forecast",
+   "det": false,
+   "ms": 1696.7,
+   "intent_ok": true,
+   "got": "analysis",
+   "field_misses": []
+  },
+  {
+   "id": "analysis-guard-summary",
+   "det": false,
+   "ms": 2187.7,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "cat-create",
+   "det": false,
+   "ms": 2279.2,
+   "intent_ok": true,
+   "got": "manage_categories",
+   "field_misses": []
+  },
+  {
+   "id": "cat-list",
+   "det": false,
+   "ms": 2018.3,
+   "intent_ok": true,
+   "got": "manage_categories",
+   "field_misses": []
+  },
+  {
+   "id": "addcur-sgd",
+   "det": false,
+   "ms": 2023.4,
+   "intent_ok": true,
+   "got": "add_currency",
+   "field_misses": []
+  },
+  {
+   "id": "addcur-krw",
+   "det": false,
+   "ms": 2206.5,
+   "intent_ok": true,
+   "got": "add_currency",
+   "field_misses": []
+  },
+  {
+   "id": "badvise-plan",
+   "det": false,
+   "ms": 2027.8,
+   "intent_ok": true,
+   "got": "budget_advice",
+   "field_misses": []
+  },
+  {
+   "id": "badvise-plain",
+   "det": false,
+   "ms": 1525.0,
+   "intent_ok": true,
+   "got": "budget_advice",
+   "field_misses": []
+  },
+  {
+   "id": "bstatus-cur",
+   "det": false,
+   "ms": 1922.8,
+   "intent_ok": true,
+   "got": "budget_status",
+   "field_misses": []
+  },
+  {
+   "id": "bstatus-sep",
+   "det": false,
+   "ms": 2064.1,
+   "intent_ok": true,
+   "got": "budget_status",
+   "field_misses": []
+  },
+  {
+   "id": "receipt-image-only",
+   "det": true,
+   "ms": 0.0,
+   "intent_ok": true,
+   "got": "parse_receipt",
+   "field_misses": []
+  },
+  {
+   "id": "receipt-text-image",
+   "det": false,
+   "ms": 1623.5,
+   "intent_ok": true,
+   "got": "parse_receipt",
+   "field_misses": []
+  },
+  {
+   "id": "receipt-mention",
+   "det": false,
+   "ms": 1526.3,
+   "intent_ok": true,
+   "got": "parse_receipt",
+   "field_misses": []
+  },
+  {
+   "id": "stmt-file-only",
+   "det": true,
+   "ms": 0.0,
+   "intent_ok": true,
+   "got": "parse_statement",
+   "field_misses": []
+  },
+  {
+   "id": "stmt-file-note",
+   "det": false,
+   "ms": 2022.4,
+   "intent_ok": true,
+   "got": "parse_statement",
+   "field_misses": []
+  },
+  {
+   "id": "stmt-explicit",
+   "det": false,
+   "ms": 1412.3,
+   "intent_ok": true,
+   "got": "parse_statement",
+   "field_misses": []
+  },
+  {
+   "id": "acc-create-hsbc",
+   "det": false,
+   "ms": 2718.1,
+   "intent_ok": true,
+   "got": "create_account",
+   "field_misses": []
+  },
+  {
+   "id": "acc-create-alipay",
+   "det": false,
+   "ms": 2285.0,
+   "intent_ok": true,
+   "got": "create_account",
+   "field_misses": []
+  },
+  {
+   "id": "acc-create-nocur",
+   "det": false,
+   "ms": 2266.8,
+   "intent_ok": true,
+   "got": "create_account",
+   "field_misses": []
+  },
+  {
+   "id": "del-ledger-jpy",
+   "det": false,
+   "ms": 2035.4,
+   "intent_ok": true,
+   "got": "delete_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "del-ledger-travel",
+   "det": false,
+   "ms": 2018.5,
+   "intent_ok": true,
+   "got": "delete_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "qlc-named",
+   "det": false,
+   "ms": 2104.3,
+   "intent_ok": true,
+   "got": "query_ledger_currency",
+   "field_misses": []
+  },
+  {
+   "id": "qlc-current",
+   "det": false,
+   "ms": 1933.2,
+   "intent_ok": true,
+   "got": "query_ledger_currency",
+   "field_misses": []
+  },
+  {
+   "id": "qacc-list",
+   "det": false,
+   "ms": 2707.6,
+   "intent_ok": true,
+   "got": "query_accounts",
+   "field_misses": []
+  },
+  {
+   "id": "qacc-balance",
+   "det": false,
+   "ms": 2767.7,
+   "intent_ok": true,
+   "got": "query_accounts",
+   "field_misses": []
+  },
+  {
+   "id": "qacc-types",
+   "det": false,
+   "ms": 2497.8,
+   "intent_ok": true,
+   "got": "query_accounts",
+   "field_misses": []
+  },
+  {
+   "id": "qacc-filter-bank",
+   "det": false,
+   "ms": 2648.3,
+   "intent_ok": true,
+   "got": "query_accounts",
+   "field_misses": []
+  },
+  {
+   "id": "del-acc-alipay",
+   "det": false,
+   "ms": 2029.1,
+   "intent_ok": true,
+   "got": "delete_account",
+   "field_misses": []
+  },
+  {
+   "id": "del-acc-cash",
+   "det": false,
+   "ms": 1670.0,
+   "intent_ok": true,
+   "got": "delete_account",
+   "field_misses": []
+  },
+  {
+   "id": "help-whatcan",
+   "det": false,
+   "ms": 1499.8,
+   "intent_ok": true,
+   "got": "help",
+   "field_misses": []
+  },
+  {
+   "id": "conf-balance-query",
+   "det": false,
+   "ms": 2636.2,
+   "intent_ok": true,
+   "got": "query_accounts",
+   "field_misses": []
+  },
+  {
+   "id": "conf-adjust-set",
+   "det": false,
+   "ms": 2351.0,
+   "intent_ok": true,
+   "got": "adjust_balance",
+   "field_misses": []
+  },
+  {
+   "id": "conf-adjust-add",
+   "det": false,
+   "ms": 2457.6,
+   "intent_ok": true,
+   "got": "adjust_balance",
+   "field_misses": []
+  },
+  {
+   "id": "conf-del-tx-nth",
+   "det": false,
+   "ms": 2074.5,
+   "intent_ok": true,
+   "got": "update_or_delete_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "conf-create-ledger-eur",
+   "det": false,
+   "ms": 2107.6,
+   "intent_ok": true,
+   "got": "create_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "conf-switch-eur",
+   "det": false,
+   "ms": 2065.8,
+   "intent_ok": true,
+   "got": "switch_ledger",
+   "field_misses": []
+  },
+  {
+   "id": "conf-summary-today",
+   "det": false,
+   "ms": 2295.6,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "conf-period-lastmonth",
+   "det": false,
+   "ms": 2876.9,
+   "intent_ok": true,
+   "got": "report_period",
+   "field_misses": []
+  },
+  {
+   "id": "conf-period-bill",
+   "det": false,
+   "ms": 2621.9,
+   "intent_ok": true,
+   "got": "report_period",
+   "field_misses": []
+  },
+  {
+   "id": "conf-analysis-monthmax",
+   "det": false,
+   "ms": 1525.3,
+   "intent_ok": true,
+   "got": "analysis",
+   "field_misses": []
+  },
+  {
+   "id": "conf-analysis-weekcmp",
+   "det": false,
+   "ms": 1909.5,
+   "intent_ok": true,
+   "got": "analysis",
+   "field_misses": []
+  },
+  {
+   "id": "conf-display-jpy",
+   "det": false,
+   "ms": 2314.8,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "conf-target-ledger",
+   "det": false,
+   "ms": 2218.8,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "conf-period-range",
+   "det": false,
+   "ms": 3248.7,
+   "intent_ok": true,
+   "got": "report_period",
+   "field_misses": []
+  },
+  {
+   "id": "conf-upd-number",
+   "det": false,
+   "ms": 2548.9,
+   "intent_ok": true,
+   "got": "update_account",
+   "field_misses": []
+  },
+  {
+   "id": "conf-offbook",
+   "det": false,
+   "ms": 2242.5,
+   "intent_ok": true,
+   "got": "update_account",
+   "field_misses": []
+  },
+  {
+   "id": "conf-qlc-vs-switch",
+   "det": false,
+   "ms": 2084.2,
+   "intent_ok": true,
+   "got": "query_ledger_currency",
+   "field_misses": []
+  },
+  {
+   "id": "ell-lastweek",
+   "det": false,
+   "ms": 3460.5,
+   "intent_ok": true,
+   "got": "report_period",
+   "field_misses": []
+  },
+  {
+   "id": "ell-display-cur",
+   "det": false,
+   "ms": 2268.3,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "ell-category-detail",
+   "det": false,
+   "ms": 2565.2,
+   "intent_ok": true,
+   "got": "query_transactions",
+   "field_misses": []
+  },
+  {
+   "id": "ell-tx-nth",
+   "det": false,
+   "ms": 2363.5,
+   "intent_ok": true,
+   "got": "update_or_delete_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "ell-more",
+   "det": false,
+   "ms": 2645.7,
+   "intent_ok": true,
+   "got": "query_transactions",
+   "field_misses": []
+  },
+  {
+   "id": "menu-answer-3",
+   "det": true,
+   "ms": 0.0,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "menu-switch-choice",
+   "det": true,
+   "ms": 0.0,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "resume-newtopic",
+   "det": false,
+   "ms": 2106.4,
+   "intent_ok": true,
+   "got": "report_summary",
+   "field_misses": []
+  },
+  {
+   "id": "rec-backdated",
+   "det": false,
+   "ms": 3300.3,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "rec-yesterday-taxi",
+   "det": false,
+   "ms": 3141.1,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "rec-transfer",
+   "det": false,
+   "ms": 3096.8,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": [
+    "to_account='alipay'"
+   ]
+  },
+  {
+   "id": "rec-merchant",
+   "det": false,
+   "ms": 3530.3,
+   "intent_ok": true,
+   "got": "record_transaction",
+   "field_misses": []
+  },
+  {
+   "id": "fx-jpy-cny",
+   "det": false,
+   "ms": 2448.2,
+   "intent_ok": true,
+   "got": "exchange_rate_query",
+   "field_misses": []
+  },
+  {
+   "id": "budget-next-month",
+   "det": false,
+   "ms": 2324.2,
+   "intent_ok": true,
+   "got": "budget_set",
+   "field_misses": []
+  },
+  {
+   "id": "period-annual-lastyear",
+   "det": false,
+   "ms": 2684.6,
+   "intent_ok": true,
+   "got": "report_period",
+   "field_misses": []
+  },
+  {
+   "id": "rename-ledger-2",
+   "det": false,
+   "ms": 2123.4,
+   "intent_ok": true,
+   "got": "update_ledger",
+   "field_misses": []
+  }
+ ],
+ "summary": {
+  "n": 84,
+  "intent_ok": 83,
+  "field_checks": 119,
+  "field_total": 120,
+  "avg_s": 2.38,
+  "p50_ms": 2285.0,
+  "p95_ms": 3460.0,
+  "intent_fails": [
+   "resume-currency: 'record_transaction'"
+  ],
+  "field_fails": [
+   "rec-transfer: to_account='alipay'"
+  ]
+ }
+}

@@ -1,33 +1,57 @@
 #!/usr/bin/env python3
 """Eval the intent-classifier quality/latency of candidate LLM endpoints.
 
-Runs 23 realistic LedgerMind cases (simple bookkeeping / tricky parsing /
-HITL resume-merge / mixed language / nonsense) through the REAL
-intent_classifier_node and scores intent + field extraction leniently.
+Runs ~80 realistic LedgerMind cases (all 25 intents x2+, the four documented
+confusion families, ellipsis follow-ups with history, HITL resume/menu
+answers, attachment routing) through the REAL intent_classifier_node and
+scores intent + field extraction leniently.
 
 Usage (from backend/):
-    uv run python scripts/eval_classifier.py                 # all presets
-    uv run python scripts/eval_classifier.py --models local-nothink ds-flash
+    uv run python scripts/eval_classifier.py                          # ds-flash + ds-v4-pro
+    uv run python scripts/eval_classifier.py --models ds-flash
+    uv run python scripts/eval_classifier.py --models local-nothink   # local vLLM reference
     uv run python scripts/eval_classifier.py --models ds-v4-pro --api-key sk-...
+
+Each run writes scripts/eval_results/<preset>-<ts>.json (per-case verdicts +
+summary). Compare two runs (e.g. before/after a prompt change):
+    uv run python scripts/eval_classifier.py --compare eval_results/a.json eval_results/b.json
 
 Presets:
     local-nothink  local vLLM Qwen3.6, thinking disabled (fast)
-    local-think    local vLLM Qwen3.6, default thinking (~16s/call)
-    ds-flash       DeepSeek deepseek-chat (alias of flash tier)
+    ds-flash       DeepSeek deepseek-flash (deployed main path)
     ds-v4-pro      DeepSeek top tier
 
-DeepSeek key resolution: --api-key > $LLM_API_KEY > active .env line
-(a commented `# LLM_API_KEY=sk-...` in .env is also accepted, with a notice).
+DeepSeek key resolution: --api-key > $LLM_API_KEY > active .env line.
 """
 
 import argparse
 import asyncio
+import json
 import re
 import sys
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # backend/
+
+TODAY = date.today()
+
+
+def _days_ago(n: int) -> str:
+    return (TODAY - timedelta(days=n)).isoformat()
+
+
+def _past_ym(month: int) -> str:
+    """Most recent past occurrence of calendar `month` as YYYYMM."""
+    y = TODAY.year if TODAY.month > month else TODAY.year - 1
+    return f"{y}{month:02d}"
+
+
+LAST_MONTH_YM = (TODAY.replace(day=1) - timedelta(days=1)).strftime("%Y%m")
+NEXT_MONTH_YM = ((TODAY.replace(day=28) + timedelta(days=5)).replace(day=1)).strftime("%Y%m")
+LAST_YEAR = str(TODAY.year - 1)
+RANGE_YEAR = TODAY.year if TODAY.month > 9 else TODAY.year - 1  # "8月20日到9月5日" year
 
 
 # ── lenient checkers ────────────────────────────────────────────────
@@ -61,10 +85,22 @@ def in_set(got, wants):
     return any(has(got, w) for w in wants)
 
 
+def is_empty(got):
+    return got is None or got == ""
+
+
+def is_true(got):
+    return got is True or got == "true" or got == 1
+
+
 # ── cases ───────────────────────────────────────────────────────────
+# fields: (dotted-path-into-preliminary_data, checker). Path "$x" reads the
+# classifier node's top-level output instead (e.g. $.answers_pending).
+# det=True marks deterministic-bypass cases (no LLM call; excluded from latency).
 
 D = dict
 CASES = [
+    # ── core recording / querying / reporting ──
     D(id="simple-lunch", text="支出 午饭 45 CNY 支付宝", intent="record_transaction",
        fields=[("amount", lambda v: num_close(v, 45)), ("currency", lambda v: cur_eq(v, "CNY")),
                ("account", lambda v: has(v, "支付宝")), ("type", lambda v: v == "expense")]),
@@ -120,10 +156,172 @@ CASES = [
     D(id="analysis-forecast", text="按现在的速度月底会花多少", intent="analysis", fields=[]),
     D(id="analysis-guard-summary", text="这个月花了多少", intent="report_summary",
        fields=[("period", lambda v: v == "month")]),
+
+    # ── previously-uncovered intents ──
+    D(id="cat-create", text="新建分类 奶茶 支出", intent="manage_categories",
+       fields=[("action", lambda v: v == "create"), ("name", lambda v: has(v, "奶茶")),
+               ("type", lambda v: v == "expense")]),
+    D(id="cat-list", text="看看我有哪些分类", intent="manage_categories",
+       fields=[("action", lambda v: v == "list")]),
+    D(id="addcur-sgd", text="添加新加坡元 SGD", intent="add_currency",
+       fields=[("code", lambda v: cur_eq(v, "SGD"))]),
+    D(id="addcur-krw", text="帮我加上韩元", intent="add_currency",
+       fields=[("code", lambda v: cur_eq(v, "KRW"))]),
+    D(id="badvise-plan", text="帮我规划一下下个月15000的预算", intent="budget_advice",
+       fields=[("total_limit", lambda v: num_close(v, 15000))]),
+    D(id="badvise-plain", text="给我推荐一个预算方案", intent="budget_advice", fields=[]),
+    D(id="bstatus-cur", text="这个月预算还剩多少", intent="budget_status", fields=[]),
+    D(id="bstatus-sep", text="9月的预算执行情况", intent="budget_status",
+       fields=[("period", lambda v: str(v) == _past_ym(9))]),
+    D(id="receipt-image-only", text="", intent="parse_receipt",
+       state=dict(image_path="/tmp/receipt.jpg"), det=True, fields=[]),
+    D(id="receipt-text-image", text="记账", intent="parse_receipt",
+       state=dict(image_path="/tmp/receipt.jpg"), fields=[]),
+    D(id="receipt-mention", text="帮我记一下这张小票", intent="parse_receipt",
+       state=dict(image_path="/tmp/receipt.jpg"), fields=[]),
+    D(id="stmt-file-only", text="", intent="parse_statement",
+       state=dict(file_path="/tmp/stmt.pdf"), det=True, fields=[]),
+    D(id="stmt-file-note", text="这是汇丰的月结单", intent="parse_statement",
+       state=dict(file_path="/tmp/stmt.pdf"), fields=[]),
+    D(id="stmt-explicit", text="帮我核对一下这个月的银行月结单", intent="parse_statement", fields=[]),
+    D(id="acc-create-hsbc", text="新建账户 汇丰银行 HKD 123-456789-001", intent="create_account",
+       fields=[("name", lambda v: has(v, "汇丰")), ("currency", lambda v: cur_eq(v, "HKD")),
+               ("number", lambda v: has(v, "456789"))]),
+    D(id="acc-create-alipay", text="添加一个支付宝账户", intent="create_account",
+       fields=[("name", lambda v: has(v, "支付宝")), ("type", lambda v: v == "alipay")]),
+    D(id="acc-create-nocur", text="开一个现金账户", intent="create_account",
+       fields=[("name", lambda v: has(v, "现金")), ("currency", is_empty)]),
+    D(id="del-ledger-jpy", text="删除日币账本", intent="delete_ledger",
+       fields=[("target_name", lambda v: has(v, "日币"))]),
+    D(id="del-ledger-travel", text="我要移除旅行账本", intent="delete_ledger",
+       fields=[("target_name", lambda v: has(v, "旅行"))]),
+    D(id="qlc-named", text="日币账本用的是什么货币", intent="query_ledger_currency",
+       fields=[("target_name", lambda v: has(v, "日币"))]),
+    D(id="qlc-current", text="当前账本是什么币种", intent="query_ledger_currency",
+       fields=[("target_name", is_empty)]),
+    D(id="qacc-list", text="我有哪些账户", intent="query_accounts",
+       fields=[("action", lambda v: v == "list")]),
+    D(id="qacc-balance", text="支付宝余额还有多少", intent="query_accounts",
+       fields=[("action", lambda v: v == "balance"), ("account", lambda v: has(v, "支付宝"))]),
+    D(id="qacc-types", text="都能添加哪些类型的账户", intent="query_accounts",
+       fields=[("action", lambda v: v == "types")]),
+    D(id="qacc-filter-bank", text="列一下我的银行账户", intent="query_accounts",
+       fields=[("action", lambda v: v == "list"), ("type", lambda v: v == "bank")]),
+    D(id="qtx-account-drill", text="日本旅游账户的支出明细", intent="query_transactions",
+       fields=[("account", lambda v: has(v, "日本旅游"))]),
+    D(id="del-acc-alipay", text="删除支付宝账户", intent="delete_account",
+       fields=[("name", lambda v: has(v, "支付宝"))]),
+    D(id="del-acc-cash", text="把现金账户移除", intent="delete_account",
+       fields=[("name", lambda v: has(v, "现金"))]),
+    D(id="help-whatcan", text="你能做什么", intent="help", fields=[]),
+
+    # ── confusion families ──
+    D(id="conf-balance-query", text="查一下汇丰银行的余额", intent="query_accounts",
+       fields=[("action", lambda v: v == "balance")]),
+    D(id="conf-adjust-set", text="汇丰银行余额改成5000", intent="adjust_balance",
+       fields=[("mode", lambda v: v == "set"), ("amount", lambda v: num_close(v, 5000))]),
+    D(id="conf-adjust-add", text="支付宝余额加300", intent="adjust_balance",
+       fields=[("mode", lambda v: v == "add"), ("amount", lambda v: num_close(v, 300))]),
+    D(id="conf-del-tx-nth", text="把第2笔交易删掉", intent="update_or_delete_transaction",
+       fields=[("action", lambda v: v == "delete")]),
+    D(id="conf-create-ledger-eur", text="开一本新账本用欧元", intent="create_ledger",
+       fields=[("currency", lambda v: cur_eq(v, "EUR"))]),
+    D(id="conf-switch-eur", text="换到欧元那本账本", intent="switch_ledger",
+       fields=[("target_currency", lambda v: cur_eq(v, "EUR"))]),
+    D(id="conf-summary-today", text="今天花了多少", intent="report_summary",
+       fields=[("period", lambda v: v == "today")]),
+    D(id="conf-period-lastmonth", text="上个月的报告", intent="report_period",
+       fields=[("type", lambda v: v == "monthly"), ("period", lambda v: str(v) == LAST_MONTH_YM)]),
+    D(id="conf-period-bill", text="9月账单", intent="report_period",
+       fields=[("type", lambda v: v == "monthly"), ("period", lambda v: str(v) == _past_ym(9))]),
+    D(id="conf-analysis-monthmax", text="哪个月花得最多", intent="analysis", fields=[]),
+    D(id="conf-analysis-weekcmp", text="这周和上周哪个花得多", intent="analysis", fields=[]),
+    D(id="conf-display-jpy", text="用日元统计这个月", intent="report_summary",
+       fields=[("display_currency", lambda v: cur_eq(v, "JPY"))]),
+    D(id="conf-target-ledger", text="本月日币账本花了多少", intent="report_summary",
+       fields=[("target_ledger", lambda v: has(v, "日币"))]),
+    D(id="conf-period-range", text="8月20日到9月5日的开销", intent="report_period",
+       fields=[("type", lambda v: v == "custom"),
+               ("start_date", lambda v: str(v) == f"{RANGE_YEAR}-08-20"),
+               ("end_date", lambda v: str(v) == f"{RANGE_YEAR}-09-05")]),
+    D(id="conf-upd-number", text="把汇丰银行卡号设为123-456789-001", intent="update_account",
+       fields=[("name", lambda v: has(v, "汇丰")), ("updates.number", lambda v: has(v, "456789"))]),
+    D(id="conf-offbook", text="这张公司卡是公账，设为表外", intent="update_account",
+       fields=[("updates.off_book", is_true)]),
+    D(id="conf-qlc-vs-switch", text="日常账本是什么货币", intent="query_ledger_currency",
+       fields=[("target_name", lambda v: has(v, "日常"))]),
+
+    # ── ellipsis follow-ups (need history) ──
+    D(id="ell-lastweek", text="那上周呢", intent="report_period",
+       state=dict(conversation_history=[
+           {"role": "user", "content": "本月汇总"},
+           {"role": "assistant", "content": "本月（10月）总支出 3,245.10 HKD，共 42 笔。饮食 1,200 / 交通 380 / 其它 1,665。"}]),
+       fields=[("type", lambda v: v == "custom")]),
+    D(id="ell-display-cur", text="换成日元看看", intent="report_summary",
+       state=dict(conversation_history=[
+           {"role": "user", "content": "这个月汇总"},
+           {"role": "assistant", "content": "本月总支出 3,245.10 HKD，共 42 笔。"}]),
+       fields=[("display_currency", lambda v: cur_eq(v, "JPY"))]),
+    D(id="ell-category-detail", text="其它包括哪些", intent="query_transactions",
+       state=dict(conversation_history=[
+           {"role": "user", "content": "日币账本这个月报告"},
+           {"role": "assistant", "content": "日币账本月度支出：饮食 32,000 JPY、交通 4,500 JPY、其它 1,200 JPY。"}]),
+       fields=[("category", lambda v: has(v, "其它")), ("target_ledger", lambda v: has(v, "日币"))]),
+    D(id="ell-tx-nth", text="第3笔改成餐饮", intent="update_or_delete_transaction",
+       state=dict(conversation_history=[
+           {"role": "user", "content": "最近5笔"},
+           {"role": "assistant", "content":
+               "最近5笔交易：\n1. #17 午饭 45 CNY 饮食\n2. #16 地铁 12.5 CNY 交通"
+               "\n3. #42 星巴克 38 CNY 饮食\n4. #15 打车 55 CNY 交通\n5. #14 超市 210 CNY 生活"}]),
+       fields=[("action", lambda v: v == "update"), ("tx_id", lambda v: num_close(v, 42, 0.5)),
+               ("updates.category", lambda v: has(v, "饮食"))]),
+    D(id="ell-more", text="再来10笔", intent="query_transactions",
+       state=dict(conversation_history=[
+           {"role": "user", "content": "最近5笔"},
+           {"role": "assistant", "content": "最近5笔交易：#17 午饭、#16 地铁、#42 星巴克、#15 打车、#14 超市。"}]),
+       fields=[("limit", lambda v: num_close(v, 10, 0.5))]),
+
+    # ── HITL resume: menu answers + new-topic during pending ──
+    D(id="menu-answer-3", text="3", intent="record_transaction",
+       state=dict(pending_question="要记到哪个账户？① 支付宝 ② 微信 ③ 现金",
+                  intent="record_transaction",
+                  preliminary_data={"type": "expense", "amount": 45, "category": "饮食"}),
+       det=True, fields=[]),
+    D(id="menu-switch-choice", text="日币", intent="record_transaction",
+       state=dict(pending_question="要切换到哪本账本继续记账？",
+                  intent="record_transaction",
+                  preliminary_data={"user_choice": "switch_ledger", "type": "expense", "amount": 500}),
+       det=True, fields=[]),
+    D(id="resume-newtopic", text="先帮我看看这个月花了多少", intent="report_summary",
+       state=dict(pending_question="这笔的金额是多少？",
+                  hitl_data={"type": "expense", "category": "饮食"}),
+       fields=[("period", lambda v: v == "month"), ("$.answers_pending", lambda v: v is False)]),
+
+    # ── date / slot extraction reinforcement ──
+    D(id="rec-backdated", text="前天午饭花了50", intent="record_transaction",
+       fields=[("amount", lambda v: num_close(v, 50)), ("date", lambda v: str(v) == _days_ago(2))]),
+    D(id="rec-yesterday-taxi", text="昨天打车 28 块", intent="record_transaction",
+       fields=[("date", lambda v: str(v) == _days_ago(1)), ("category", lambda v: in_set(v, ["交通"]))]),
+    D(id="rec-transfer", text="从汇丰转500到支付宝", intent="record_transaction",
+       fields=[("type", lambda v: v == "transfer"), ("account", lambda v: has(v, "汇丰")),
+               ("to_account", lambda v: has(v, "支付宝")), ("amount", lambda v: num_close(v, 500))]),
+    D(id="rec-merchant", text="在惠康超市买菜 128 港币", intent="record_transaction",
+       fields=[("amount", lambda v: num_close(v, 128)), ("currency", lambda v: cur_eq(v, "HKD")),
+               ("merchant", lambda v: has(v, "惠康"))]),
+    D(id="fx-jpy-cny", text="日元兑人民币汇率", intent="exchange_rate_query",
+       fields=[("from_currency", lambda v: cur_eq(v, "JPY")), ("to_currency", lambda v: cur_eq(v, "CNY"))]),
+    D(id="budget-next-month", text="下个月预算8000", intent="budget_set",
+       fields=[("period", lambda v: str(v) == NEXT_MONTH_YM), ("total_limit", lambda v: num_close(v, 8000))]),
+    D(id="period-annual-lastyear", text="去年的报告", intent="report_period",
+       fields=[("type", lambda v: v == "annual"), ("period", lambda v: str(v) == LAST_YEAR)]),
+    D(id="rename-ledger-2", text="把日币账本改名为日本", intent="update_ledger",
+       fields=[("target_name", lambda v: has(v, "日币")), ("new_name", lambda v: has(v, "日本"))]),
 ]
 
 
 def get_field(data, path):
+    if path.startswith("$"):
+        raise ValueError(f"$. paths belong to out_fields handling, got {path}")
     cur = data or {}
     for p in path.split("."):
         if not isinstance(cur, dict):
@@ -142,11 +340,12 @@ PRESETS = {
                           llm_api_key="", llm_disable_thinking=True),
     "local-think": dict(llm_api_url=LOCAL_VLLM, model_name=LOCAL_MODEL,
                         llm_api_key="", llm_disable_thinking=False),
-    "ds-flash": dict(llm_api_url="https://api.deepseek.com/v1", model_name="deepseek-chat",
+    "ds-flash": dict(llm_api_url="https://api.deepseek.com/v1", model_name="deepseek-flash",
                      llm_disable_thinking=False, needs_key=True),
     "ds-v4-pro": dict(llm_api_url="https://api.deepseek.com/v1", model_name="deepseek-v4-pro",
                       llm_disable_thinking=False, needs_key=True),
 }
+DEFAULT_MODELS = ["ds-flash", "ds-v4-pro"]
 
 
 def resolve_api_key(cli_key: str | None) -> str | None:
@@ -160,10 +359,6 @@ def resolve_api_key(cli_key: str | None) -> str | None:
     m = re.search(r"^LLM_API_KEY=(\S+)", text, re.M)
     if m:
         return m.group(1)
-    m = re.search(r"^#\s*LLM_API_KEY=(sk-\S+)", text, re.M)  # tolerate commented key
-    if m:
-        print(f"[notice] using commented-out LLM_API_KEY from {env_file.name}")
-        return m.group(1)
     return None
 
 
@@ -175,57 +370,119 @@ async def eval_model(name: str, cfg: dict, api_key: str | None) -> dict | None:
         setattr(agent_config.settings, k, cfg[k])
     agent_config.settings.llm_api_key = (api_key or "") if cfg.get("needs_key") else ""
 
-    intent_ok = field_pts = field_total = 0
-    total_ms = 0.0
-    fails = []
+    rows = []
     for c in CASES:
         state = {"text": c["text"], "user_id": 1, "current_ledger_id": 1,
                  "current_ledger_currency": "HKD", "current_ledger_name": "日常",
                  "conversation_history": [], **c.get("state", {})}
         t0 = time.perf_counter()
         out = await intent_classifier_node(state)
-        total_ms += (time.perf_counter() - t0) * 1000
+        ms = (time.perf_counter() - t0) * 1000
 
-        ok = out.get("intent") == c["intent"]
-        intent_ok += ok
-        if not ok:
-            fails.append(f'{c["id"]}: intent={out.get("intent")!r}')
-        data = out.get("preliminary_data") or {}
+        intent_ok = out.get("intent") == c["intent"]
+        field_misses = []
         for fpath, check in c["fields"]:
-            field_total += 1
-            got = get_field(data, fpath)
-            if check(got):
-                field_pts += 1
-            else:
-                fails.append(f'{c["id"]}: {fpath}={got!r}')
+            got = out.get(fpath.lstrip("$.")) if fpath.startswith("$.") else get_field(out.get("preliminary_data"), fpath)
+            if not check(got):
+                field_misses.append(f"{fpath}={got!r}")
+        rows.append(dict(id=c["id"], det=c.get("det", False), ms=round(ms, 1),
+                         intent_ok=intent_ok, got=out.get("intent"),
+                         field_misses=field_misses))
         await asyncio.sleep(0.1)  # be polite to shared endpoints
 
-    return {"name": name, "model": cfg["model_name"], "intent": intent_ok, "n": len(CASES),
-            "fields": field_pts, "field_total": field_total,
-            "avg_s": total_ms / len(CASES) / 1000, "fails": fails}
+    llm_rows = [r for r in rows if not r["det"]]
+    lat = sorted(r["ms"] for r in llm_rows)
+
+    def pct(p):
+        return round(lat[min(len(lat) - 1, int(len(lat) * p))], 0) if lat else 0.0
+
+    return {
+        "preset": name, "model": cfg["model_name"], "ts": date.today().isoformat(),
+        "cases": rows,
+        "summary": {
+            "n": len(CASES),
+            "intent_ok": sum(r["intent_ok"] for r in rows),
+            "field_checks": sum(len(c["fields"]) for c in CASES) - sum(len(r["field_misses"]) for r in rows),
+            "field_total": sum(len(c["fields"]) for c in CASES),
+            "avg_s": round(sum(lat) / len(lat) / 1000, 2) if lat else 0.0,
+            "p50_ms": pct(0.5), "p95_ms": pct(0.95),
+            "intent_fails": [f'{r["id"]}: {r["got"]!r}' for r in rows if not r["intent_ok"]],
+            "field_fails": [f'{r["id"]}: {", ".join(r["field_misses"])}' for r in rows if r["field_misses"]],
+        },
+    }
+
+
+def print_summary(r: dict) -> None:
+    s = r["summary"]
+    print(f"\n{r['preset']} ({r['model']})  {s['intent_ok']}/{s['n']} intent, "
+          f"{s['field_checks']}/{s['field_total']} fields, "
+          f"avg {s['avg_s']}s  p50 {s['p50_ms']}ms  p95 {s['p95_ms']}ms")
+    for f in s["intent_fails"]:
+        print(f"  intent MISS {f}")
+    for f in s["field_fails"]:
+        print(f"  field MISS {f}")
+
+
+def compare(a_path: str, b_path: str) -> int:
+    a = json.loads(Path(a_path).read_text())
+    b = json.loads(Path(b_path).read_text())
+    a_map = {c["id"]: c for c in a["cases"]}
+    b_map = {c["id"]: c for c in b["cases"]}
+    print(f'A: {a["preset"]} ({a["model"]})  intent {a["summary"]["intent_ok"]}/{a["summary"]["n"]}\n'
+          f'B: {b["preset"]} ({b["model"]})  intent {b["summary"]["intent_ok"]}/{b["summary"]["n"]}')
+
+    regressed, improved = [], []
+    for cid in sorted(set(a_map) & set(b_map)):
+        ca, cb = a_map[cid], b_map[cid]
+        fa, fb = bool(ca["field_misses"]), bool(cb["field_misses"])
+        if not ca["intent_ok"] and cb["intent_ok"] and not fb:
+            improved.append(f"{cid}: {ca['got']!r} → ok")
+        elif ca["intent_ok"] and not cb["intent_ok"]:
+            regressed.append(f"{cid}: ok → {cb['got']!r}")
+        elif ca["intent_ok"] and cb["intent_ok"] and fa != fb:
+            (regressed if fb else improved).append(
+                f"{cid}: fields {ca['field_misses'] or '—'} → {cb['field_misses'] or '—'}")
+    print(f"\nregressed ({len(regressed)}):")
+    for l in regressed:
+        print(f"  {l}")
+    print(f"improved ({len(improved)}):")
+    for l in improved:
+        print(f"  {l}")
+    return 1 if regressed else 0
 
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--models", nargs="+", choices=sorted(PRESETS), default=sorted(PRESETS))
+    ap.add_argument("--models", nargs="+", choices=sorted(PRESETS), default=DEFAULT_MODELS)
     ap.add_argument("--api-key", help="override DeepSeek API key")
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent / "eval_results"),
+                    help="dir for per-run JSON results")
+    ap.add_argument("--compare", nargs=2, metavar=("A.json", "B.json"),
+                    help="diff two result files and exit")
     args = ap.parse_args()
 
+    if args.compare:
+        sys.exit(compare(args.compare[0], args.compare[1]))
+
     api_key = resolve_api_key(args.api_key)
-    results = []
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
     for name in args.models:
         cfg = PRESETS[name]
         if cfg.get("needs_key") and not api_key:
             print(f"[skip] {name}: no API key (--api-key / $LLM_API_KEY / .env)")
             continue
         print(f"[run ] {name} ({cfg['model_name']}) …", flush=True)
-        r = await eval_model(name, cfg, api_key)
-        results.append(r)
-
-    print(f"\n{'model':<14}{'intent':>10}{'fields':>10}{'avg':>8}   misses")
-    for r in results:
-        print(f"{r['name']:<14}{r['intent']:>4}/{r['n']:<4}{r['fields']:>4}/{r['field_total']:<4}"
-              f"{r['avg_s']:>6.2f}s   {', '.join(r['fails']) if r['fails'] else '—'}")
+        try:
+            r = await eval_model(name, cfg, api_key)
+        except Exception as e:  # endpoint down / auth refused — keep other models runnable
+            print(f"[fail] {name}: {type(e).__name__}: {e}")
+            continue
+        ts = time.strftime("%Y%m%d-%H%M")
+        path = out_dir / f"{name}-{ts}.json"
+        path.write_text(json.dumps(r, ensure_ascii=False, indent=1))
+        print_summary(r)
+        print(f"[save] {path}")
 
 
 if __name__ == "__main__":
