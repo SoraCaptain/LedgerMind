@@ -38,7 +38,7 @@ def _cleanup():
             Transaction.title.in_((
                 "基线餐", "本月餐", "基线行", "本月行",
                 "区间内上月", "区间内本月", "区间前", "区间后", "年内",
-                "双月餐一", "双月餐二", "双月基",
+                "双月餐一", "双月餐二", "双月基", "折算餐", "摘要折算",
             )),
         ).delete(synchronize_session=False)
         db.query(Account).filter(
@@ -218,6 +218,119 @@ async def test_classifier_prompt_carries_period_routing_hints(monkeypatch):
     # into a single YYYYMM and silently produce a one-month report
     assert "跨月或任意起止时段" in captured["system"]
     assert "start_date" in captured["system"] and "end_date" in captured["system"]
+    # target-currency stats must be expressible too (「用日元统计…」)
+    assert "display_currency" in captured["system"]
+    assert "用日元统计这个月" in captured["system"]
+
+
+async def test_report_period_display_currency_converts(monkeypatch):
+    """display_currency ≠ ledger currency → all amounts scaled by the live
+    rate, labels switched, rate stated in the title."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    monkeypatch.setattr(
+        "app.agent.graphs.nodes.reports.get_rate",
+        lambda frm, to: 20.0 if (frm, to) == ("CNY", "JPY") else None,
+    )
+    _cleanup()
+    _seed([("洞察饮食", "折算餐", Decimal("100"),
+            datetime.utcnow() - timedelta(days=1))])
+
+    try:
+        result = await report_period_node(_report_state(preliminary_data={
+            "period": _THIS_MONTH, "type": "monthly", "display_currency": "JPY",
+        }))
+        reply = result["reply"]
+        assert "支出: 2,000.00 JPY" in reply
+        assert "洞察饮食: 2,000.00 JPY" in reply
+        assert "1 CNY ≈ 20.0000 JPY" in reply
+    finally:
+        _cleanup()
+
+
+async def test_report_period_display_currency_same_as_ledger_skips_fetch(monkeypatch):
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    def _boom(frm, to):
+        raise AssertionError("get_rate must not be called when display == ledger")
+
+    monkeypatch.setattr("app.agent.graphs.nodes.reports.get_rate", _boom)
+    _cleanup()
+    _seed([("洞察饮食", "折算餐", Decimal("100"),
+            datetime.utcnow() - timedelta(days=1))])
+
+    try:
+        result = await report_period_node(_report_state(preliminary_data={
+            # lowercase must normalize to the ledger currency without a fetch
+            "period": _THIS_MONTH, "type": "monthly", "display_currency": "cny",
+        }))
+        reply = result["reply"]
+        assert "支出: 100.00 CNY" in reply
+        assert "💱" not in reply
+    finally:
+        _cleanup()
+
+
+async def test_report_period_display_currency_unavailable_rate(monkeypatch):
+    """No rate → honest failure message, never a half/un-converted report."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    monkeypatch.setattr(
+        "app.agent.graphs.nodes.reports.get_rate", lambda frm, to: None)
+
+    result = await report_period_node(_report_state(preliminary_data={
+        "period": _THIS_MONTH, "type": "monthly", "display_currency": "JPY",
+    }))
+    assert "拿不到" in result["reply"] and "汇率" in result["reply"]
+    assert "账单报告" not in result["reply"]
+
+
+async def test_report_period_display_currency_bad_code_asks():
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    for bad in ("日元", "人民币"):  # 3 CJK chars pass isalpha — must still be rejected
+        result = await report_period_node(_report_state(preliminary_data={
+            "period": _THIS_MONTH, "type": "monthly", "display_currency": bad,
+        }))
+        assert "3位货币码" in result["reply"], bad
+
+
+async def test_report_period_display_currency_without_ledger_asks():
+    """Zero-ledger users have current_ledger_currency=None in state — must
+    get the friendly ask, not an AttributeError leaking from .upper()."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    result = await report_period_node({
+        "preliminary_data": {"period": _THIS_MONTH, "type": "monthly",
+                              "display_currency": "JPY"},
+        "user_id": TEST_USER_ID, "current_ledger_id": None,
+        "current_ledger_currency": None,
+    })
+    assert "账本" in result["reply"]
+    assert "AttributeError" not in result["reply"]
+
+
+async def test_report_summary_display_currency_converts(monkeypatch):
+    from app.agent.graphs.nodes.reports import report_summary_node
+
+    monkeypatch.setattr(
+        "app.agent.graphs.nodes.reports.get_rate",
+        lambda frm, to: 0.5 if (frm, to) == ("CNY", "HKD") else None,
+    )
+    _cleanup()
+    _seed([("洞察饮食", "摘要折算", Decimal("100"),
+            datetime.utcnow() - timedelta(days=1))])
+
+    try:
+        result = await report_summary_node(_report_state(preliminary_data={
+            "period": "month", "display_currency": "HKD",
+        }))
+        reply = result["reply"]
+        assert "支出: 50.00 HKD" in reply
+        assert "1 CNY ≈ 0.5000 HKD" in reply
+        assert "CNY" not in reply.replace("1 CNY ≈", "")  # labels all switched
+    finally:
+        _cleanup()
 
 
 async def test_report_period_custom_range_spans_months():

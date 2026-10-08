@@ -17,6 +17,7 @@ from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
 from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
+from app.services.exchange_rate import get_rate
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
@@ -63,6 +64,12 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
               "year": now.replace(month=1,day=1,hour=0,minute=0,second=0,microsecond=0)}
     start = starts.get(period)
 
+    ledger_cur = state.get("current_ledger_currency", "")
+    try:
+        display_cur, fx = _display_fx(data, ledger_cur)
+    except ValueError as e:
+        return {"reply": str(e)}
+
     db = _get_session()
     try:
         q = db.query(Transaction).filter(Transaction.ledger_id == state.get("current_ledger_id"))
@@ -77,10 +84,10 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
                 .filter(Account.off_book.is_(False))
             )
         txs = q.all()
-        inc = sum(float(t.base_amount) for t in txs if t.type == TransactionType.income)
-        exp = sum(float(t.base_amount) for t in txs if t.type == TransactionType.expense)
+        inc = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.income)
+        exp = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.expense)
         labels = {"today":"今日","week":"本周","month":"本月","year":"今年","all":"全部"}
-        lc = state.get("current_ledger_currency","")
+        lc = display_cur
         off_note = ""
         if not include_off_book:
             off_q = db.query(Transaction).filter(
@@ -93,10 +100,11 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
                 off_q.join(Account, Transaction.account_id == Account.id)
                 .filter(Account.off_book.is_(True))
             )
-            off_exp = sum(float(t.base_amount) for t in off_q.all())
+            off_exp = sum(float(t.base_amount) * fx for t in off_q.all())
             if off_exp:
                 off_note = f"\n🏢 另有表外账户支出 {off_exp:,.2f} {lc}（不含在上方，问「表外支出」可看）"
-        return {"reply": f"📊 {labels.get(period,period)}账单摘要\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}"}
+        fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
+        return {"reply": f"📊 {labels.get(period,period)}账单摘要{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}"}
     finally:
         db.close()
 
@@ -126,11 +134,40 @@ def _parse_ym(period: object) -> tuple[int, int] | None:
     return None
 
 
+def _display_fx(data: dict, ledger_currency: str | None) -> tuple[str, float]:
+    """Resolve a report's display currency → (display_currency, rate).
+    No request → (ledger_currency, 1.0). Raises ValueError with a
+    user-facing message for a malformed code, a missing ledger currency,
+    or an unavailable rate — never a half-converted report."""
+    ledger_currency = ledger_currency or ""
+    requested = data.get("display_currency")
+    if not requested:
+        return ledger_currency, 1.0
+    display = str(requested).strip().upper()
+    # isascii: 「人民币」.isalpha() is True — 3 CJK chars must not reach get_rate
+    if len(display) != 3 or not (display.isascii() and display.isalpha()):
+        raise ValueError(f"「{requested}」不像3位货币码，能用 JPY/HKD/USD 这种代码说一次吗？")
+    if not ledger_currency:
+        raise ValueError("当前没有活跃账本，没法折算货币；先创建或切换一个账本再试。")
+    if display == ledger_currency.upper():
+        return ledger_currency, 1.0
+    rate = get_rate(ledger_currency, display)
+    if rate is None:
+        raise ValueError(f"暂时拿不到 {ledger_currency}→{display} 的汇率，稍后再试，或先用账本货币 {ledger_currency} 统计。")
+    return display, rate
+
+
 async def report_period_node(state: LedgerGraphState) -> dict:
     data = state.get("preliminary_data", {})
 
     period = data.get("period") or datetime.utcnow().strftime("%Y%m")
     report_type = data.get("type") or "monthly"
+
+    ledger_cur = state.get("current_ledger_currency", "")
+    try:
+        display_cur, fx = _display_fx(data, ledger_cur)
+    except ValueError as e:
+        return {"reply": str(e)}
 
     db = _get_session()
     try:
@@ -176,21 +213,22 @@ async def report_period_node(state: LedgerGraphState) -> dict:
             )
         txs = q.all()
 
-        inc = sum(float(t.base_amount) for t in txs if t.type == TransactionType.income)
-        exp = sum(float(t.base_amount) for t in txs if t.type == TransactionType.expense)
+        inc = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.income)
+        exp = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.expense)
 
         # Category breakdown
         cat_spending = defaultdict(float)
         for t in txs:
             if t.type == TransactionType.expense:
                 cat_name = t.category.name if t.category else "其它"
-                cat_spending[cat_name] += float(t.base_amount)
+                cat_spending[cat_name] += float(t.base_amount) * fx
 
-        lc = state.get("current_ledger_currency", "")
-        avg_by_cat = _category_monthly_avg(db, state.get("current_ledger_id"), start_dt)
+        lc = display_cur
+        avg_by_cat = {name: avg * fx for name, avg in _category_monthly_avg(db, state.get("current_ledger_id"), start_dt).items()}
         # baselines are MONTHLY averages — compare against a per-month rate, not the raw window sum
         window_months = max(1, round(((end_dt - start_dt).days + 1) / 30.44))
-        lines = [f"📊 {title}",
+        fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
+        lines = [f"📊 {title}{fx_note}",
                  f"💰 收入: {inc:,.2f} {lc}",
                  f"💸 支出: {exp:,.2f} {lc}",
                  f"📈 净额: {inc-exp:+,.2f} {lc}",
@@ -218,7 +256,9 @@ async def report_period_node(state: LedgerGraphState) -> dict:
                 lines.append("🔍 洞察：各类支出与平时水平相当。")
         profile = (state.get("profile_context") or "").strip()
         if profile:
-            lines.append(f"👤 平时画像：{profile}")
+            # profile prose quotes ledger-currency amounts — label it when converted
+            label = f"（画像金额为账本货币 {ledger_cur}）" if fx != 1.0 else ""
+            lines.append(f"👤 平时画像：{profile}{label}")
         return {"reply": "\n".join(lines)}
     finally:
         db.close()
