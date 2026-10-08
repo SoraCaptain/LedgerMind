@@ -19,7 +19,7 @@ import structlog
 
 from app.agent.config import settings as agent_settings
 from app.agent.graphs.prompts import STATEMENT_EXTRACTION_PROMPT
-from app.agent.graphs.resolvers import _resolve_account, _resolve_category
+from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import _safe_json, merge_resume_fields
 from app.agent.tools.transactions_tools import (
     _compute_base,
@@ -769,8 +769,9 @@ def _parse_actions(text: str, payload: dict) -> dict:
 
 
 def _record_missing(db, item: dict, uid: int, ledger_id, account_id, ledger_currency: str):
-    """Insert one confirmed missing entry via the standard recording shape."""
-    cat = _resolve_category(db, "其它", uid)
+    """Insert one confirmed missing entry via the standard recording shape.
+    Category stays NULL (未分类) — the statement says nothing about it, and
+    guessing 其它 would pollute that real category."""
     amt = Decimal(str(item["amount"]))
     cur = (item.get("currency") or ledger_currency).upper()
     raw_date = item.get("date")
@@ -781,7 +782,7 @@ def _record_missing(db, item: dict, uid: int, ledger_id, account_id, ledger_curr
     if item.get("notes"):
         notes += f"；{item['notes']}"
     tx = Transaction(
-        type=item["type"], ledger_id=ledger_id, category_id=cat.id if cat else None,
+        type=item["type"], ledger_id=ledger_id, category_id=None,
         user_id=uid, account_id=account_id,
         original_amount=amt, currency=cur,
         exchange_rate=rate, base_amount=base, base_currency=ledger_currency,
@@ -1005,7 +1006,7 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
                 )
                 recorded.append(f"#{tx.id} {missing[idx - 1].get('merchant') or ''}")
                 done_missing.add(idx)
-            lines.append(f"✅ 已补记 {len(recorded)} 笔（分类默认「其它」，可稍后修改）：" + "、".join(recorded))
+            lines.append(f"✅ 已补记 {len(recorded)} 笔（分类默认「未分类」，可稍后修改）：" + "、".join(recorded))
         except Exception as e:
             db.rollback()
             errors.append(f"补记失败: {e}")

@@ -181,12 +181,12 @@ async def test_record_uses_synonym_and_warns_when_unmatched():
         assert "· 旅行 ·" in r1["reply"]
         assert "⚠️" not in r1["reply"]
 
-        # unresolvable category → recorded as 其它 + visible warning
+        # unresolvable category → recorded as 未分类 (NULL) + visible warning
         r2 = await record_transaction_node(_state({
             "type": "expense", "amount": 10, "currency": "CNY",
             "category": "不存在的分类XYZ", "account": "CF模糊账户", "title": "测试2",
         }))
-        assert "· 其它 ·" in r2["reply"]
+        assert "· 未分类 ·" in r2["reply"]
         assert "⚠️ 分类「不存在的分类XYZ」未匹配到" in r2["reply"]
         assert "可用分类：" in r2["reply"]
     finally:

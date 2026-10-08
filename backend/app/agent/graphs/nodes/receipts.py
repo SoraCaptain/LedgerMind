@@ -246,7 +246,7 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
             logger.info("receipt_image_bound", tx_id=tx.id)
 
         item_count = len(fields.get("item_lines") or []) or 0
-        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '其它'} · {amt} {cur}"
+        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '未分类'} · {amt} {cur}"
         if item_count:
             reply += f"（{item_count}项明细）"
         reply += f"\n🏪 {fields.get('merchant', '未知商家')}"

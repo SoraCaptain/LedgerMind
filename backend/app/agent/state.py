@@ -25,6 +25,15 @@ class LedgerGraphState(TypedDict, total=False):
     current_ledger_name: Optional[str]
     has_any_ledger: bool
 
+    # a READ-scoped ledger the previous report ran on; the runtime injects
+    # it only when the report reply directly precedes the current message
+    # (SessionMemory freshness window) so follow-ups like「其它包括哪些」「那上周呢」
+    # keep that report's ledger scope — never persisted as a ledger switch
+    last_report_ledger: Optional[dict[str, Any]]
+    # out-of-band: report nodes tell the runtime which ledger they ran on
+    # (LangGraph drops result keys absent from this schema)
+    report_ledger: Optional[dict[str, Any]]
+
     # ── intent ──
     intent: Optional[str]
     intent_confidence: Optional[float]

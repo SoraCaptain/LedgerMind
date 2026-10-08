@@ -145,6 +145,7 @@ def query_transactions(
     ledger_id: int | None = None,
     account_id: int | None = None,
     category_id: int | None = None,
+    uncategorized: bool = False,
     currency: str | None = None,
     tx_type: str | None = None,
     from_date: str | None = None,
@@ -158,6 +159,7 @@ def query_transactions(
     Use this tool when the user wants to see their transaction history, search for specific transactions,
     or filter by date range, account, category, or type. Date filters match the actual
     transaction occurrence time (txn_date), not the time it was recorded.
+    uncategorized=True filters category_id IS NULL (报告里的「未分类」行).
     """
     db = _get_session()
     try:
@@ -166,7 +168,9 @@ def query_transactions(
             q = q.filter(Transaction.ledger_id == ledger_id)
         if account_id:
             q = q.filter((Transaction.account_id == account_id) | (Transaction.to_account_id == account_id))
-        if category_id:
+        if uncategorized:
+            q = q.filter(Transaction.category_id.is_(None))
+        elif category_id:
             q = q.filter(Transaction.category_id == category_id)
         if currency:
             q = q.filter(Transaction.currency == currency.upper())

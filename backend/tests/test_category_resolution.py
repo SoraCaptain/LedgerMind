@@ -165,7 +165,7 @@ async def test_record_transaction_does_not_borrow_other_users_category():
             "category": "CAT仅他人有", "account": "CAT测试账户2",
         }))
         assert "已记录" in result["reply"], result
-        assert "其它" in result["reply"]  # truthful: unresolved category reported as 其它
+        assert "未分类" in result["reply"]  # truthful: unresolved category reported as 未分类
 
         tx = _latest_tx_for_account(acc1)
         assert tx is not None

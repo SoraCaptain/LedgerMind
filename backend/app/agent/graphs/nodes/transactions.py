@@ -332,7 +332,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     if c.name not in avail
                 ][:10]
                 avail_line = "、".join(avail) if avail else "（无）"
-                cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「其它」。可用分类：{avail_line}（回复分类名即可修正）"
+                cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「未分类」。可用分类：{avail_line}（回复分类名即可修正）"
 
         # Actual occurrence time — the classifier resolves relative dates
         # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now. A
@@ -380,7 +380,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if state.get("image_path"):
             attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path"))
 
-        reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '其它'} · {amt} {cur}"
+        reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '未分类'} · {amt} {cur}"
         if data.get("ledger_id") and data.get("ledger_id") != state.get("current_ledger_id"):
             switched = next((l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None)
             if switched:
@@ -425,8 +425,12 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
 async def query_transactions_node(state: LedgerGraphState) -> dict:
     data = state.get("preliminary_data", {})
     category_id = None
+    uncategorized = False
     cat_name = (data.get("category") or "").strip()
-    if cat_name:
+    if cat_name == "未分类":
+        # 报表的「未分类」行 = category_id 为 NULL 的交易，不是某个同名分类
+        uncategorized = True
+    elif cat_name:
         db = _get_session()
         try:
             cat = _resolve_category(db, cat_name, state.get("user_id"))
@@ -435,17 +439,33 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         if cat is None:
             return {"reply": f"没有叫「{cat_name}」的分类，可以说「分类列表」看看有哪些。"}
         category_id = cat.id
+    ledger_id = state.get("current_ledger_id")
+    ledger_label = None
+    if (data.get("target_ledger") or "").strip() or (state.get("last_report_ledger") or {}).get("id"):
+        # a follow-up to a report keeps that report's ledger scope (explicit
+        # target_ledger, or the fresh inherited one); lazy import — reports
+        # imports _user_ledgers from this module
+        from app.agent.graphs.nodes.reports import _resolve_report_ledger
+
+        led, err = _resolve_report_ledger(state, data)
+        if err:
+            return {"reply": err}
+        ledger_id = led["id"]
+        if led["id"] != state.get("current_ledger_id"):
+            ledger_label = led["name"]
     r = json.loads(qt.invoke({
-        "ledger_id": state.get("current_ledger_id"),
+        "ledger_id": ledger_id,
         "tx_type": data.get("type"),
         "category_id": category_id,
+        "uncategorized": uncategorized,
         "limit": data.get("limit", 10),
     }))
     if isinstance(r, dict) and "error" in r:
         return {"reply": f"查询失败: {r['error']}"}
     if not r:
         return {"reply": "没有匹配的交易记录。"}
-    lines = [f"📋 最近 {len(r)} 笔交易："]
+    scope = f"账本 {ledger_label} " if ledger_label else ""
+    lines = [f"📋 {scope}最近 {len(r)} 笔交易："]
     for tx in r:
         emoji = {"expense": "💸", "income": "💰", "transfer": "🔄"}.get(tx.get("type",""), "📝")
         lines.append(f"{emoji} {tx.get('amount')}{tx.get('currency','')} {tx.get('title') or tx.get('merchant') or ''} #{tx.get('id')}")

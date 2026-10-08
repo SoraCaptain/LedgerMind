@@ -308,6 +308,7 @@ class LedgerGraphRuntime:
             "current_ledger_currency": current_ledger.currency if current_ledger else None,
             "current_ledger_name": current_ledger.name if current_ledger else None,
             "has_any_ledger": has_ledger, "conversation_history": mem.get_conversation_history(),
+            "last_report_ledger": mem.fresh_last_report_ledger(),
             "habit_context": habit_context,
             "profile_context": profile_context,
             "retry_count": 0, "max_retries": 2, "asked_count": 0,
@@ -418,6 +419,10 @@ class LedgerGraphRuntime:
             else:
                 reply = result.get("reply", "完成。")
                 mem.add_assistant_message(reply)
+                # store AFTER appending the reply so SessionMemory's age
+                # counter counts the follow-up, not the report reply itself
+                if result.get("report_ledger"):
+                    mem.set_last_report_ledger(result["report_ledger"])
                 self._maybe_set_correction_pending(uid, result)
 
             _persist("assistant", reply, intent=result.get("intent"))

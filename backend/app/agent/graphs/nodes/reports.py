@@ -28,7 +28,9 @@ INSIGHT_PCT_THRESHOLD = 10.0
 
 def _resolve_report_ledger(state: LedgerGraphState, data: dict) -> tuple[dict | None, str]:
     """Which ledger a report runs on: data["target_ledger"] when the user
-    names one (「账本 日币」「台湾游的账单」), else the active ledger.
+    names one (「账本 日币」「台湾游的账单」), else the last report's ledger
+    when this is an immediate follow-up to it (state["last_report_ledger"],
+    injected only while fresh), else the active ledger.
 
     A targeted report is a READ, never a switch — users.last_ledger_id stays
     untouched. Returns (ledger {id,name,currency} | None, error reply);
@@ -43,6 +45,15 @@ def _resolve_report_ledger(state: LedgerGraphState, data: dict) -> tuple[dict | 
                    "currency": state.get("current_ledger_currency") or ""}
     target = (data.get("target_ledger") or "").strip()
     if not target or not ledgers:
+        # immediate follow-up to a report (「那上周呢」「其它包括哪些」) keeps
+        # that report's ledger scope — deterministic, not classifier-extracted;
+        # only while the ledger still exists (it may be deleted inside the
+        # freshness window) and there is something to resolve against
+        inherited = state.get("last_report_ledger") or {}
+        if any(l["id"] == inherited.get("id") for l in ledgers):
+            return {"id": inherited["id"],
+                    "name": inherited.get("name") or "",
+                    "currency": inherited.get("currency") or ""}, ""
         if current is None:
             return None, "当前没有活跃账本，没法出报告；先创建或切换一个账本再试。"
         return current, ""
@@ -149,7 +160,10 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
             if off_exp:
                 off_note = f"\n🏢 另有表外账户支出 {off_exp:,.2f} {lc}（不含在上方，问「表外支出」可看）"
         fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
-        return {"reply": f"📊 {labels.get(period,period)}账单摘要{scope_note}{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}"}
+        # report_ledger: runtime stores it in session memory so the next
+        # message can inherit this report's ledger scope deterministically
+        return {"reply": f"📊 {labels.get(period,period)}账单摘要{scope_note}{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}",
+                "report_ledger": {"id": led_id, "name": led["name"], "currency": ledger_cur}}
     finally:
         db.close()
 
@@ -269,7 +283,9 @@ async def report_period_node(state: LedgerGraphState) -> dict:
         cat_spending = defaultdict(float)
         for t in txs:
             if t.type == TransactionType.expense:
-                cat_name = t.category.name if t.category else "其它"
+                # NULL category is 未分类, NOT 其它 — 其它 is a real user
+                # category; lumping NULL into it made report lines unqueryable
+                cat_name = t.category.name if t.category else "未分类"
                 cat_spending[cat_name] += float(t.base_amount) * fx
 
         lc = display_cur
@@ -308,7 +324,8 @@ async def report_period_node(state: LedgerGraphState) -> dict:
             # profile prose quotes ledger-currency amounts — label it when converted
             label = f"（画像金额为账本货币 {ledger_cur}）" if fx != 1.0 else ""
             lines.append(f"👤 平时画像：{profile}{label}")
-        return {"reply": "\n".join(lines)}
+        return {"reply": "\n".join(lines),
+                "report_ledger": {"id": led_id, "name": led["name"], "currency": ledger_cur}}
     finally:
         db.close()
 

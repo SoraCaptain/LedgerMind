@@ -30,3 +30,9 @@ class MemoryManager:
 
     def get_conversation_history(self) -> list[dict]:
         return self.session.get_messages()
+
+    def set_last_report_ledger(self, ledger: dict):
+        self.session.set_last_report_ledger(ledger)
+
+    def fresh_last_report_ledger(self) -> Optional[dict]:
+        return self.session.fresh_last_report_ledger()

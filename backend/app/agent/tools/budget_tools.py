@@ -129,9 +129,10 @@ def get_budget_status_tool(
 
         # Per-category breakdown
         categories_data = []
+        # 未分类 = NULL category (报告/预算同口径)；其它 is a real category
         cat_spending = {}
         for t in txs:
-            cat_name = t.category.name if t.category else "其它"
+            cat_name = t.category.name if t.category else "未分类"
             cat_spending[cat_name] = cat_spending.get(cat_name, 0.0) + float(t.base_amount)
 
         cat_limits = budget.per_category_limits or {}
@@ -215,14 +216,14 @@ def recommend_category_split_tool(
 
         cat_spending = {}
         for t in txs:
-            cat_name = t.category.name if t.category else "其它"
+            cat_name = t.category.name if t.category else "未分类"
             cat_spending[cat_name] = cat_spending.get(cat_name, 0.0) + float(t.base_amount)
 
         total_historical = sum(cat_spending.values())
         if total_historical == 0:
             return json.dumps({
-                "recommended": {"其它": total_limit},
-                "note": "No spending history found — all budget allocated to '其它'.",
+                "recommended": {"未分类": total_limit},
+                "note": "No spending history found — all budget allocated to '未分类'.",
             })
 
         recommended = {}

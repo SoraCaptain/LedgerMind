@@ -131,14 +131,14 @@ async def test_strong_prefill_unstated(db):
             _rm_category(cat)
 
 
-async def test_no_history_stays_qita(db):
+async def test_no_history_stays_uncategorized(db):
     acc = _mk_account("SC无史账户")
     try:
         r = await record_transaction_node(_state({
             "type": "expense", "amount": 99, "currency": "CNY",
             "account": "SC无史账户", "title": "SC无史",
         }))
-        assert "· 其它 ·" in r["reply"]
+        assert "· 未分类 ·" in r["reply"]
         assert "按历史" not in r["reply"]
         assert "⚠️" not in r["reply"]
     finally:
@@ -146,7 +146,7 @@ async def test_no_history_stays_qita(db):
 
 
 async def test_weak_match_ranks_warning_list(db):
-    """1 occurrence (< strong threshold) keeps 其它 but puts SC甲 first."""
+    """1 occurrence (< strong threshold) keeps 未分类 but puts SC甲 first."""
     acc = _mk_account("SC弱配账户")
     cat_a, created_a = _ensure_category("SC甲")
     cat_b, created_b = _ensure_category("SC乙")
@@ -156,7 +156,7 @@ async def test_weak_match_ranks_warning_list(db):
             "type": "expense", "amount": 99, "currency": "CNY",
             "category": "SC不存在XYZ", "account": "SC弱配账户", "title": "SC弱配",
         }))
-        assert "已记为「其它」" in r["reply"]
+        assert "已记为「未分类」" in r["reply"]
         avail = r["reply"].split("可用分类：", 1)[1].split("\n", 1)[0]
         assert avail.split("、", 1)[0] == "SC甲"
     finally:
@@ -180,7 +180,7 @@ async def test_strong_prefill_stated_disclosed(db):
             "category": "SC不存在XYZ", "account": "SC已言账户", "title": "SC言题",
         }))
         assert "分类「SC不存在XYZ」未匹配到，按历史记为「SC言餐饮」" in r["reply"]
-        assert "已记为「其它」" not in r["reply"]
+        assert "已记为「未分类」" not in r["reply"]
         assert _recorded_cat_id("SC言题") == cat
     finally:
         _rm_account(acc)
@@ -199,7 +199,7 @@ async def test_income_not_prefilled(db):
             "type": "income", "amount": 99, "currency": "CNY",
             "account": "SC收入账户", "title": "SC收入题",
         }))
-        assert "· 其它 ·" in r["reply"]
+        assert "· 未分类 ·" in r["reply"]
         assert "按历史" not in r["reply"]
     finally:
         _rm_account(acc)
@@ -217,7 +217,7 @@ async def test_income_stated_unmatched_keeps_warning(db):
             "category": "SC不存在XYZ", "account": "SC收入警账户", "title": "SC收入警",
         }))
         assert "⚠️ 分类「SC不存在XYZ」未匹配到" in r["reply"]
-        assert "已记为「其它」" in r["reply"]
+        assert "已记为「未分类」" in r["reply"]
         assert "按历史" not in r["reply"]
     finally:
         _rm_account(acc)

@@ -85,7 +85,9 @@ def _context_messages(state: LedgerGraphState, k: int = 6) -> list:
 
 async def analyst_node(state: LedgerGraphState) -> dict:
     user_id = state.get("user_id")
-    ledger_id = state.get("current_ledger_id")
+    # an immediate follow-up to a report keeps that report's ledger scope
+    # (state value exists only while fresh — see SessionMemory)
+    ledger_id = (state.get("last_report_ledger") or {}).get("id") or state.get("current_ledger_id")
     llm = get_text_llm(temperature=0).bind_tools(ANALYSIS_TOOLS)
     system = ANALYST_SYSTEM.format(
         today=datetime.utcnow().strftime("%Y-%m-%d"),
