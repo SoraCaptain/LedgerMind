@@ -27,7 +27,6 @@ class MemoryManager:
 
     def add_assistant_message(self, content: str):
         self.session.add_message("assistant", content)
-        self.session.set_last_result(content)
 
     def get_conversation_history(self) -> list[dict]:
         return self.session.get_messages()

@@ -262,3 +262,43 @@ async def test_e2e_routes_through_analysis_intent(monkeypatch, db):
             db3.commit()
         finally:
             db3.close()
+
+
+async def test_followup_context_precedes_current_text(monkeypatch, db):
+    """Elliptical follow-ups keep their referent: the prior exchange must
+    reach the analyst's prompt ahead of the current question, and the
+    trailing memory copy of the current question must be stripped."""
+    final = AIMessage(content="上月饮食 200.00 CNY，本月多花 100.00。")
+    seen = _scripted_llm(monkeypatch, [final])
+    state = _state("那和上个月比呢？")
+    state["conversation_history"] = [
+        {"role": "user", "content": "这个月饮食花了多少"},
+        {"role": "assistant", "content": "本月饮食共 300.00 CNY"},
+        {"role": "user", "content": "那和上个月比呢？"},
+    ]
+    result = await analyst_node(state)
+    assert "100.00" in result["reply"]
+    texts = [m.content for m in seen[0]]
+    assert "本月饮食共 300.00 CNY" in texts
+    assert "这个月饮食花了多少" in texts
+    assert texts.index("本月饮食共 300.00 CNY") < texts.index("那和上个月比呢？")
+    assert texts.count("那和上个月比呢？") == 1
+
+
+async def test_context_passthrough_when_history_ends_with_assistant(monkeypatch, db):
+    """No trailing duplicate to strip → history flows through unchanged."""
+    final = AIMessage(content="好的。")
+    seen = _scripted_llm(monkeypatch, [final])
+    state = _state("帮我算 1+1")
+    state["conversation_history"] = [
+        {"role": "user", "content": "今天记了几笔"},
+        {"role": "assistant", "content": "今天共 2 笔"},
+    ]
+    await analyst_node(state)
+    texts = [m.content for m in seen[0]]
+    assert texts == [
+        seen[0][0].content,  # system prompt stays first
+        "今天记了几笔",
+        "今天共 2 笔",
+        "帮我算 1+1",
+    ]

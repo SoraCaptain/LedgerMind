@@ -13,7 +13,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent.config import settings as agent_settings
 from app.agent.local_models import get_text_llm
@@ -35,7 +35,8 @@ ANALYST_SYSTEM = """你是 LedgerMind 记账助手的财务分析师，通过只
 - 纯算术（AA 均摊、百分比、加总）用 calculator，不要心算
 - 回答用中文，金额保留 2 位小数并带货币码；结论直接、简短，先答案后细节
 - 你只能分析，不能记账或修改任何数据；用户要记账时提醒直接说「记 XX 元」
-- 数据不够就直说缺什么，不要猜"""
+- 数据不够就直说缺什么，不要猜
+- 对话历史只用于理解指代与省略（如「那上周」「第3笔」「为什么」）；历史里的数字不得作为答案来源——可能过期或来自旧账本，一切金额/笔数/汇总必须重新调工具获取"""
 
 
 def _run_analysis_tool(tc: dict[str, Any], user_id, ledger_id) -> str:
@@ -62,6 +63,25 @@ def _call_key(tc: dict[str, Any]) -> tuple:
     return (tc.get("name"), json.dumps(tc.get("args") or {}, sort_keys=True, ensure_ascii=False))
 
 
+def _context_messages(state: LedgerGraphState, k: int = 6) -> list:
+    """Recent turns as chat messages, placed before the current text.
+
+    The runtime appends the current user message to memory BEFORE assembling
+    state, so the trailing entry duplicating state["text"] is stripped —
+    otherwise the current question would reach the LLM twice."""
+    history = list(state.get("conversation_history") or [])
+    text = state.get("text") or ""
+    if history and history[-1].get("role") == "user" and history[-1].get("content") == text:
+        history = history[:-1]
+    out: list = []
+    for m in history[-k:]:
+        content = (m.get("content") or "").strip()
+        if not content:
+            continue
+        out.append(AIMessage(content=content) if m.get("role") == "assistant" else HumanMessage(content=content))
+    return out
+
+
 async def analyst_node(state: LedgerGraphState) -> dict:
     user_id = state.get("user_id")
     ledger_id = state.get("current_ledger_id")
@@ -71,6 +91,7 @@ async def analyst_node(state: LedgerGraphState) -> dict:
     )
     messages: list = [
         SystemMessage(content=system),
+        *_context_messages(state),
         HumanMessage(content=state.get("text", "")),
     ]
     resp = None

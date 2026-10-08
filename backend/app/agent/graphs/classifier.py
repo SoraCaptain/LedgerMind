@@ -59,6 +59,12 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 24. analysis → {{}}  (自由分析/对比/趋势/预测/挖掘/计算类问题——需要组合多个数据或经过计算才能回答，如「这个月和上个月哪个分类花得多」「按现在的速度月底会花多少」「我有哪些订阅」「帮我算一下AA每人多少」。注意边界：单纯问「本月/今天花了多少」是report_summary，「上个月的报告」是report_period，只有需要对比、预测、找规律、或纯计算时才用analysis)
 25. parse_statement → {{}}  (用户发送银行/信用卡月结单 PDF 文件，或明确要求对账/核对账单/核对月结单。data 为空，交易明细从 PDF 提取。注意：「9月账单」这类要看某月消费报告的是 report_period，不是本意图)
 
+省略式追问：用户消息本身信息不全（如「那上周呢」「再来10笔」「第3笔改成餐饮」「换成日元看看」「饮食呢」）且对话历史里有上一条 assistant 回答时，按对该回答的追问理解：
+- 同维度换时段/换范围/换币种 → 沿用上一轮 intent，继承其 data 中用户本轮未提及的字段（period/type/limit/start_date/end_date/display_currency 等）
+- 「第N笔」「那一笔」指上一条交易列表回复中的第 N 条 → 从该回复的 #编号 解析出交易 id 填入 tx_id（update_or_delete_transaction）
+- 追问上一回答的细分（某分类/某账户/为什么/对比）→ intent=analysis
+对话历史为空或消息本身信息完整时，忽略本条，按消息本身独立分类；若上下文提示存在待回答的追问（resume 场景），本条不适用，以该提示的规则为准。
+
 若无法明确判断意图，confidence应 < 0.5，intent填help。
 
 严格 JSON：{{"intent":"<意图>","confidence":0.0~1.0,"answers_pending":true,"data":{{...}},"detected_currency":"CNY|null","currency_mismatch":false}}"""

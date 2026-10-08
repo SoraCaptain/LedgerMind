@@ -28,7 +28,7 @@ app/agent/
 │   ├── categories_tools.py
 │   ├── currencies_tools.py
 │   └── tool_registry.py
-├── memory/                 # SessionMemory (进程内 20 轮窗口；冷启动自 chat_messages 回灌)
+├── memory/                 # SessionMemory (进程内 20 轮窗口；冷启动自 chat_messages 回灌；消费方 = classifier 追问继承 + analyst 指代解析)
 ├── skills/                 # BaseSkill + SkillRegistry
 ├── mcp_clients/            # Vision MCP bridge (stub)
 ├── mcp_servers/            # Vision bridge FastMCP server (stub)
