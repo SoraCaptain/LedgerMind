@@ -35,7 +35,11 @@ def _cleanup():
     try:
         db.query(Transaction).filter(
             Transaction.user_id == TEST_USER_ID,
-            Transaction.title.in_(("基线餐", "本月餐", "基线行", "本月行")),
+            Transaction.title.in_((
+                "基线餐", "本月餐", "基线行", "本月行",
+                "区间内上月", "区间内本月", "区间前", "区间后", "年内",
+                "双月餐一", "双月餐二", "双月基",
+            )),
         ).delete(synchronize_session=False)
         db.query(Account).filter(
             Account.user_id == TEST_USER_ID, Account.name == "洞察账户"
@@ -207,6 +211,116 @@ async def test_classifier_prompt_carries_period_routing_hints(monkeypatch):
         "current_ledger_currency": "CNY", "conversation_history": [],
     })
 
-    assert "【特定或过去月份】的报告" in captured["system"]
-    assert "把相对月份换算成YYYYMM" in captured["system"]
+    assert "【特定或过去时段】的报告" in captured["system"]
+    assert "换算成YYYYMM填入period" in captured["system"]
     assert "【当前时段】汇总" in captured["system"]
+    # custom ranges must be expressible — 「九月底到十月初」 used to collapse
+    # into a single YYYYMM and silently produce a one-month report
+    assert "跨月或任意起止时段" in captured["system"]
+    assert "start_date" in captured["system"] and "end_date" in captured["system"]
+
+
+async def test_report_period_custom_range_spans_months():
+    """Regression: 「九月底到十月初」 classified as report_period(type=custom)
+    produced a full single-month report — the node only parsed YYYYMM windows."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    _cleanup()
+    now = datetime.utcnow()
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    start = month_start - timedelta(days=5)
+    end = now
+    _seed([
+        ("洞察饮食", "区间内上月", Decimal("100"), month_start - timedelta(days=3)),
+        ("洞察交通", "区间内本月", Decimal("50"), now - timedelta(days=1)),
+        ("洞察饮食", "区间前", Decimal("999"), start - timedelta(days=10)),
+        ("洞察交通", "区间后", Decimal("888"), end + timedelta(days=5)),
+    ])
+
+    try:
+        result = await report_period_node(_report_state(preliminary_data={
+            "type": "custom",
+            "start_date": start.strftime("%Y-%m-%d"),
+            "end_date": end.strftime("%Y-%m-%d"),
+        }))
+        reply = result["reply"]
+        assert f"📊 {start:%Y-%m-%d} ~ {end:%Y-%m-%d} 时段报告" in reply
+        assert "支出: 150.00" in reply          # 100 + 50 — both inside the window
+        assert "999" not in reply and "888" not in reply  # outside stays out
+    finally:
+        _cleanup()
+
+
+async def test_report_period_custom_missing_dates_asks_not_month_report():
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    result = await report_period_node(_report_state(preliminary_data={
+        "type": "custom", "period": _THIS_MONTH,
+    }))
+    assert "起止日期" in result["reply"]
+    assert "账单报告" not in result["reply"]  # never silently degrade to a month
+
+
+async def test_report_period_annual_whole_year():
+    """type=annual is advertised in the schema — period=YYYY used to crash
+    on int(period[4:6]) with an empty slice."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    _cleanup()
+    now = datetime.utcnow()
+    # day 1 of the current month: never crosses the year boundary (Jan 1 UTC flake)
+    _seed([("洞察饮食", "年内", Decimal("100"), now.replace(day=1, hour=12))])
+
+    try:
+        result = await report_period_node(_report_state(preliminary_data={
+            "type": "annual", "period": f"{now.year}",
+        }))
+        reply = result["reply"]
+        assert f"📊 {now.year}年 账单报告" in reply
+        assert "支出: 100.00" in reply
+    finally:
+        _cleanup()
+
+
+async def test_report_period_rejects_bad_type_and_month():
+    """Unknown type / out-of-range month must ask, not silently produce a
+    monthly report (the exact failure mode this fix targets) or crash."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    result = await report_period_node(_report_state(preliminary_data={"type": "weekly"}))
+    assert "还不支持" in result["reply"]
+
+    result = await report_period_node(_report_state(preliminary_data={
+        "type": "monthly", "period": "202613",
+    }))
+    assert "月份没解析出来" in result["reply"]
+
+
+async def test_report_period_multimonth_window_compares_monthly_rate():
+    """Multi-month windows must compare a per-month rate against the monthly
+    baseline — raw sums would flag every category ↑~100% on constant spend."""
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    _cleanup()
+    now = datetime.utcnow()
+    this_month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    start = (this_month_start - timedelta(days=32)).replace(day=1)  # 2 full months back
+    end = this_month_start - timedelta(days=1)                       # last day of last month
+    rows = [("洞察饮食", "双月基", Decimal("300"), start - timedelta(days=d)) for d in (10, 40, 70)]
+    rows += [
+        ("洞察饮食", "双月餐一", Decimal("300"), start + timedelta(days=10)),
+        ("洞察饮食", "双月餐二", Decimal("300"), start + timedelta(days=40)),
+    ]
+    _seed(rows)
+
+    try:
+        result = await report_period_node(_report_state(preliminary_data={
+            "type": "custom",
+            "start_date": start.strftime("%Y-%m-%d"),
+            "end_date": end.strftime("%Y-%m-%d"),
+        }))
+        reply = result["reply"]
+        assert "支出: 600.00" in reply            # both months counted
+        assert "↑" not in reply and "↓" not in reply  # 300/mo vs 300 baseline → 相当
+    finally:
+        _cleanup()

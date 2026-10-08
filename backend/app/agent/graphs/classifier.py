@@ -41,7 +41,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 7. exchange_rate_query → {{"from_currency":"","to_currency":""}}
 8. switch_ledger → {{"target_name":"","target_currency":""}}
 9. help → {{}}
-10. report_period → {{"period":"202607","type":"monthly|annual|custom"}}  (用户要【特定或过去月份】的报告时触发，如「上个月的报告」「9月账单」「202608汇总」——根据上方今天的日期把相对月份换算成YYYYMM填入period；「本月/这周/今天/今年」这类当前时段则用report_summary)
+10. report_period → {{"period":"202607","type":"monthly|annual|custom","start_date":null,"end_date":null}}  (用户要【特定或过去时段】的报告时触发。type=monthly：单月报告，如「上个月的报告」「9月账单」「202608汇总」，根据上方今天的日期把相对月份换算成YYYYMM填入period；type=annual：整年报告，如「2025年的报告」「去年汇总」，period=YYYY；type=custom：跨月或任意起止时段，如「九月底到十月初」「上周」「8月20日到9月5日的开销」，必须填start_date和end_date（YYYY-MM-DD，按今天日期换算相对表述；模糊词取合理近似：月底≈当月20日、月初≈当月10日），报告会显示所用区间。「本月/这周/今天/今年」这类当前时段则用report_summary)
 11. budget_set → {{"period":"202607","total_limit":10000,"per_category_limits":{{"饮食":5000,"交通":1000}}}}
 12. budget_advice → {{"total_limit":10000}}   (recommend split based on habit)
 13. budget_status → {{"period":"202607"}}      (check budget vs actual)

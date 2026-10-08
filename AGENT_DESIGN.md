@@ -262,7 +262,7 @@ entry → intent_classifier
 | `record_transaction_node` | 缺字段 / 货币不匹配 HITL + 落库（`233-375`） |
 | `query_transactions_node` | 调 `query_transactions` tool，格式化列表 |
 | `report_summary_node` | today/week/month/year 汇总 |
-| `report_period_node` | 月度/年度报告 |
+| `report_period_node` | 月度/年度/自定义时段报告 |
 | `budget_node` | budget_set / budget_advice / budget_status |
 | `update_or_delete_node` | 更新/删除交易 |
 | `parse_receipt_node` | OCR →（可选）VLM → LLM 字段提取 → 缺字段反问/落库（`559-730`） |

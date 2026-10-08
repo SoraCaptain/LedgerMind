@@ -101,20 +101,68 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
         db.close()
 
 
+def _parse_ymd(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _parse_year(period: object) -> int | None:
+    if not isinstance(period, str) or len(period) < 4 or not period[:4].isdecimal():
+        return None
+    year = int(period[:4])
+    return year if year >= 1 else None
+
+
+def _parse_ym(period: object) -> tuple[int, int] | None:
+    if not isinstance(period, str) or len(period) < 6 or not period[:6].isdecimal():
+        return None
+    year, month = int(period[:4]), int(period[4:6])
+    if year >= 1 and 1 <= month <= 12:
+        return year, month
+    return None
+
+
 async def report_period_node(state: LedgerGraphState) -> dict:
     data = state.get("preliminary_data", {})
 
-    period = data.get("period", datetime.utcnow().strftime("%Y%m"))
-    report_type = data.get("type", "monthly")
+    period = data.get("period") or datetime.utcnow().strftime("%Y%m")
+    report_type = data.get("type") or "monthly"
 
     db = _get_session()
     try:
-        # Parse period to date range
-        year = int(period[:4])
-        month = int(period[4:6])
-        end_day = monthrange(year, month)[1]
-        start_dt = datetime(year, month, 1)
-        end_dt = datetime(year, month, end_day, 23, 59, 59)
+        # Window depends on type: custom end date is inclusive through EOD
+        if report_type == "custom":
+            start = _parse_ymd(data.get("start_date"))
+            end = _parse_ymd(data.get("end_date"))
+            if start is None or end is None:
+                return {"reply": "这个时段范围我没解析出来，能给个明确的起止日期吗？例如「9月20日到10月8日的开销」。"}
+            if start > end:
+                return {"reply": f"起始日期 {start:%Y-%m-%d} 晚于结束日期 {end:%Y-%m-%d}，麻烦确认一下顺序。"}
+            start_dt = start
+            end_dt = end.replace(hour=23, minute=59, second=59)
+            title = f"{start:%Y-%m-%d} ~ {end:%Y-%m-%d} 时段报告"
+        elif report_type == "annual":
+            year = _parse_year(period)
+            if year is None:
+                return {"reply": "年份没解析出来，能明确一下吗？例如「2025年的报告」。"}
+            start_dt = datetime(year, 1, 1)
+            end_dt = datetime(year, 12, 31, 23, 59, 59)
+            title = f"{year}年 账单报告"
+        elif report_type == "monthly":
+            ym = _parse_ym(period)
+            if ym is None:
+                return {"reply": "月份没解析出来，能明确一下吗？例如「上个月的报告」「202609的报告」。"}
+            year, month = ym
+            end_day = monthrange(year, month)[1]
+            start_dt = datetime(year, month, 1)
+            end_dt = datetime(year, month, end_day, 23, 59, 59)
+            title = f"{year}年{month}月 账单报告"
+        else:
+            return {"reply": f"报告类型「{report_type}」我还不支持。可以问「上个月的报告」「2025年的报告」或「9月20日到10月8日的开销」。"}
 
         q = db.query(Transaction).filter(
             Transaction.ledger_id == state.get("current_ledger_id"),
@@ -140,7 +188,9 @@ async def report_period_node(state: LedgerGraphState) -> dict:
 
         lc = state.get("current_ledger_currency", "")
         avg_by_cat = _category_monthly_avg(db, state.get("current_ledger_id"), start_dt)
-        lines = [f"📊 {year}年{month}月 账单报告",
+        # baselines are MONTHLY averages — compare against a per-month rate, not the raw window sum
+        window_months = max(1, round(((end_dt - start_dt).days + 1) / 30.44))
+        lines = [f"📊 {title}",
                  f"💰 收入: {inc:,.2f} {lc}",
                  f"💸 支出: {exp:,.2f} {lc}",
                  f"📈 净额: {inc-exp:+,.2f} {lc}",
@@ -151,11 +201,12 @@ async def report_period_node(state: LedgerGraphState) -> dict:
         for cat, amt in sorted(cat_spending.items(), key=lambda x: -x[1]):
             pct = (amt / exp * 100) if exp > 0 else 0
             avg = avg_by_cat.get(cat, 0.0)
-            lines.append(f"  {cat}: {amt:,.2f} {lc} ({pct:.1f}%){_delta_note(amt, avg)}")
+            monthly_rate = amt / window_months
+            lines.append(f"  {cat}: {amt:,.2f} {lc} ({pct:.1f}%){_delta_note(monthly_rate, avg)}")
             if avg > 0:
-                change_pct = (amt - avg) / avg * 100
+                change_pct = (monthly_rate - avg) / avg * 100
                 if abs(change_pct) > INSIGHT_PCT_THRESHOLD:
-                    notable.append((cat, change_pct, amt - avg))
+                    notable.append((cat, change_pct, monthly_rate - avg))
         if exp > 0 and avg_by_cat:
             if notable:
                 cat, change_pct, diff = max(notable, key=lambda n: abs(n[1]))
