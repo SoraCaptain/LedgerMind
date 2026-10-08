@@ -203,6 +203,51 @@ async def test_repeat_plus_new_call_is_progress(monkeypatch, db):
     assert len(seen) == 3  # the mixed round did not terminate the loop
 
 
+async def test_ungrounded_numeric_answer_is_nudged_then_grounded(monkeypatch, db):
+    """An answer reporting numbers with ZERO tool calls is fabricated by
+    definition — the node injects one corrective round, and the grounded
+    re-answer wins."""
+    fab = AIMessage(content="📊 总支出：102,623.24 JPY\n- 09-20: 1,000.00 JPY")
+    grounded = AIMessage(content="", tool_calls=[
+        {"name": "calculator_tool", "args": {"expression": "190+140"}, "id": "c1"},
+    ])
+    final = AIMessage(content="两笔奶茶合计 330.00 JPY。")
+    seen = _scripted_llm(monkeypatch, [fab, grounded, final])
+
+    result = await analyst_node(_state("分析一下，我这次去日本玩，花了多少钱"))
+
+    assert result["reply"] == "两笔奶茶合计 330.00 JPY。"
+    nudge = [m for m in seen[1] if getattr(m, "type", "") == "human"]
+    assert any("没有调用任何工具" in m.content for m in nudge)
+    tool_msgs = [m for m in seen[2] if getattr(m, "type", "") == "tool"]
+    assert len(tool_msgs) == 1  # the nudged round really executed the tool
+
+
+async def test_ungrounded_numeric_answer_refused_after_nudge(monkeypatch, db):
+    """Doubling down on ungrounded numbers after the corrective round —
+    refuse rather than ship them; exactly two LLM rounds total."""
+    fab = AIMessage(content="总支出：102,623.24 JPY。")
+    seen = _scripted_llm(monkeypatch, [fab, fab])
+
+    result = await analyst_node(_state("分析一下，我这次去日本玩，花了多少钱"))
+
+    assert len(seen) == 2
+    assert "102,623.24" not in result["reply"]
+    assert "工具" in result["reply"]
+
+
+async def test_ungrounded_answer_without_digits_passes(monkeypatch, db):
+    """A no-tool answer without any digits (clarification/meta) is
+    legitimate — accepted as-is, no wasted nudge round."""
+    ans = AIMessage(content="你想分析哪个月、哪个账本的支出？告诉我范围我来查。")
+    seen = _scripted_llm(monkeypatch, [ans])
+
+    result = await analyst_node(_state("帮我分析分析"))
+
+    assert result["reply"] == ans.content
+    assert len(seen) == 1
+
+
 async def test_e2e_routes_through_analysis_intent(monkeypatch, db):
     """Classifier says analysis → graph routes to the analyst node → its LLM
     (patched at the consumer) produces the final reply. Runs on a dedicated
@@ -236,8 +281,11 @@ async def test_e2e_routes_through_analysis_intent(monkeypatch, db):
         "app.agent.graphs.classifier.get_text_llm",
         lambda temperature=0.0: _ClassifierFake(),
     )
+    fetch = AIMessage(content="", tool_calls=[
+        {"name": "calculator_tool", "args": {"expression": "140*30"}, "id": "c1"},
+    ])
     final = AIMessage(content="按当前速度月底预计支出 4200.00 CNY。")
-    _scripted_llm(monkeypatch, [final])
+    _scripted_llm(monkeypatch, [fetch, final])
 
     from app.agent.runtime import agent_runtime
 
@@ -269,7 +317,10 @@ async def test_followup_context_precedes_current_text(monkeypatch, db):
     reach the analyst's prompt ahead of the current question, and the
     trailing memory copy of the current question must be stripped."""
     final = AIMessage(content="上月饮食 200.00 CNY，本月多花 100.00。")
-    seen = _scripted_llm(monkeypatch, [final])
+    fetch = AIMessage(content="", tool_calls=[
+        {"name": "monthly_summary_tool", "args": {"month": "202610"}, "id": "c1"},
+    ])
+    seen = _scripted_llm(monkeypatch, [fetch, final])
     state = _state("那和上个月比呢？")
     state["conversation_history"] = [
         {"role": "user", "content": "这个月饮食花了多少"},

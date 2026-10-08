@@ -178,7 +178,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `RECONCILE_MAX_ENTRIES` | 100 | 单份月结单条目上限 |
 | `RECONCILE_MAX_PAGES` | 12 | 扫描版逐页 OCR 页数上限 |
 | `MERCHANT_FUZZY_THRESHOLD` | 0.6 | 记错配对的商户模糊阈值 |
-| `ANALYST_MAX_TOOL_ROUNDS` | 8 | 分析节点工具调用轮数上限（只在 LLM 持续调工具时生效，简单问题首轮即出；同参数重复调用会提前断路） |
+| `ANALYST_MAX_TOOL_ROUNDS` | 8 | 分析节点工具调用轮数上限（只在 LLM 持续调工具时生效，简单问题首轮即出；同参数重复调用会提前断路。首轮零工具调用却报数字 → 注入一轮纠偏追问，仍不取数则拒答防幻觉） |
 | `SECRET_KEY` | (empty) | Auth token HMAC key；空 = 随机生成，重启后 token 全失效（生产必设） |
 | `ENABLE_SIGNAL_WEBHOOK` | false | 挂载 `/api/v1/webhook/signal`；默认关（公网部署）。Jetson compose 里显式设 1 |
 | `ALLOWED_ORIGINS` | (empty) | CORS 白名单（逗号分隔）；空 = 同源（vite proxy / nginx / caddy 均同源，无需开） |

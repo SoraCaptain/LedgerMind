@@ -13,6 +13,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+import structlog
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent.config import settings as agent_settings
@@ -22,6 +23,19 @@ from app.agent.tools.analysis_tools import READONLY_ANALYSIS_TOOLS
 from app.agent.tools.utility_tools import calculator_tool
 
 ANALYSIS_TOOLS = [*READONLY_ANALYSIS_TOOLS, calculator_tool]
+
+logger = structlog.get_logger()
+
+# An answer reporting numbers with zero tool calls is fabricated by
+# definition — one corrective round, then refuse if the model doubles down.
+_UNGROUNDED_NUDGE = (
+    "系统检查：你上一条回答没有调用任何工具，其中的金额、笔数、日期等数字没有数据来源，不可信。"
+    "请用工具获取真实数据后重新回答；如果问题确实不需要数据，请直接说明，不要输出任何数字。"
+)
+
+
+def _has_digits(text: str) -> bool:
+    return any(ch.isdigit() for ch in text)
 
 _TOOL_MAP = {t.name: t for t in ANALYSIS_TOOLS}
 
@@ -99,11 +113,20 @@ async def analyst_node(state: LedgerGraphState) -> dict:
     ]
     resp = None
     terminated: str | None = None
+    nudged = False
     seen_calls: set[tuple] = set()
     for _ in range(agent_settings.analyst_max_tool_rounds):
         resp = await llm.ainvoke(messages)
         calls = getattr(resp, "tool_calls", None) or []
         if not calls:
+            content = (getattr(resp, "content", "") or "").strip()
+            if not seen_calls and not nudged and _has_digits(content):
+                nudged = True
+                logger.warning("analyst_ungrounded_numbers", user_id=user_id,
+                               text=(state.get("text") or "")[:80])
+                messages.append(resp)
+                messages.append(HumanMessage(content=_UNGROUNDED_NUDGE))
+                continue
             break
         keys = {_call_key(tc) for tc in calls}
         if keys <= seen_calls:
@@ -128,4 +151,7 @@ async def analyst_node(state: LedgerGraphState) -> dict:
     if terminated == "cap":
         return {"reply": "分析轮次已达上限，请把问题拆得更具体一些（例如先问某个月、某个分类）。"}
     reply = (getattr(resp, "content", "") or "").strip()
+    if nudged and not seen_calls and _has_digits(reply):
+        logger.warning("analyst_ungrounded_numbers_refused", user_id=user_id)
+        return {"reply": "这次分析没有取到数据（没有调用任何数据工具），为避免给出编造的数字，不能汇报统计结果；请把问题拆得更具体一些，或换个问法再试。"}
     return {"reply": reply or "（分析无结果，请换个问法）"}
