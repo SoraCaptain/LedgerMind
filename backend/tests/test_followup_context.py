@@ -53,8 +53,8 @@ async def test_classifier_prompt_contains_followup_rules(monkeypatch, db):
     assert "省略式追问" in system
     assert "第N笔" in system
     assert "追问细分/为什么/对比/趋势，或上轮统计/报告的口径与范围" in system
-    assert "→ 9，由分析节点查证后回答" in system
-    assert "只看某分类/账户的明细列表（「X包括哪些」「X有哪些」）→ 2" in system
+    assert "→ analysis，由分析节点查证后回答" in system
+    assert "只看某分类/账户的明细列表（「X包括哪些」「X有哪些」）→ query_transactions" in system
     # Field-inheritance half lives in the per-intent extractors now
     assert '"target_ledger"' in _QUERY_TX
     assert "继承该报告的账本名" in _QUERY_TX

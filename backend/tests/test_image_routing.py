@@ -75,6 +75,32 @@ async def test_image_with_record_text_overrides_to_parse_receipt():
         assert result["intent"] == "parse_receipt", misclassified
 
 
+async def test_image_with_manage_family_dispatch_still_forces_receipt():
+    """The photo override must survive family dispatch: a photo-accompanied
+    text that routes to `manage` and resolves to a receipt-hostile member
+    (switch_ledger) still lands in parse_receipt. The pre-dispatch override
+    alone can't see members resolved after it."""
+    from unittest.mock import AsyncMock as _AM
+
+    router_resp = type("R", (), {"content": json.dumps(
+        {"intent": "manage", "confidence": 0.95, "data": {}})})()
+    dispatch_resp = type("R", (), {"content": json.dumps(
+        {"intent": "switch_ledger", "data": {"target_currency": "JPY"}})})()
+
+    router_llm, dispatch_llm = _AM(), _AM()
+    router_llm.ainvoke.return_value = router_resp
+    dispatch_llm.ainvoke.return_value = dispatch_resp
+    with patch("app.agent.graphs.classifier.get_text_llm", return_value=router_llm), \
+         patch("app.agent.graphs.extractors.get_text_llm", return_value=dispatch_llm):
+        result = await intent_classifier_node({
+            "text": "日元",
+            "image_path": "/tmp/y.jpg",
+            "user_id": 1,
+            "conversation_history": [],
+        })
+    assert result["intent"] == "parse_receipt"
+
+
 async def test_plain_text_unaffected():
     response = type("R", (), {"content": json.dumps(
         {"intent": "help", "confidence": 0.9, "data": {}}

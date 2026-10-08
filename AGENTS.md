@@ -21,7 +21,7 @@ app/agent/
 ├── runtime.py              # LedgerGraphRuntime (graph + memory + HITL)
 ├── graphs/
 │   ├── ledger_graph.py     # StateGraph: intent_classifier → router → handlers
-│   └── extractors.py       # 肥意图槽位抽取（classifier 只选意图不抽字段；date 规则确定性优先，LLM 兑底）
+│   └── extractors.py       # 槽位抽取（5 肥意图）+ manage/budget 家族二级分发；date 规则确定性优先；classifier 前门仅 11 个意图
 ├── tools/                  # Native @tool (hybrid mode)
 │   ├── transactions_tools.py
 │   ├── ledgers_tools.py
@@ -47,6 +47,19 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 - Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm), `create_ledger`/`create_account` missing name/currency
 - Clarify questions can carry quick options (`interrupt_payload.options` → `ChatResponse.options` → 前端按钮)：账户选项按分类内使用频次 Top-3，按钮点击 = 把 value 当普通文本发送，打字路径不变
 - Resume 关联性：pending gate（classifier 内的独立小 LLM 调用）判定本条是否回答追问——是则按挂起意图续走（瘦意图在 gate 内合并字段，肥意图由 extractor 合并），无关消息落回全新分类且 `answers_pending=false` 使各合并点丢弃 hitl_data；TTL 内外均不劫持
+
+### 新增 agent 能力的落点判定（classifier 已瘦身，别再喂胖它）
+
+前门 `INTENT_PROMPT` 仅 11 个意图，趋于冻结。新需求按性质落层，**默认不改前门**：
+
+| 需求性质 | 落点 |
+|---|---|
+| 从 state 可确定（附件/菜单/pending） | classifier 确定性旁路，代码写死 |
+| 已有意图的槽位规则 | 对应 extractor/dispatcher prompt（extractors.py） |
+| 新的管理/预算类操作 | dispatch_family 的成员清单（家族内竞争，前门不动） |
+| 真正新的对话类别（改变走哪个 handler） | 才动 INTENT_PROMPT（罕有） |
+
+每次改 prompt 后跑 `uv run python scripts/eval_classifier.py --models ds-flash` + `--compare` 对基线（scripts/eval_results/），intent 不回退才合入；测试守门 tests/test_eval_cases.py。
 
 ### Multi-user + ledger model
 

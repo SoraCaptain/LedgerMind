@@ -153,6 +153,92 @@ def sanitize_budget_period(text: str, data: dict) -> None:
         data["period"] = r["period"]
 
 
+# Thin-intent slot templates — single source for the router prompt block and
+# the pending gate's merge schema. Values keep {{format escapes}} because they
+# flow through INTENT_PROMPT.format().
+THIN_SLOT_TEMPLATES = {
+    "budget_set": '5 {{"period":"YYYYMM","total_limit":10000,"per_category_limits":{{"饮食":5000}}}}',
+    "budget_advice": '6 {{"total_limit":10000}}',
+    "budget_status": '7 {{"period":"YYYYMM"}}',
+    "create_ledger": '12 {{"name":"账本名","currency":"3位货币码"}}（日元JPY 港币HKD 美元USD 人民币CNY 欧元EUR 英镑GBP）',
+    "update_ledger": '13 {{"target_name":"原账本名","new_name":"新账本名"}}',
+    "delete_ledger": '14 {{"target_name":"账本名"}}',
+    "switch_ledger": '15 {{"target_name":"账本名或货币别名","target_currency":"点名货币时填3位码，如「换到欧元那本」→EUR"}}',
+    "query_ledger_currency": '16 {{"target_name":"账本名，未指名留空=当前账本"}}',
+    "create_account": '17 {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"未说明必须留空","number":"卡号/账号，如123-456789-001"}}',
+    "update_account": '18 {{"name":"","updates":{{"currency":"","name":"","type":"","number":"","off_book":true或false}}}}（off_book 说法：表外/非个人账户/公司的钱/公账/代付/报销账户；说个人账户/我自己的则 false）',
+    "delete_account": '19 {{"name":"账户名"}}',
+    "query_accounts": '20 {{"action":"list|types|balance","account":"","type":"","name_contains":"","min_balance":null,"max_balance":null}}（balance=查某账户余额；list 可按 type 过滤：银行bank 信用卡credit_card 支付宝alipay 微信wechat 现金cash 投资investment）',
+    "manage_categories": '21 {{"action":"create|list","name":"","type":"expense|income|transfer"}}',
+    "add_currency": '22 {{"code":"3位货币码","name":""}}',
+    "exchange_rate_query": '23 {{"from_currency":"","to_currency":""}}',
+    "adjust_balance": '24 {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因，用户没提就不要编"}}（说改成/设为→set；加/调高→amount正数；减/少了/调低→amount负数）',
+}
+
+
+
+# ── family dispatch (second-level for the coarse front-door labels) ──────
+
+MANAGE_MEMBERS = (
+    "create_ledger", "update_ledger", "delete_ledger", "switch_ledger",
+    "query_ledger_currency", "create_account", "update_account",
+    "delete_account", "query_accounts", "manage_categories",
+    "add_currency", "exchange_rate_query", "adjust_balance",
+)
+BUDGET_MEMBERS = ("budget_set", "budget_advice", "budget_status")
+
+_MANAGE_DISPATCH_PROMPT = """你是管理操作分发模块。用户消息属于管理类（账户/账本/分类/货币/汇率/余额），选出具体操作并抽取字段。
+今天是 {today}。当前账本 {ledger_name} ({ledger_currency})。
+对话历史：{history}
+操作清单（intent 值 → data 字段模板，仅在用户明确提到时填）：
+{members}
+区分要点：
+- delete_account（删支付账户）≠ delete_ledger（删整本账本）；删单笔交易不属管理类
+- switch_ledger=换到/切到【已有】账本；create_ledger=新建账本
+- query_accounts 的 action=balance 是【查】余额；adjust_balance 是【改/调】余额（「余额改成X」mode=set；「加/调高」amount 正数；「减/少了/调低」负数）
+- query_ledger_currency 问账本用什么货币；add_currency 添加货币支持；exchange_rate_query 查汇率
+严格输出 JSON：{{"intent":"<操作名>","data":{{...}}}}"""
+
+_BUDGET_DISPATCH_PROMPT = """你是预算操作分发模块。选出具体预算操作并抽取字段。
+今天是 {today}。当前账本 {ledger_name} ({ledger_currency})。相对月份按今天换算成 YYYYMM。
+对话历史：{history}
+操作清单（intent 值 → data 字段模板，仅在用户明确提到时填）：
+{members}
+区分要点：
+- budget_set=设置/定预算（含分类限额）；budget_advice=建议/规划/推荐预算方案；budget_status=执行情况/还剩多少/超了没
+严格输出 JSON：{{"intent":"<操作名>","data":{{...}}}}"""
+
+
+def _strip_number(line: str) -> str:
+    # template values carry a historical list-number prefix ("5 {...}")
+    return line.split(" ", 1)[1] if line[:1].isdigit() else line
+
+
+async def dispatch_family(family: str, state: dict) -> dict:
+    """Second-level dispatch for a coarse front-door label: picks the member
+    intent and its thin slots in one focused call. Garbage → help."""
+    members = MANAGE_MEMBERS if family == "manage" else BUDGET_MEMBERS
+    template = _MANAGE_DISPATCH_PROMPT if family == "manage" else _BUDGET_DISPATCH_PROMPT
+    lines = "\n".join(
+        f"{m} {_strip_number(THIN_SLOT_TEMPLATES[m])}" for m in members)
+    today = date.today()
+    prompt = template.format(
+        today=today.isoformat(),
+        ledger_name=state.get("current_ledger_name", ""),
+        ledger_currency=state.get("current_ledger_currency", "HKD"),
+        history=json.dumps((state.get("conversation_history") or [])[-6:], ensure_ascii=False),
+        members=lines,
+    )
+    resp = await get_text_llm(temperature=0.0).ainvoke([
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": state.get("text") or ""},
+    ])
+    p = _safe_json(resp.content)
+    if isinstance(p, dict) and p.get("intent") in members:
+        return {"intent": p["intent"], "data": p.get("data") or {}}
+    return {"intent": "help", "data": {}}
+
+
 # ── extractor prompts ───────────────────────────────────────────────
 
 _RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图。
