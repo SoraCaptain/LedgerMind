@@ -11,6 +11,7 @@ from app.agent.tools.analysis_tools import (
     _month_bounds,
     compare_periods_tool,
     find_recurring_tool,
+    list_transactions_tool,
     monthly_summary_tool,
     spend_forecast_tool,
 )
@@ -236,3 +237,113 @@ def test_find_recurring_cadence(db):
         assert vid["count"] == 3 and vid["median_amount"] == 25.0
     finally:
         _cleanup_all((acc,), (cat,))
+
+
+# ── list_transactions_tool (明细列举 — the anti-hallucination source) ─────
+
+def test_list_transactions_bound_to_analyst():
+    from app.agent.tools.analysis_tools import READONLY_ANALYSIS_TOOLS
+    assert list_transactions_tool in READONLY_ANALYSIS_TOOLS
+
+
+def test_list_transactions_by_category_name(db):
+    """「其它」= 其它分类 ∪ 未分类（报表口径）；他账分类与表外账户不混入。"""
+    acc = _mk_account("LT正常")
+    off = _mk_account("LT表外", off_book=True)
+    cat_other = _ensure_category("其它")
+    cat_food = _ensure_category("饮食LT")
+    base = datetime.utcnow()
+    try:
+        _mk_txn(acc, cat_other, base - timedelta(days=1), 10, merchant="甲")
+        _mk_txn(acc, None, base - timedelta(days=2), 20)          # 未分类 → 也算其它
+        _mk_txn(acc, cat_food, base - timedelta(days=3), 30)       # 别的分类
+        _mk_txn(off, cat_other, base - timedelta(days=1), 40)      # 表外 → 排除
+
+        r = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "其它",
+        }))
+        assert "error" not in r
+        assert r["count"] == 2
+        amounts = {t["amount"] for t in r["transactions"]}
+        assert amounts == {10.0, 20.0}
+        assert all(t["category"] == "其它" for t in r["transactions"])
+
+        r2 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "饮食lt",  # CI 精确匹配
+        }))
+        assert r2["count"] == 1 and r2["transactions"][0]["amount"] == 30.0
+    finally:
+        _cleanup_all([acc, off], [cat_other, cat_food])
+
+
+def test_list_transactions_window_and_limit(db):
+    acc = _mk_account("LT窗口")
+    cat = _ensure_category("饮食窗口")
+    try:
+        for i, d in enumerate(["2026-09-30", "2026-10-01", "2026-10-05", "2026-10-06"]):
+            _mk_txn(acc, cat, datetime.fromisoformat(d), 100 + i)
+        # 闭区间 [10-01, 10-05]，两端都含
+        r = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "饮食窗口",
+            "from_date": "2026-10-01", "to_date": "2026-10-05",
+        }))
+        assert r["count"] == 2
+        assert {t["date"] for t in r["transactions"]} == {"2026-10-01", "2026-10-05"}
+        # 无过滤时最新在前 + limit 生效
+        r2 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "limit": 1,
+        }))
+        assert r2["count"] == 1 and r2["transactions"][0]["date"] == "2026-10-06"
+    finally:
+        _cleanup_all([acc], [cat])
+
+
+def test_list_transactions_unknown_category_fails_loud(db):
+    acc = _mk_account("LT未知")
+    cat = _ensure_category("饮食未知")
+    try:
+        _mk_txn(acc, cat, datetime.utcnow(), 9.9)
+        r = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "根本不存在的分类",
+        }))
+        # fail fast：列可用分类，绝不静默空表（空表会被 LLM 当成"没有"再编）
+        assert "error" in r
+        assert "根本不存在的分类" in r["error"]
+        assert "饮食未知" in r["available"]
+    finally:
+        _cleanup_all([acc], [cat])
+
+
+def test_list_transactions_edge_branches(db):
+    """其它不存在时仅匹配未分类；limit<=0 钉到 1；from>to 空窗。"""
+    # 前提自证：user 1 无「其它」分类，否则第一个断言失去意义
+    d0 = SessionLocal()
+    try:
+        assert d0.query(Category).filter(Category.user_id == 1, Category.name == "其它").count() == 0
+    finally:
+        d0.close()
+    acc = _mk_account("LT边界")
+    cat = _ensure_category("饮食边界")
+    base = datetime.utcnow()
+    try:
+        _mk_txn(acc, None, base - timedelta(days=1), 7)           # 未分类
+        _mk_txn(acc, cat, base - timedelta(days=2), 8)
+        # 用户无「其它」分类（本 fixture 只建了饮食边界）→ 其它 = 仅 NULL
+        r = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "其它",
+        }))
+        assert "error" not in r
+        assert r["count"] == 1 and r["transactions"][0]["amount"] == 7.0
+
+        r2 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "limit": 0,
+        }))
+        assert r2["count"] == 1  # clamp 到 1，不是 0 行也不是全量
+
+        r3 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1,
+            "from_date": "2026-10-10", "to_date": "2026-10-01",
+        }))
+        assert r3["count"] == 0
+    finally:
+        _cleanup_all([acc], [cat])

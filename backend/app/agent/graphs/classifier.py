@@ -32,7 +32,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
    若用户货币(detected_currency)≠账本货币→设currency_mismatch=true，保持用户货币不变。
    date 是交易【实际发生日期】YYYY-MM-DD：用户提到过去的日期（如"昨天""前天""上周二""8月3号"）时，根据上面的今天日期换算成绝对日期填入；今天或未提及则填null。
 
-2. query_transactions → {{"limit":10,"type":"expense|income|null"}}
+2. query_transactions → {{"limit":10,"type":"expense|income|null","category":""}}  (category=分类名过滤，用户想看某分类的消费明细/包括哪些时填，如「饮食包括哪些」→饮食；未提则留空)
 3. report_summary → {{"period":"today|week|month|year","display_currency":""}}  (用户要【当前时段】汇总时触发：今天/本周/本月/今年花了多少、收支如何。display_currency：用户明确要按另一种货币统计时填3位货币码，如「用日元统计这个月」→JPY（日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP）；未提货币则留空=按账本货币)
 4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"","number":""}}  (number=卡号/账号，用户提到卡号或账号数字时填，如「新建账户 汇丰银行 HKD 123-456789-001」)
    currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。

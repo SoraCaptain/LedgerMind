@@ -924,3 +924,55 @@ class TestAgentToolIdentity:
                 db.delete(db.get(User, foreign_user.id))
             db.commit()
             db.close()
+
+
+# ── query_transactions_node: category filter (明细追问「其它包括哪些」) ─────
+
+def _query_state():
+    from app.agent.graphs.nodes.transactions import query_transactions_node
+
+    return query_transactions_node, {
+        "text": "其它包括哪些消费", "user_id": 1,
+        "current_ledger_id": 1, "preliminary_data": {},
+    }
+
+
+def test_query_node_filters_by_category_name(db):
+    node, state = _query_state()
+    d = SessionLocal()
+    try:
+        acc = Account(user_id=1, name="Q节点账户", type="cash", default_currency="CNY")
+        food = Category(user_id=1, name="饮食Q", type="expense")
+        other = Category(user_id=1, name="交通Q", type="expense")
+        d.add_all([acc, food, other])
+        d.flush()
+        base = datetime(2026, 10, 1)
+        d.add_all([
+            Transaction(type="expense", user_id=1, ledger_id=1, account_id=acc.id,
+                        original_amount=30, currency="CNY", base_amount=30,
+                        base_currency="CNY", category_id=food.id, title="午饭Q", txn_date=base),
+            Transaction(type="expense", user_id=1, ledger_id=1, account_id=acc.id,
+                        original_amount=5, currency="CNY", base_amount=5,
+                        base_currency="CNY", category_id=other.id, title="地铁Q", txn_date=base),
+        ])
+        d.commit()
+    finally:
+        d.close()
+    reply = asyncio_run(node({**state, "preliminary_data": {"category": "饮食Q", "limit": 10}}))["reply"]
+    assert "午饭Q" in reply and "地铁Q" not in reply
+    # 清理
+    d = SessionLocal()
+    try:
+        d.query(Transaction).filter(Transaction.title.in_(["午饭Q", "地铁Q"])).delete(synchronize_session=False)
+        d.query(Category).filter(Category.name.in_(["饮食Q", "交通Q"])).delete(synchronize_session=False)
+        d.query(Account).filter(Account.name == "Q节点账户").delete(synchronize_session=False)
+        d.commit()
+    finally:
+        d.close()
+
+
+def test_query_node_unknown_category_fails_loud(db):
+    node, state = _query_state()
+    reply = asyncio_run(node({**state, "preliminary_data": {"category": "不存在分类Q", "limit": 5}}))["reply"]
+    assert "不存在分类Q" in reply
+    assert "分类" in reply

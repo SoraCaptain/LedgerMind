@@ -424,7 +424,23 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
 
 async def query_transactions_node(state: LedgerGraphState) -> dict:
     data = state.get("preliminary_data", {})
-    r = json.loads(qt.invoke({"ledger_id": state.get("current_ledger_id"), "tx_type": data.get("type"), "limit": data.get("limit", 10)}))
+    category_id = None
+    cat_name = (data.get("category") or "").strip()
+    if cat_name:
+        db = _get_session()
+        try:
+            cat = _resolve_category(db, cat_name, state.get("user_id"))
+        finally:
+            db.close()
+        if cat is None:
+            return {"reply": f"没有叫「{cat_name}」的分类，可以说「分类列表」看看有哪些。"}
+        category_id = cat.id
+    r = json.loads(qt.invoke({
+        "ledger_id": state.get("current_ledger_id"),
+        "tx_type": data.get("type"),
+        "category_id": category_id,
+        "limit": data.get("limit", 10),
+    }))
     if isinstance(r, dict) and "error" in r:
         return {"reply": f"查询失败: {r['error']}"}
     if not r:
@@ -432,7 +448,7 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
     lines = [f"📋 最近 {len(r)} 笔交易："]
     for tx in r:
         emoji = {"expense": "💸", "income": "💰", "transfer": "🔄"}.get(tx.get("type",""), "📝")
-        lines.append(f"{emoji} {tx.get('amount')}{tx.get('currency','')} {tx.get('title','') or tx.get('merchant','')} #{tx.get('id')}")
+        lines.append(f"{emoji} {tx.get('amount')}{tx.get('currency','')} {tx.get('title') or tx.get('merchant') or ''} #{tx.get('id')}")
     return {"reply": "\n".join(lines)}
 
 

@@ -414,6 +414,91 @@ def find_recurring_tool(
         db.close()
 
 
+@tool
+def list_transactions_tool(
+    user_id: int,
+    ledger_id: int,
+    category: str = "",
+    tx_type: str = "",
+    from_date: str = "",
+    to_date: str = "",
+    limit: int = 20,
+    config: RunnableConfig | None = None,
+) -> str:
+    """List individual transactions (明细) with optional filters. The ONLY
+    legitimate source for itemized lists — every row shown to the user must
+    come from here; never invent entries, dates, or amounts.
+
+    Args:
+        user_id: Injected server-side by the analyst node — LLM values are overridden.
+        ledger_id: Injected server-side by the analyst node.
+        category: Category NAME, case-insensitive exact. "其它" also matches
+            uncategorized transactions (same grouping as the report nodes).
+        tx_type: "expense" | "income" | "transfer" | "" (all types).
+        from_date: "YYYY-MM-DD" inclusive lower bound; "" = unbounded.
+        to_date: "YYYY-MM-DD" inclusive upper bound (through end of day); "" = unbounded.
+        limit: Max rows, capped at 50.
+
+    Returns:
+        JSON {"count", "transactions": [{"id", "date", "type", "title",
+        "merchant", "amount", "currency", "category"}]} newest first,
+        off-book payer accounts excluded (report parity). Unknown category
+        name → {"error": ..., "available": [...]} instead of a silent empty list.
+    """
+    db = _sess()
+    try:
+        q = (
+            db.query(Transaction)
+            .outerjoin(Category, Transaction.category_id == Category.id)
+            .join(Account, Transaction.account_id == Account.id)
+            .filter(
+                Transaction.ledger_id == ledger_id,
+                Account.off_book.is_(False),
+            )
+        )
+        if category.strip():
+            wanted = category.strip()
+            cat = (
+                db.query(Category)
+                .filter(Category.user_id == user_id, func.lower(Category.name) == wanted.lower())
+                .first()
+            )
+            if cat is None and wanted != "其它":
+                names = [c.name for c in db.query(Category.name).filter(Category.user_id == user_id).all()]
+                return json.dumps({"error": f"unknown category {wanted!r}", "available": names}, ensure_ascii=False)
+            if cat is not None and wanted == "其它":
+                q = q.filter((Category.id == cat.id) | (Category.id.is_(None)))
+            elif cat is not None:
+                q = q.filter(Category.id == cat.id)
+            else:  # "其它" requested and no such category exists: NULL matches only
+                q = q.filter(Category.id.is_(None))
+        if tx_type:
+            q = q.filter(Transaction.type == tx_type)
+        if from_date:
+            q = q.filter(Transaction.txn_date >= datetime.strptime(from_date, "%Y-%m-%d"))
+        if to_date:
+            end = datetime.strptime(to_date, "%Y-%m-%d") + timedelta(days=1)
+            q = q.filter(Transaction.txn_date < end)
+        txs = (
+            q.order_by(Transaction.txn_date.desc(), Transaction.id.desc())
+            .limit(min(max(limit, 1), 50))
+            .all()
+        )
+        return json.dumps({
+            "count": len(txs),
+            "transactions": [{
+                "id": t.id, "date": t.txn_date.date().isoformat(), "type": t.type.value,
+                "title": t.title or "", "merchant": t.merchant or "",
+                "amount": float(t.original_amount), "currency": t.currency,
+                "category": (t.category.name if t.category else None) or "其它",
+            } for t in txs],
+        }, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
+    finally:
+        db.close()
+
+
 # The analyst node binds exactly this set — additions must stay read-only;
 # CRUD tools never belong here
 READONLY_ANALYSIS_TOOLS = [
@@ -423,4 +508,5 @@ READONLY_ANALYSIS_TOOLS = [
     compare_periods_tool,
     spend_forecast_tool,
     find_recurring_tool,
+    list_transactions_tool,
 ]
