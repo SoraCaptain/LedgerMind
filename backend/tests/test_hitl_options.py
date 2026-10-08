@@ -14,6 +14,8 @@ otherwise roll back the fixture's outer transaction mid-test.
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+import json
+
 import pytest
 
 from app.database import SessionLocal
@@ -95,15 +97,24 @@ def _seed_accounts_with_usage() -> int:
 
 def _patch_classifier(monkeypatch, payload: str):
     class _FakeLLM:
+        def __init__(self, content: str):
+            self.content = content
+
         async def ainvoke(self, messages):
             class _Resp:
-                content = payload
+                content = self.content
 
             return _Resp()
 
     monkeypatch.setattr(
         "app.agent.graphs.classifier.get_text_llm",
-        lambda temperature=0.0: _FakeLLM(),
+        lambda temperature=0.0: _FakeLLM(payload),
+    )
+    # record resume-merge is the extractor's job now — feed it the canned data
+    flat = json.dumps(json.loads(payload).get("data") or {}, ensure_ascii=False)
+    monkeypatch.setattr(
+        "app.agent.graphs.extractors.get_text_llm",
+        lambda temperature=0.0: _FakeLLM(flat),
     )
 
 

@@ -63,7 +63,10 @@ async def test_classifier_prompt_contains_followup_rules(monkeypatch, db):
     # scope/meta questions about the last report route to analysis, not listing
     assert "统计是否包括X账户" in system
     assert "由分析节点查证后回答" in system
-    # during a HITL window the resume rules take precedence over inheritance
-    assert "存在待回答的追问" in system
+    # resume rules moved out of the router: the pending gate owns them and
+    # runs BEFORE the router; the router prompt carries no resume framing
+    from app.agent.graphs.classifier import _PENDING_GATE_PROMPT
+    assert "是否是对该追问的直接回答" in _PENDING_GATE_PROMPT
+    assert "answers_pending" not in system
     # the rule must coexist with the fallback instruction it precedes
     assert system.index("省略式追问") < system.index("若无法明确判断意图")

@@ -27,7 +27,7 @@ _MENU_ANSWERS = {
 INTENT_PROMPT = """你是 LedgerMind 记账助手的意图路由模块。只选意图，不抽取意图 1-4/8 的字段（它们由后续模块处理，data 必须为 {{}}）。
 今天是 {today}（今天为星期{weekday_cn}），账本 {ledger_name} ({ledger_currency})，对话历史 {history}
 用户画像：{profile_context}
-{resume_context}
+{attachment_note}
 意图清单：
 1 record_transaction：记一笔账（支出/收入/转账/补记，无论信息全不全）
 2 query_transactions：看交易明细列表、某分类包括哪些
@@ -56,32 +56,77 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图路由模块。只选�
 25 help：闲聊/无关/无法理解
 
 意图 5-7、12-24 的 data 字段（仅在用户明确提到时填，相对月份按今天换算成 YYYYMM）：
-5 {{"period":"YYYYMM","total_limit":10000,"per_category_limits":{{"饮食":5000}}}}
-6 {{"total_limit":10000}}
-7 {{"period":"YYYYMM"}}
-12 {{"name":"账本名","currency":"3位货币码"}}（日元JPY 港币HKD 美元USD 人民币CNY 欧元EUR 英镑GBP）
-13 {{"target_name":"原账本名","new_name":"新账本名"}}
-14 {{"target_name":"账本名"}}
-15 {{"target_name":"账本名或货币别名","target_currency":"点名货币时填3位码，如「换到欧元那本」→EUR"}}
-16 {{"target_name":"账本名，未指名留空=当前账本"}}
-17 {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"未说明必须留空","number":"卡号/账号，如123-456789-001"}}
-18 {{"name":"","updates":{{"currency":"","name":"","type":"","number":"","off_book":true或false}}}}（off_book 说法：表外/非个人账户/公司的钱/公账/代付/报销账户；说个人账户/我自己的则 false）
-19 {{"name":"账户名"}}
-20 {{"action":"list|types|balance","account":"","type":"","name_contains":"","min_balance":null,"max_balance":null}}（balance=查某账户余额；list 可按 type 过滤：银行bank 信用卡credit_card 支付宝alipay 微信wechat 现金cash 投资investment）
-21 {{"action":"create|list","name":"","type":"expense|income|transfer"}}
-22 {{"code":"3位货币码","name":""}}
-23 {{"from_currency":"","to_currency":""}}
-24 {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因，用户没提就不要编"}}（说改成/设为→set；加/调高→amount正数；减/少了/调低→amount负数）
+{thin_templates}
 
 省略式追问：用户消息本身信息不全（如「那上周呢」「再来10笔」「第3笔改成餐饮」「饮食呢」）且对话历史里有上一条 assistant 回答时，按对该回答的追问理解并选意图：
 - 同维度换时段/换范围/换币种/换账本 → 对应 3/4/2
 - 「第N笔」「那一笔」指上一条交易列表回复的第 N 条 → 8
 - 追问细分/为什么/对比/趋势，或上轮统计/报告的口径与范围（统计是否包括X账户/X算进去了吗/怎么没算X）→ 9，由分析节点查证后回答，不要改成明细列举；只看某分类/账户的明细列表（「X包括哪些」「X有哪些」）→ 2
-对话历史为空或消息信息完整时按消息本身独立分类；若存在待回答的追问（resume 场景），以该提示的规则为准。
+对话历史为空或消息信息完整时按消息本身独立分类。
 
 若无法明确判断意图，confidence 应 < 0.5，intent 填 help。
 
-严格 JSON：{{"intent":"<意图>","confidence":0.0~1.0,"answers_pending":true,"data":{{}}}}"""
+严格 JSON：{{"intent":"<意图>","confidence":0.0~1.0,"data":{{}}}}"""
+
+
+# Thin-intent slot templates — single source for the router prompt block and
+# the pending gate's merge schema. Values keep {{format escapes}} because they
+# flow through INTENT_PROMPT.format().
+THIN_SLOT_TEMPLATES = {
+    "budget_set": '5 {{"period":"YYYYMM","total_limit":10000,"per_category_limits":{{"饮食":5000}}}}',
+    "budget_advice": '6 {{"total_limit":10000}}',
+    "budget_status": '7 {{"period":"YYYYMM"}}',
+    "create_ledger": '12 {{"name":"账本名","currency":"3位货币码"}}（日元JPY 港币HKD 美元USD 人民币CNY 欧元EUR 英镑GBP）',
+    "update_ledger": '13 {{"target_name":"原账本名","new_name":"新账本名"}}',
+    "delete_ledger": '14 {{"target_name":"账本名"}}',
+    "switch_ledger": '15 {{"target_name":"账本名或货币别名","target_currency":"点名货币时填3位码，如「换到欧元那本」→EUR"}}',
+    "query_ledger_currency": '16 {{"target_name":"账本名，未指名留空=当前账本"}}',
+    "create_account": '17 {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"未说明必须留空","number":"卡号/账号，如123-456789-001"}}',
+    "update_account": '18 {{"name":"","updates":{{"currency":"","name":"","type":"","number":"","off_book":true或false}}}}（off_book 说法：表外/非个人账户/公司的钱/公账/代付/报销账户；说个人账户/我自己的则 false）',
+    "delete_account": '19 {{"name":"账户名"}}',
+    "query_accounts": '20 {{"action":"list|types|balance","account":"","type":"","name_contains":"","min_balance":null,"max_balance":null}}（balance=查某账户余额；list 可按 type 过滤：银行bank 信用卡credit_card 支付宝alipay 微信wechat 现金cash 投资investment）',
+    "manage_categories": '21 {{"action":"create|list","name":"","type":"expense|income|transfer"}}',
+    "add_currency": '22 {{"code":"3位货币码","name":""}}',
+    "exchange_rate_query": '23 {{"from_currency":"","to_currency":""}}',
+    "adjust_balance": '24 {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因，用户没提就不要编"}}（说改成/设为→set；加/调高→amount正数；减/少了/调低→amount负数）',
+}
+
+INTENT_PROMPT = INTENT_PROMPT.replace("{thin_templates}", "\n".join(THIN_SLOT_TEMPLATES.values()))
+
+
+_PENDING_GATE_PROMPT = """你是追问应答判定模块。系统正在等待用户回答上一条追问：「{question}」
+此前已提取的字段：{hitl_data}
+挂起的意图：{intent}（为空时根据追问内容判断，如问金额/账户→记账类，问货币码且提到账户名→create_account）
+该意图的 data 字段模板：{template}
+判断用户本条消息是否是对该追问的直接回答：
+- 是（给出追问要的信息、确认、或选项答复）→ answers=true，intent 必须填挂起意图（不得按消息本身重新分类），输出合并后的完整 data（保留此前字段，补入本条新信息；模板为空则 data 为 {{}}）
+- 否（新话题：查询/报告/记账以外的请求，或与追问无关的任何内容）→ answers=false，data 为 {{}}
+常见误判提醒：「先看看花了多少」「帮我查…」「记一笔…」这类完整的新请求不是回答，即使其中出现数字。
+严格 JSON：{{"answers":true,"intent":"","data":{{}}}}"""
+
+
+async def _pending_gate(state: LedgerGraphState) -> dict:
+    """Small dedicated relevance call: does this message answer the pending
+    question? Thin intents get their merge done here too (schema from
+    THIN_SLOT_TEMPLATES); fat intents merge later in their extractor."""
+    intent = state.get("intent") or ""
+    template = THIN_SLOT_TEMPLATES.get(intent, "")
+    # unescape the {{format escapes}} — values are stored escaped for the
+    # router prompt's .format(); as a format ARG here they would render
+    # double-braced, and a model echoing the schema would leak {{}} into data
+    if template:
+        template = template.replace("{{", "{").replace("}}", "}")
+    prompt = _PENDING_GATE_PROMPT.format(
+        question=(state.get("pending_question") or "").strip(),
+        hitl_data=json.dumps(state.get("hitl_data") or {}, ensure_ascii=False, default=str),
+        intent=intent or "（空）",
+        template=template or "（无字段模板，data 输出 {}）",
+    )
+    resp = await get_text_llm(temperature=0.0).ainvoke([
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": state.get("text") or ""},
+    ])
+    return _safe_json(resp.content)
 
 
 async def intent_classifier_node(state: LedgerGraphState) -> dict:
@@ -136,30 +181,39 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
             "preliminary_data": state.get("preliminary_data") or {},
         }
 
+    pending_question = (state.get("pending_question") or "").strip()
+
+    # Pending-answer gate: a small dedicated call decides whether this message
+    # answers the pending question — the router prompt is out of the resume
+    # business entirely. An answer resumes the interrupted flow at its own
+    # intent; an unrelated message falls through to fresh classification and
+    # the False flag tells every merge point to drop the stale hitl_data.
+    if pending_question:
+        gp = await _pending_gate(state)
+        if gp.get("answers", gp.get("answers_pending", True)):
+            intent = state.get("intent") or gp.get("intent") or "record_transaction"
+            if intent in EXTRACTED_INTENTS:
+                data = await extract_slots(intent, state)
+            else:
+                data = gp.get("data") if isinstance(gp.get("data"), dict) else {}
+            return {
+                "intent": intent,
+                "intent_confidence": 1.0,
+                "preliminary_data": data or {},
+                "answers_pending": True,
+            }
+
     llm = get_text_llm(temperature=0.0)
     history = json.dumps(state.get("conversation_history", [])[-6:], ensure_ascii=False)
-    pending_question = (state.get("pending_question") or "").strip()
-    hitl_data = state.get("hitl_data") or {}
-    image_note = ""
+    attachment_note = ""
     # text + statement PDF: the note is supplementary (account hint) — the
     # file itself always means reconcile (deterministic override below)
     if state.get("file_path"):
-        image_note = "注意：用户本条消息附带了一份月结单 PDF 文件，附言仅作账户提示。intent 必须是 parse_statement。\n"
+        attachment_note = "注意：用户本条消息附带了一份月结单 PDF 文件，附言仅作账户提示。intent 必须是 parse_statement。\n"
     elif state.get("image_path"):
         # text + image: recording-flavored text means "record THIS receipt" —
         # parse_receipt (amount from OCR), not record_transaction
-        image_note = "注意：用户本条消息附带了一张图片。只要文本是记账/记录/金额/消费类含义（如「记账」「午餐」「日元旅游」），intent 必须是 parse_receipt——金额等字段从图片提取，不向用户追问金额。除非文本明确表达了其他意图（如查询、改账本），才选其他 intent。\n"
-    if pending_question:
-        resume_context = (
-            image_note
-            + f"当前系统正在等待用户回答上一条追问：「{pending_question}」\n"
-            f"此前已提取的字段（仅当本条消息是对该追问的回答时才可合并）：{json.dumps(hitl_data, ensure_ascii=False, default=str)}\n"
-            "请先判断用户本条消息是否是对该追问的回答：\n"
-            "- 是（直接给出追问要的信息）→ answers_pending=true，按合并后语境选择 intent，data 输出合并后的完整字段（保留用户此前已提供的信息，补齐新信息）\n"
-            "- 否（新话题、与追问无关）→ answers_pending=false，忽略此前字段，仅按本条消息本身分类"
-        )
-    else:
-        resume_context = image_note
+        attachment_note = "注意：用户本条消息附带了一张图片。只要文本是记账/记录/金额/消费类含义（如「记账」「午餐」「日元旅游」），intent 必须是 parse_receipt——金额等字段从图片提取，不向用户追问金额。除非文本明确表达了其他意图（如查询、改账本），才选其他 intent。\n"
     prompt = INTENT_PROMPT.format(
         today=datetime.now().strftime("%Y-%m-%d"),
         weekday_cn="一二三四五六日"[datetime.now().weekday()],
@@ -167,7 +221,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         ledger_currency=state.get("current_ledger_currency", "HKD"),
         history=history,
         profile_context=state.get("profile_context") or "无",
-        resume_context=resume_context,
+        attachment_note=attachment_note,
     )
     resp = await llm.ainvoke([
         {"role": "system", "content": prompt},
@@ -179,6 +233,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         return {
             "intent": "help",
             "intent_confidence": confidence,
+            "answers_pending": not pending_question,
             "reply": "抱歉我没太理解，能换个说法吗？你是要：\n💸 记账\n🔍 查账\n📊 报告\n💰 预算\n🔄 更新/删除",
         }
     intent = p.get("intent", "help")
@@ -218,7 +273,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         "detected_currency": p.get("detected_currency"),
         "currency_mismatch": p.get("currency_mismatch", False),
         "preliminary_data": data,
-        # missing field ⇒ assume it answers (back-compat with payloads that
-        # predate the field — e.g. canned test LLMs)
-        "answers_pending": p.get("answers_pending", True),
+        # False only for an unrelated message during a pending window — the
+        # flag tells merge points to drop stale hitl_data; True otherwise
+        "answers_pending": not pending_question,
     }

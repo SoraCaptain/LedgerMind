@@ -10,6 +10,7 @@ Runtime e2e — SessionLocal + explicit cleanup (runtime's own SessionLocal
 sessions would roll back a db-fixture outer transaction mid-test).
 """
 
+import json
 from decimal import Decimal
 
 import pytest
@@ -80,18 +81,27 @@ def _seed():
 
 def _patch_classifier(monkeypatch, payload: str, capture: dict | None = None):
     class _FakeLLM:
+        def __init__(self, content: str):
+            self.content = content
+
         async def ainvoke(self, messages):
             if capture is not None:
                 capture.setdefault("prompts", []).append(messages[0]["content"])
 
             class _Resp:
-                content = payload
+                content = self.content
 
             return _Resp()
 
     monkeypatch.setattr(
         "app.agent.graphs.classifier.get_text_llm",
-        lambda temperature=0.0: _FakeLLM(),
+        lambda temperature=0.0: _FakeLLM(payload),
+    )
+    # record resume-merge is the extractor's job now — feed it the canned data
+    flat = json.dumps(json.loads(payload).get("data") or {}, ensure_ascii=False)
+    monkeypatch.setattr(
+        "app.agent.graphs.extractors.get_text_llm",
+        lambda temperature=0.0: _FakeLLM(flat),
     )
 
 
@@ -134,7 +144,10 @@ async def test_unrelated_message_drops_stale_fields(monkeypatch):
         _patch_classifier(monkeypatch, _ROUND2_UNRELATED, capture)
         r2 = await agent_runtime.chat(text="支出 地铁 8 CNY 八达通REL", user_id=TEST_USER_ID)
         assert "金额" not in r2["reply"]  # new flow completed, not re-asked
-        assert "answers_pending" in capture["prompts"][-1]  # judgment was requested
+        # the judgment is the pending gate's job now (first call), and the
+        # router prompt no longer carries resume framing
+        assert "是否是对该追问的直接回答" in capture["prompts"][0]
+        assert "answers_pending" not in capture["prompts"][-1]
 
         tx = _last_txn("地铁REL")
         assert tx is not None
