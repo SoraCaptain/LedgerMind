@@ -35,7 +35,7 @@ export function Transactions() {
 
   const q: Record<string, string> = { limit: '500' };
   if (filters.ledger_id) q.ledger_id = filters.ledger_id;
-  if (filters.type) q.type = filters.type;
+  if (filters.type) q.tx_type = filters.type; // API param is tx_type — a bare `type` is silently dropped
   if (filters.account_id) q.account_id = filters.account_id;
   if (fromDate) q.from_date = fromDate;
   if (toDate) q.to_date = toDate;
