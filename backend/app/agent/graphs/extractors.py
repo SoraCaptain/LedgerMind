@@ -1,0 +1,265 @@
+"""Per-intent slot extraction — focused prompts, one per field-heavy intent.
+
+The router (classifier.py) only picks an intent; the slot rules for the five
+fat intents live here. Deterministic date rules run AFTER the LLM: when a
+rule matches the user text, the rule wins (LLM output for that field is
+replaced, never merged).
+"""
+
+import json
+import re
+from datetime import date, timedelta
+
+from app.agent.graphs.resolvers import _build_entity_context
+from app.agent.graphs.utils import _safe_json
+from app.agent.local_models import get_text_llm
+
+# Intents whose slots are extracted here; the router prompt returns data={}
+# for these and classifier_node calls extract_slots().
+EXTRACTED_INTENTS = frozenset({
+    "record_transaction", "query_transactions", "report_summary",
+    "report_period", "update_or_delete_transaction",
+})
+
+_CN_WD = "一二三四五六日"  # Monday..Sunday; 天 alias mapped to 6 in _wd_idx
+
+
+def _wd_idx(ch: str) -> int:
+    return _CN_WD.index(ch) if ch != "天" else 6
+
+
+def _safe_date(y: int, m: int, d: int) -> date | None:
+    """None on user-typo dates (4月31日/2月29日非闰年) — no rule match, the
+    LLM's answer or the node's clarify flow takes over instead of a 500."""
+    try:
+        return date(y, m, d)
+    except ValueError:
+        return None
+
+
+def _shift_year(d: date, dy: int) -> date | None:
+    try:
+        return d.replace(year=d.year + dy)
+    except ValueError:  # Feb 29 in a non-leap target year
+        return None
+
+
+def _resolve_single_date(text: str, today: date) -> date | None:
+    """Deterministic single-date resolution; None = no rule matched."""
+    if "今天" in text or "今日" in text:
+        return today
+    if "大前天" in text:
+        return today - timedelta(days=3)
+    if "前天" in text:
+        return today - timedelta(days=2)
+    if "昨天" in text:
+        return today - timedelta(days=1)
+    m = re.search(r"(\d+)\s*天前", text)
+    if m:
+        return today - timedelta(days=int(m.group(1)))
+    for prefix, weeks in (("上上周", 2), ("上周", 1)):
+        m = re.search(prefix + r"([一二三四五六日天])", text)
+        if m:
+            last_mon = today - timedelta(days=today.weekday() + 7 * weeks)
+            return last_mon + timedelta(days=_wd_idx(m.group(1)))
+    m = re.search(r"本月(\d{1,2})[日号]", text)
+    if m:
+        return _safe_date(today.year, today.month, int(m.group(1)))
+    m = re.search(r"(\d{1,2})月(\d{1,2})[日号]", text)
+    if m:
+        d = _safe_date(today.year, int(m.group(1)), int(m.group(2)))
+        if d is None:
+            return None
+        return _shift_year(d, -1) if d > today else d  # future date → last year
+    return None
+
+
+_RANGE_RE = re.compile(
+    r"(?:(20\d{2})\s*年)?(\d{1,2})月(\d{1,2})[日号]?\s*(?:到|至|—|-|~)\s*(?:(20\d{2})\s*年)?(\d{1,2})月(\d{1,2})[日号]?")
+_MONTH_RE = re.compile(r"(\d{1,2})月(?!\d{1,2}[日号])")
+_YEAR_RE = re.compile(r"(20\d{2})\s*年")
+
+
+def _resolve_period_fields(text: str, today: date) -> dict:
+    """Deterministic overrides for report_period fields; {} = no rule matched."""
+    # explicit year+month wins: 「2025年9月」 must not become most-recent-past;
+    # a following 日/号 means it's a range endpoint — leave it to _RANGE_RE
+    m = re.search(r"(20\d{2})\s*年\s*(\d{1,2})月(?!\d{1,2}[日号])", text)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return {"type": "monthly", "period": f"{int(m.group(1))}{int(m.group(2)):02d}"}
+    m = _RANGE_RE.search(text)
+    if m:
+        y = today.year
+        y1 = int(m.group(1)) if m.group(1) else y
+        y2 = int(m.group(4)) if m.group(4) else y1  # bare end inherits start's year
+        start = _safe_date(y1, int(m.group(2)), int(m.group(3)))
+        end = _safe_date(y2, int(m.group(5)), int(m.group(6)))
+        if start and end:
+            if start > today:  # spoken late in the year about last year's window
+                start, end = _shift_year(start, -1), _shift_year(end, -1)
+            if start and end and end < start:  # 「12月20日到1月10日」 — end is next year
+                end = _shift_year(end, 1)
+            if start and end and end >= start:
+                return {"type": "custom", "start_date": start.isoformat(), "end_date": end.isoformat()}
+        return {}
+    m = re.search(r"上上?周", text)  # 上周 / 上上周 → that week Mon..Sun
+    if m and not re.search(r"上上?周[一二三四五六日天]", text):
+        weeks = 2 if m.group(0) == "上上周" else 1
+        mon = today - timedelta(days=today.weekday() + 7 * weeks)
+        return {"type": "custom", "start_date": mon.isoformat(),
+                "end_date": (mon + timedelta(days=6)).isoformat()}
+    if "上个月" in text or "上月" in text:
+        last = today.replace(day=1) - timedelta(days=1)
+        return {"type": "monthly", "period": last.strftime("%Y%m")}
+    if "下个月" in text or "下月" in text:
+        nm = (today.replace(day=28) + timedelta(days=5)).replace(day=1)
+        return {"type": "monthly", "period": nm.strftime("%Y%m")}
+    if "这个月" in text or "本月" in text:
+        return {"type": "monthly", "period": today.strftime("%Y%m")}
+    m = _MONTH_RE.search(text)
+    if m:
+        mo = int(m.group(1))
+        if 1 <= mo <= 12:
+            y = today.year - 1 if "去年" in text or today.month <= mo else today.year
+            return {"type": "monthly", "period": f"{y}{mo:02d}"}
+    if "去年" in text:  # bare 去年 with no month anywhere
+        return {"type": "annual", "period": str(today.year - 1)}
+    if "月" not in text:  # explicit year, no month anywhere → annual
+        m = _YEAR_RE.search(text)
+        if m:
+            return {"type": "annual", "period": m.group(1)}
+    return {}
+
+
+def _apply_date_rules(intent: str, text: str, data: dict, today: date) -> None:
+    if intent == "record_transaction":
+        d = _resolve_single_date(text, today)
+        if d:
+            data["date"] = d.isoformat()
+    elif intent == "report_period":
+        data.update(_resolve_period_fields(text, today))
+
+
+def sanitize_date_fields(intent: str, text: str, data: dict) -> None:
+    """Deterministic rules applied to slots from ANY source — a router that
+    leaked fat-intent slots, or extractor output. A matching rule always wins."""
+    _apply_date_rules(intent, text, data, date.today())
+
+
+def sanitize_budget_period(text: str, data: dict) -> None:
+    """Period-only sanitization for the thin budget intents (YYYYMM fields)."""
+    r = _resolve_period_fields(text, date.today())
+    if r.get("period"):
+        data["period"] = r["period"]
+
+
+# ── extractor prompts ───────────────────────────────────────────────
+
+_RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图。
+今天是 {today}（星期{weekday_cn}）。当前账本 {ledger_name}，账本货币 {ledger_currency}。
+已知实体（分类/账户，供名称匹配参考）：
+{known_entities}
+用户习惯：{habit_context}
+（用户未提账户/分类时可从习惯默认填充 account/category；金额与货币必须来自用户输入，绝不默认）
+对话历史（供追问指代消解）：{history}
+{resume_context}
+把用户消息抽取为一笔交易，严格输出 JSON：
+{{"type":"expense|income|transfer","amount":数字|null,"currency":"3位货币码|null","category":"","account":"","to_account":"仅转账填","title":"一句话摘要","merchant":"","notes":"","date":"YYYY-MM-DD|null"}}
+规则：
+- currency 仅在用户明确提到货币时填：块/元→CNY，港币/港纸→HKD，日元→JPY，美元→USD，欧元→EUR，英镑→GBP
+- date 是交易【实际发生日期】：相对表述（昨天/前天/上周二/8月3号）换算成绝对日期；今天或未提及填 null
+- 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果"""
+
+_QUERY_TX = """你是交易查询参数抽取模块。今天是 {today}。
+对话历史：{history}
+{resume_context}
+严格输出 JSON：{{"limit":10,"type":"expense|income|null","category":"","account":"","target_ledger":""}}
+规则：
+- category：用户想看某分类的消费明细/某分类包括哪些时填分类名
+- account：用户点名某账户的明细/支出时填账户名，如「日本旅游账户的支出」→日本旅游；未提留空
+- target_ledger：用户点名另一本账本时填账本名；追问上一轮报告的分类明细时必须继承该报告的账本名；未点名且上文无报告账本则留空
+- limit 默认 10；「最近N笔/前N笔/再来N笔/再看N笔」→ limit=N
+- 若为对追问的回答：合并此前字段与本条新信息"""
+
+_REPORT_SUMMARY = """你是当前时段汇总参数抽取模块。今天是 {today}。
+对话历史：{history}
+{resume_context}
+严格输出 JSON：{{"period":"today|week|month|year","display_currency":"","target_ledger":""}}
+规则：
+- period：今天→today，本周→week，本月/这个月→month，今年→year
+- display_currency：「用X币统计/折算/换成X币看」的展示货币3位码（日元JPY 港币HKD 美元USD 人民币CNY 欧元EUR 英镑GBP）
+- target_ledger：「X账本/账本X」（X为账本名或货币别名）→ 填账本名。注意「用X币统计」是展示货币不是账本
+- 追问（如「换成日元看看」「那日币账本呢」）：period 继承上一轮，只更新用户本轮提及的字段"""
+
+_REPORT_PERIOD = """你是特定时段报表参数抽取模块。今天是 {today}（星期{weekday_cn}）。
+对话历史：{history}
+{resume_context}
+严格输出 JSON：{{"period":"YYYYMM或YYYY","type":"monthly|annual|custom","start_date":null,"end_date":null,"display_currency":"","target_ledger":""}}
+规则：
+- monthly 单月：period=YYYYMM（「上个月」→上一个月；「9月账单」→最近过去的9月）
+- annual 整年：period=YYYY（「2025年的报告」「去年」）
+- custom 起止区间：必须填 start_date/end_date（YYYY-MM-DD）。「上周」→上周一到周日；「8月20日到9月5日」按今天换算年份；模糊词取合理近似（月底≈当月20日，月初≈当月10日）
+- display_currency / target_ledger 规则同汇总报表：「用X币统计」→display_currency；「X账本」→target_ledger；两者可同时填
+- 若为对追问的回答：合并此前字段与本条新信息"""
+
+_UPDATE_DELETE = """你是交易修改/删除参数抽取模块。今天是 {today}。
+对话历史：{history}
+{resume_context}
+严格输出 JSON：{{"action":"update|delete","tx_id":null,"updates":{{"field":"value"}}}}
+规则：
+- 「第N笔」「那一笔」指上一条交易列表回复中的第 N 条：从该回复的 #编号 解析出交易 id 填 tx_id
+- 「#12」「交易12」→ tx_id=12
+- updates 只含用户明确要改的字段（title/amount/category/date/account 等），未提及的不填"""
+
+_PROMPTS = {
+    "record_transaction": _RECORD,
+    "query_transactions": _QUERY_TX,
+    "report_summary": _REPORT_SUMMARY,
+    "report_period": _REPORT_PERIOD,
+    "update_or_delete_transaction": _UPDATE_DELETE,
+}
+
+
+def _resume_block(state: dict) -> str:
+    q = (state.get("pending_question") or "").strip()
+    hitl = state.get("hitl_data") or {}
+    if q:
+        return (f"系统正在等待用户回答上一条追问：「{q}」\n"
+                f"此前已提取的字段：{json.dumps(hitl, ensure_ascii=False, default=str)}\n"
+                "若用户本条消息是对该追问的回答，合并输出完整字段。\n")
+    return ""
+
+
+async def extract_slots(intent: str, state: dict) -> dict:
+    """Extract preliminary_data for a fat intent. Returns {} on any parse miss."""
+    today = date.today()
+    template = _PROMPTS[intent]
+    if intent == "record_transaction":
+        try:
+            known = _build_entity_context(state.get("user_id"),
+                                          state.get("current_ledger_id"),
+                                          state.get("current_ledger_name"))
+        except Exception:
+            known = ""
+        habit = state.get("habit_context") or "无"
+    else:
+        known, habit = "", "无"
+    prompt = template.format(
+        today=today.isoformat(),
+        weekday_cn="一二三四五六日"[today.weekday()],
+        ledger_name=state.get("current_ledger_name", ""),
+        ledger_currency=state.get("current_ledger_currency", "HKD"),
+        known_entities=known,
+        habit_context=habit,
+        history=json.dumps((state.get("conversation_history") or [])[-6:], ensure_ascii=False),
+        resume_context=_resume_block(state),
+    )
+    resp = await get_text_llm(temperature=0.0).ainvoke([
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": state.get("text") or ""},
+    ])
+    data = _safe_json(resp.content)
+    if not isinstance(data, dict):
+        return {}
+    _apply_date_rules(intent, state.get("text") or "", data, today)
+    return data

@@ -74,23 +74,41 @@ async def test_build_habit_context_empty_without_history(client, db):
     assert build_habit_context(db, db.get(User, TEST_USER_ID)) == ""
 
 
-async def test_classifier_prompt_contains_habit_line(monkeypatch, db):
-    """The node must forward state.habit_context into the system prompt."""
+RECORD_EMPTY_DATA = (
+    '{"intent": "record_transaction", "confidence": 0.9, "data": {}}'
+)
+
+
+class _RouterLLM:
+    async def ainvoke(self, messages):
+        class _Resp:
+            content = RECORD_EMPTY_DATA
+
+        return _Resp()
+
+
+async def test_habit_line_reaches_record_extractor(monkeypatch, db):
+    """The record extractor (not the router) must receive state.habit_context."""
     from app.agent.graphs.classifier import intent_classifier_node
 
     captured = {}
 
-    class _FakeLLM:
+    class _ExtractorLLM:
         async def ainvoke(self, messages):
             captured["system"] = messages[0]["content"]
 
             class _Resp:
-                content = RECORD_NO_AMOUNT
+                content = '{"type": "expense", "amount": null}'
 
             return _Resp()
 
     monkeypatch.setattr(
-        "app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _FakeLLM()
+        "app.agent.graphs.classifier.get_text_llm",
+        lambda temperature=0.0: _RouterLLM(),
+    )
+    monkeypatch.setattr(
+        "app.agent.graphs.extractors.get_text_llm",
+        lambda temperature=0.0: _ExtractorLLM(),
     )
 
     await intent_classifier_node({
@@ -118,17 +136,22 @@ async def test_runtime_threads_habit_context_through_hitl(monkeypatch, db):
 
     captured = {}
 
-    class _FakeLLM:
+    class _ExtractorLLM:
         async def ainvoke(self, messages):
             captured.setdefault("prompts", []).append(messages[0]["content"])
 
             class _Resp:
-                content = RECORD_NO_AMOUNT
+                content = '{"type": "expense", "amount": null}'
 
             return _Resp()
 
     monkeypatch.setattr(
-        "app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _FakeLLM()
+        "app.agent.graphs.classifier.get_text_llm",
+        lambda temperature=0.0: _RouterLLM(),
+    )
+    monkeypatch.setattr(
+        "app.agent.graphs.extractors.get_text_llm",
+        lambda temperature=0.0: _ExtractorLLM(),
     )
     if agent_runtime.app is None:
         await agent_runtime.initialize()

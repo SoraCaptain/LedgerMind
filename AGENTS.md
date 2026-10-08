@@ -20,7 +20,8 @@ app/agent/
 ├── local_models.py         # get_text_llm() — ChatOpenAI → vLLM
 ├── runtime.py              # LedgerGraphRuntime (graph + memory + HITL)
 ├── graphs/
-│   └── ledger_graph.py     # StateGraph: intent_classifier → router → handlers
+│   ├── ledger_graph.py     # StateGraph: intent_classifier → router → handlers
+│   └── extractors.py       # 肥意图槽位抽取（classifier 只选意图不抽字段；date 规则确定性优先，LLM 兑底）
 ├── tools/                  # Native @tool (hybrid mode)
 │   ├── transactions_tools.py
 │   ├── ledgers_tools.py

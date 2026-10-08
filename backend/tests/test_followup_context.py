@@ -17,7 +17,8 @@ CANNED = (
 
 
 async def test_classifier_prompt_contains_followup_rules(monkeypatch, db):
-    from app.agent.graphs.classifier import intent_classifier_node
+    from app.agent.graphs import classifier
+    from app.agent.graphs.extractors import _QUERY_TX, _UPDATE_DELETE
 
     captured = {}
 
@@ -34,7 +35,7 @@ async def test_classifier_prompt_contains_followup_rules(monkeypatch, db):
         "app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _FakeLLM()
     )
 
-    await intent_classifier_node({
+    await classifier.intent_classifier_node({
         "text": "那和上个月比呢？",
         "user_id": TEST_USER_ID,
         "current_ledger_id": 1,
@@ -47,20 +48,21 @@ async def test_classifier_prompt_contains_followup_rules(monkeypatch, db):
         ],
     })
 
+    # Router keeps the intent-selection half of the follow-up rules
     system = captured["system"]
     assert "省略式追问" in system
-    assert "继承其 data 中用户本轮未提及的字段" in system
-    assert "#编号" in system and "tx_id" in system
-    assert "intent=analysis" in system
-    # follow-ups must inherit the ledger the previous report ran on
-    intent2 = system.split("2. query_transactions")[1].split("3. report_summary")[0]
-    assert '"target_ledger"' in intent2
-    assert '"account"' in intent2  # 账户明细追问（「日本旅游账户的支出」）可过滤
-    assert "display_currency/target_ledger 等" in system
-    assert "继承上一轮报告的 target_ledger" in system
+    assert "第N笔" in system
+    assert "追问细分/为什么/对比/趋势，或上轮统计/报告的口径与范围" in system
+    assert "→ 9，由分析节点查证后回答" in system
+    assert "只看某分类/账户的明细列表（「X包括哪些」「X有哪些」）→ 2" in system
+    # Field-inheritance half lives in the per-intent extractors now
+    assert '"target_ledger"' in _QUERY_TX
+    assert "继承该报告的账本名" in _QUERY_TX
+    assert '"account"' in _QUERY_TX  # 账户明细追问（「日本旅游账户的支出」）可过滤
+    assert "#编号" in _UPDATE_DELETE and '"tx_id"' in _UPDATE_DELETE
     # scope/meta questions about the last report route to analysis, not listing
     assert "统计是否包括X账户" in system
-    assert "intent=analysis（由分析节点查证后回答" in system
+    assert "由分析节点查证后回答" in system
     # during a HITL window the resume rules take precedence over inheritance
     assert "存在待回答的追问" in system
     # the rule must coexist with the fallback instruction it precedes

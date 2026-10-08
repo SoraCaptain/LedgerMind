@@ -184,9 +184,11 @@ async def test_budget_advice_includes_profile(monkeypatch):
 
 
 async def test_classifier_prompt_carries_period_routing_hints(monkeypatch):
-    """Intents 3/10 must state their boundary — 「上个月的报告」 used to be
-    free-guessed between them (report_period had zero trigger hints)."""
-    from app.agent.graphs.classifier import intent_classifier_node
+    """Summary(3)/period(4) boundary must stay in the router; the period
+    expressiveness (monthly/annual/custom, display currency) lives in the
+    report_period extractor now."""
+    from app.agent.graphs import classifier
+    from app.agent.graphs.extractors import _REPORT_PERIOD, _REPORT_SUMMARY
 
     captured: dict = {}
 
@@ -205,22 +207,25 @@ async def test_classifier_prompt_carries_period_routing_hints(monkeypatch):
         lambda temperature=0.0: _FakeLLM(),
     )
 
-    await intent_classifier_node({
+    await classifier.intent_classifier_node({
         "text": "上个月的报告", "user_id": TEST_USER_ID,
         "current_ledger_id": 1, "current_ledger_name": "T",
         "current_ledger_currency": "CNY", "conversation_history": [],
     })
 
-    assert "【特定或过去时段】的报告" in captured["system"]
-    assert "换算成YYYYMM填入period" in captured["system"]
-    assert "【当前时段】汇总" in captured["system"]
-    # custom ranges must be expressible — 「九月底到十月初」 used to collapse
-    # into a single YYYYMM and silently produce a one-month report
-    assert "跨月或任意起止时段" in captured["system"]
-    assert "start_date" in captured["system"] and "end_date" in captured["system"]
+    # Router: the 3/4 boundary — 「上个月的报告」 used to be free-guessed
+    system = captured["system"]
+    assert "当前时段汇总" in system
+    assert "过去或特定时段的报告" in system
+    assert "「9月账单」是本意图不是对账" in system
+    # Extractor: monthly/annual/custom must stay expressible — 「九月底到十月初」
+    # used to collapse into a single YYYYMM and silently produce a one-month report
+    assert "monthly" in _REPORT_PERIOD and "annual" in _REPORT_PERIOD and "custom" in _REPORT_PERIOD
+    assert "start_date" in _REPORT_PERIOD and "end_date" in _REPORT_PERIOD
+    assert "月初≈当月10日" in _REPORT_PERIOD
     # target-currency stats must be expressible too (「用日元统计…」)
-    assert "display_currency" in captured["system"]
-    assert "用日元统计这个月" in captured["system"]
+    assert "display_currency" in _REPORT_PERIOD and "display_currency" in _REPORT_SUMMARY
+    assert "换成X币看" in _REPORT_SUMMARY
 
 
 async def test_report_period_display_currency_converts(monkeypatch):
