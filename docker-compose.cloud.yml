@@ -34,6 +34,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ledger}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ledger}
       POSTGRES_DB: ${POSTGRES_DB:-ledgerdb}
+    mem_limit: 200m
+    memswap_limit: 300m
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
@@ -55,6 +57,10 @@ services:
     # instances (measured: 896Mi with ~500Mi free); each langchain worker is
     # ~300MB.
     command: ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    # 896Mi box: cap RAM at 1×worker, let spikes borrow swap — without a limit
+    # a balloon triggers a host-wide OOM that picks random victims (e.g. postgres)
+    mem_limit: 350m
+    memswap_limit: 1g
     restart: unless-stopped
     env_file: .env
     environment:
@@ -85,6 +91,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    mem_limit: 48m
     logging: *default-logging
 
   # Optional TLS terminator; enable with: --profile tls
@@ -100,6 +107,7 @@ services:
       # empty when --profile tls is unused; caddy itself fails at startup if
       # the tls profile is active without a real DOMAIN
       DOMAIN: ${DOMAIN:-}
+    mem_limit: 64m
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
