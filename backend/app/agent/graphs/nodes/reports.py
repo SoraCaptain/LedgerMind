@@ -7,6 +7,9 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func
 
+from app.agent.graphs.resolvers import _resolve_ledger
+from app.agent.graphs.nodes.transactions import _user_ledgers
+from app.agent.graphs.utils import _CURRENCY_ALIASES
 from app.agent.state import LedgerGraphState
 from app.agent.tools.budget_tools import (
     get_budget_status_tool,
@@ -21,6 +24,44 @@ from app.services.exchange_rate import get_rate
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
+
+
+def _resolve_report_ledger(state: LedgerGraphState, data: dict) -> tuple[dict | None, str]:
+    """Which ledger a report runs on: data["target_ledger"] when the user
+    names one (「账本 日币」「台湾游的账单」), else the active ledger.
+
+    A targeted report is a READ, never a switch — users.last_ledger_id stays
+    untouched. Returns (ledger {id,name,currency} | None, error reply);
+    currency aliases (「日元」→ JPY ledger) resolve when exactly one user
+    ledger matches."""
+    ledgers = _user_ledgers(state.get("user_id"))
+    current_id = state.get("current_ledger_id")
+    current = next((l for l in ledgers if l["id"] == current_id), None)
+    if current is None and current_id is not None:
+        current = {"id": current_id,
+                   "name": state.get("current_ledger_name") or "当前",
+                   "currency": state.get("current_ledger_currency") or ""}
+    target = (data.get("target_ledger") or "").strip()
+    if not target or not ledgers:
+        if current is None:
+            return None, "当前没有活跃账本，没法出报告；先创建或切换一个账本再试。"
+        return current, ""
+    led, _reason = _resolve_ledger(ledgers, target, None)
+    if led is None:
+        # 「日元/日币」 as a currency alias: unique-currency match among the
+        # user's ledgers (name-based fuzzy already missed, e.g. 日元 vs 日币)
+        code = _CURRENCY_ALIASES.get(target.lower()) or (
+            target.upper() if len(target) == 3 and target.isalpha() else None
+        )
+        if code:
+            led, reason = _resolve_ledger(ledgers, None, code)
+            if led is None and reason == "ambiguous":
+                same = "、".join(l["name"] for l in ledgers if (l["currency"] or "").upper() == code)
+                return None, f"你有两本{code}账本：{same}——点名其一即可。"
+    if led is None:
+        names = "、".join(f"{l['name']}({l['currency']})" for l in ledgers)
+        return None, f"没找到叫「{target}」的账本。现有：{names}"
+    return led, ""
 
 
 def _category_monthly_avg(db, ledger_id: int, report_start: datetime) -> dict[str, float]:
@@ -64,7 +105,11 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
               "year": now.replace(month=1,day=1,hour=0,minute=0,second=0,microsecond=0)}
     start = starts.get(period)
 
-    ledger_cur = state.get("current_ledger_currency", "")
+    led, err = _resolve_report_ledger(state, data)
+    if err:
+        return {"reply": err}
+    led_id, ledger_cur = led["id"], led["currency"]
+    scope_note = f"（{led['name']} 账本）" if led["id"] != state.get("current_ledger_id") else ""
     try:
         display_cur, fx = _display_fx(data, ledger_cur)
     except ValueError as e:
@@ -72,7 +117,7 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
 
     db = _get_session()
     try:
-        q = db.query(Transaction).filter(Transaction.ledger_id == state.get("current_ledger_id"))
+        q = db.query(Transaction).filter(Transaction.ledger_id == led_id)
         if start:
             q = q.filter(Transaction.txn_date >= start)
         include_off_book = bool(data.get("include_off_book"))
@@ -91,7 +136,7 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
         off_note = ""
         if not include_off_book:
             off_q = db.query(Transaction).filter(
-                Transaction.ledger_id == state.get("current_ledger_id"),
+                Transaction.ledger_id == led_id,
                 Transaction.type == TransactionType.expense,
             )
             if start:
@@ -104,7 +149,7 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
             if off_exp:
                 off_note = f"\n🏢 另有表外账户支出 {off_exp:,.2f} {lc}（不含在上方，问「表外支出」可看）"
         fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
-        return {"reply": f"📊 {labels.get(period,period)}账单摘要{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}"}
+        return {"reply": f"📊 {labels.get(period,period)}账单摘要{scope_note}{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}"}
     finally:
         db.close()
 
@@ -163,7 +208,11 @@ async def report_period_node(state: LedgerGraphState) -> dict:
     period = data.get("period") or datetime.utcnow().strftime("%Y%m")
     report_type = data.get("type") or "monthly"
 
-    ledger_cur = state.get("current_ledger_currency", "")
+    led, err = _resolve_report_ledger(state, data)
+    if err:
+        return {"reply": err}
+    led_id, ledger_cur = led["id"], led["currency"]
+    scope_note = f"（{led['name']} 账本）" if led["id"] != state.get("current_ledger_id") else ""
     try:
         display_cur, fx = _display_fx(data, ledger_cur)
     except ValueError as e:
@@ -202,7 +251,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
             return {"reply": f"报告类型「{report_type}」我还不支持。可以问「上个月的报告」「2025年的报告」或「9月20日到10月8日的开销」。"}
 
         q = db.query(Transaction).filter(
-            Transaction.ledger_id == state.get("current_ledger_id"),
+            Transaction.ledger_id == led_id,
             Transaction.txn_date >= start_dt,
             Transaction.txn_date <= end_dt,
         )
@@ -224,11 +273,11 @@ async def report_period_node(state: LedgerGraphState) -> dict:
                 cat_spending[cat_name] += float(t.base_amount) * fx
 
         lc = display_cur
-        avg_by_cat = {name: avg * fx for name, avg in _category_monthly_avg(db, state.get("current_ledger_id"), start_dt).items()}
+        avg_by_cat = {name: avg * fx for name, avg in _category_monthly_avg(db, led_id, start_dt).items()}
         # baselines are MONTHLY averages — compare against a per-month rate, not the raw window sum
         window_months = max(1, round(((end_dt - start_dt).days + 1) / 30.44))
         fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
-        lines = [f"📊 {title}{fx_note}",
+        lines = [f"📊 {title}{scope_note}{fx_note}",
                  f"💰 收入: {inc:,.2f} {lc}",
                  f"💸 支出: {exp:,.2f} {lc}",
                  f"📈 净额: {inc-exp:+,.2f} {lc}",

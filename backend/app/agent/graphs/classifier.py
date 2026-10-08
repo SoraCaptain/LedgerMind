@@ -33,7 +33,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
    date 是交易【实际发生日期】YYYY-MM-DD：用户提到过去的日期（如"昨天""前天""上周二""8月3号"）时，根据上面的今天日期换算成绝对日期填入；今天或未提及则填null。
 
 2. query_transactions → {{"limit":10,"type":"expense|income|null","category":""}}  (category=分类名过滤，用户想看某分类的消费明细/包括哪些时填，如「饮食包括哪些」→饮食；未提则留空)
-3. report_summary → {{"period":"today|week|month|year","display_currency":""}}  (用户要【当前时段】汇总时触发：今天/本周/本月/今年花了多少、收支如何。display_currency：用户明确要按另一种货币统计时填3位货币码，如「用日元统计这个月」→JPY（日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP）；未提货币则留空=按账本货币)
+3. report_summary → {{"period":"today|week|month|year","display_currency":"","target_ledger":""}}  (用户要【当前时段】汇总时触发：今天/本周/本月/今年花了多少、收支如何。display_currency：用户明确要按另一种货币统计时填3位货币码，如「用日元统计这个月」→JPY（日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP）；未提货币则留空=按账本货币。target_ledger：用户点名要在另一本账本上统计时填账本名，如「本月账本 日币花了多少」→日币；未点名留空=当前账本。区分：「用X币统计/折算/换成X币」→display_currency；「X账本」「账本X」（X为账本名或货币别名）→target_ledger）
 4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"","number":""}}  (number=卡号/账号，用户提到卡号或账号数字时填，如「新建账户 汇丰银行 HKD 123-456789-001」)
    currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。
 5. manage_categories → {{"action":"create|list","name":"","type":"expense|income|transfer"}}
@@ -41,7 +41,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 7. exchange_rate_query → {{"from_currency":"","to_currency":""}}
 8. switch_ledger → {{"target_name":"","target_currency":""}}
 9. help → {{}}
-10. report_period → {{"period":"202607","type":"monthly|annual|custom","start_date":null,"end_date":null,"display_currency":""}}  (用户要【特定或过去时段】的报告时触发。type=monthly：单月报告，如「上个月的报告」「9月账单」「202608汇总」，根据上方今天的日期把相对月份换算成YYYYMM填入period；type=annual：整年报告，如「2025年的报告」「去年汇总」，period=YYYY；type=custom：跨月或任意起止时段，如「九月底到十月初」「上周」「8月20日到9月5日的开销」，必须填start_date和end_date（YYYY-MM-DD，按今天日期换算相对表述；模糊词取合理近似：月底≈当月20日、月初≈当月10日），报告会显示所用区间。display_currency同report_summary：用户明确要按另一种货币统计时填3位货币码，未提则留空。「本月/这周/今天/今年」这类当前时段则用report_summary)
+10. report_period → {{"period":"202607","type":"monthly|annual|custom","start_date":null,"end_date":null,"display_currency":"","target_ledger":""}}  (用户要【特定或过去时段】的报告时触发。type=monthly：单月报告，如「上个月的报告」「9月账单」「202608汇总」，根据上方今天的日期把相对月份换算成YYYYMM填入period；type=annual：整年报告，如「2025年的报告」「去年汇总」，period=YYYY；type=custom：跨月或任意起止时段，如「九月底到十月初」「上周」「8月20日到9月5日的开销」，必须填start_date和end_date（YYYY-MM-DD，按今天日期换算相对表述；模糊词取合理近似：月底≈当月20日、月初≈当月10日），报告会显示所用区间。display_currency/target_ledger同report_summary：display_currency=「用X币统计/折算」的展示货币3位码；target_ledger=用户点名的另一本账本名（如「九月底到十月初 账本 日币 的开销」→target_ledger=日币），两者可同时填（如「用港币统计 日币账本 九月的开销」→display_currency=HKD、target_ledger=日币）。「本月/这周/今天/今年」这类当前时段则用report_summary)
 11. budget_set → {{"period":"202607","total_limit":10000,"per_category_limits":{{"饮食":5000,"交通":1000}}}}
 12. budget_advice → {{"total_limit":10000}}   (recommend split based on habit)
 13. budget_status → {{"period":"202607"}}      (check budget vs actual)
