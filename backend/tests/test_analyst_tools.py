@@ -166,6 +166,25 @@ def test_monthly_summary_groups_and_off_book(db):
         _cleanup_all((acc, off), (cat_a, cat_b))
 
 
+def test_monthly_summary_null_category_is_weifenlei(db):
+    """回归（chat #800）：分析总结把 NULL 分类交易归入「其它」行，与追问
+    「其它包括哪些」（仅真实其它分类）口径不一致。NULL 必须单列「未分类」。"""
+    acc = _mk_account("AT未分类账户")
+    cat_other = _ensure_category("其它AT")
+    last_month = _last_month()
+    try:
+        m = _month_bounds(last_month)
+        _mk_txn(acc, cat_other, m[0] + timedelta(days=1), 200)
+        _mk_txn(acc, None, m[0] + timedelta(days=2), 19457)  # NULL → 未分类，绝不进其它
+        r = json.loads(monthly_summary_tool.invoke(
+            {"user_id": 1, "ledger_id": 1, "month": last_month}))
+        by_name = {g["name"]: g for g in r["groups"]}
+        assert by_name["其它AT"]["amount"] == 200.0
+        assert by_name["未分类"]["amount"] == 19457.0
+    finally:
+        _cleanup_all((acc,), (cat_other,))
+
+
 def test_compare_periods_deltas(db):
     acc = _mk_account("AT对比账户")
     cat = _ensure_category("AT对比类")
@@ -247,7 +266,7 @@ def test_list_transactions_bound_to_analyst():
 
 
 def test_list_transactions_by_category_name(db):
-    """「其它」= 其它分类 ∪ 未分类（报表口径）；他账分类与表外账户不混入。"""
+    """其它 = 真实其它分类（不含 NULL）；未分类 = NULL 桶；他账分类与表外账户不混入。"""
     acc = _mk_account("LT正常")
     off = _mk_account("LT表外", off_book=True)
     cat_other = _ensure_category("其它")
@@ -255,7 +274,7 @@ def test_list_transactions_by_category_name(db):
     base = datetime.utcnow()
     try:
         _mk_txn(acc, cat_other, base - timedelta(days=1), 10, merchant="甲")
-        _mk_txn(acc, None, base - timedelta(days=2), 20)          # 未分类 → 也算其它
+        _mk_txn(acc, None, base - timedelta(days=2), 20)          # 未分类：NULL 桶
         _mk_txn(acc, cat_food, base - timedelta(days=3), 30)       # 别的分类
         _mk_txn(off, cat_other, base - timedelta(days=1), 40)      # 表外 → 排除
 
@@ -263,10 +282,15 @@ def test_list_transactions_by_category_name(db):
             "user_id": 1, "ledger_id": 1, "category": "其它",
         }))
         assert "error" not in r
-        assert r["count"] == 2
-        amounts = {t["amount"] for t in r["transactions"]}
-        assert amounts == {10.0, 20.0}
-        assert all(t["category"] == "其它" for t in r["transactions"])
+        assert r["count"] == 1
+        assert r["transactions"][0]["amount"] == 10.0
+        assert r["transactions"][0]["category"] == "其它"
+
+        r1 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "未分类",
+        }))
+        assert r1["count"] == 1 and r1["transactions"][0]["amount"] == 20.0
+        assert r1["transactions"][0]["category"] == "未分类"
 
         r2 = json.loads(list_transactions_tool.invoke({
             "user_id": 1, "ledger_id": 1, "category": "饮食lt",  # CI 精确匹配
@@ -274,6 +298,49 @@ def test_list_transactions_by_category_name(db):
         assert r2["count"] == 1 and r2["transactions"][0]["amount"] == 30.0
     finally:
         _cleanup_all([acc, off], [cat_other, cat_food])
+
+
+def test_list_transactions_by_account(db):
+    """点名账户 = 钻取该账户：表外账户也返回行（off_book=true）；
+    未点名账户时表外照旧排除（报表口径）；未知账户 fail loud。"""
+    acc = _mk_account("LT账户A")
+    off = _mk_account("LT表外账户", off_book=True)
+    cat = _ensure_category("饮食账户")
+    base = datetime.utcnow()
+    try:
+        _mk_txn(acc, cat, base - timedelta(days=1), 10)
+        _mk_txn(off, cat, base - timedelta(days=2), 20, merchant="LT表外商户")   # 表外
+
+        # 点名表外账户：行必须回来，否则「统计是否包括X」会被答成"没有记录"
+        r = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "account": "LT表外账户",
+        }))
+        assert "error" not in r
+        assert r["count"] == 1
+        assert r["transactions"][0]["amount"] == 20.0
+        assert r["transactions"][0]["off_book"] is True
+
+        # 点名在簿账户：只回该账户
+        r1 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "account": "LT账户A",
+        }))
+        assert r1["count"] == 1
+        assert r1["transactions"][0]["amount"] == 10.0
+        assert r1["transactions"][0]["off_book"] is False
+
+        # 未点名：表外排除（报表口径）
+        r2 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "limit": 50,
+        }))
+        assert all(t["merchant"] != "LT表外商户" for t in r2["transactions"])
+
+        r3 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "account": "不存在的账户LT",
+        }))
+        assert "error" in r3 and "不存在的账户LT" in r3["error"]
+        assert "LT账户A" in r3["available"]
+    finally:
+        _cleanup_all([acc, off], [cat])
 
 
 def test_list_transactions_window_and_limit(db):
@@ -315,8 +382,8 @@ def test_list_transactions_unknown_category_fails_loud(db):
 
 
 def test_list_transactions_edge_branches(db):
-    """其它不存在时仅匹配未分类；limit<=0 钉到 1；from>to 空窗。"""
-    # 前提自证：user 1 无「其它」分类，否则第一个断言失去意义
+    """其它不存在 → fail loud；未分类无同名分类也匹配 NULL；limit<=0 钉到 1；from>to 空窗。"""
+    # 前提自证：user 1 无「其它」分类，否则 fail-loud 断言失去意义
     d0 = SessionLocal()
     try:
         assert d0.query(Category).filter(Category.user_id == 1, Category.name == "其它").count() == 0
@@ -328,12 +395,18 @@ def test_list_transactions_edge_branches(db):
     try:
         _mk_txn(acc, None, base - timedelta(days=1), 7)           # 未分类
         _mk_txn(acc, cat, base - timedelta(days=2), 8)
-        # 用户无「其它」分类（本 fixture 只建了饮食边界）→ 其它 = 仅 NULL
+        # 用户无「其它」分类 → 不再静默匹配 NULL，fail loud 列可用分类
         r = json.loads(list_transactions_tool.invoke({
             "user_id": 1, "ledger_id": 1, "category": "其它",
         }))
-        assert "error" not in r
-        assert r["count"] == 1 and r["transactions"][0]["amount"] == 7.0
+        assert "error" in r and "饮食边界" in r["available"]
+
+        # 未分类 = NULL 桶，不依赖同名分类存在
+        r1 = json.loads(list_transactions_tool.invoke({
+            "user_id": 1, "ledger_id": 1, "category": "未分类",
+        }))
+        assert "error" not in r1
+        assert r1["count"] == 1 and r1["transactions"][0]["amount"] == 7.0
 
         r2 = json.loads(list_transactions_tool.invoke({
             "user_id": 1, "ledger_id": 1, "limit": 0,

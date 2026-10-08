@@ -52,6 +52,15 @@ async def test_classifier_prompt_contains_followup_rules(monkeypatch, db):
     assert "继承其 data 中用户本轮未提及的字段" in system
     assert "#编号" in system and "tx_id" in system
     assert "intent=analysis" in system
+    # follow-ups must inherit the ledger the previous report ran on
+    intent2 = system.split("2. query_transactions")[1].split("3. report_summary")[0]
+    assert '"target_ledger"' in intent2
+    assert '"account"' in intent2  # 账户明细追问（「日本旅游账户的支出」）可过滤
+    assert "display_currency/target_ledger 等" in system
+    assert "继承上一轮报告的 target_ledger" in system
+    # scope/meta questions about the last report route to analysis, not listing
+    assert "统计是否包括X账户" in system
+    assert "intent=analysis（由分析节点查证后回答" in system
     # during a HITL window the resume rules take precedence over inheritance
     assert "存在待回答的追问" in system
     # the rule must coexist with the fallback instruction it precedes

@@ -170,7 +170,9 @@ def _expense_by(
         .group_by(dimension)
         .all()
     )
-    out = [(name or "其它", float(amt or 0), cnt) for name, amt, cnt in rows]
+    # NULL category is 未分类, NOT 其它 — same bucket as the report nodes;
+    # lumping NULL into 其它 made analyst summaries disagree with follow-up queries
+    out = [(name or "未分类", float(amt or 0), cnt) for name, amt, cnt in rows]
     return sorted(out, key=lambda r: -r[1])
 
 
@@ -419,6 +421,7 @@ def list_transactions_tool(
     user_id: int,
     ledger_id: int,
     category: str = "",
+    account: str = "",
     tx_type: str = "",
     from_date: str = "",
     to_date: str = "",
@@ -432,8 +435,13 @@ def list_transactions_tool(
     Args:
         user_id: Injected server-side by the analyst node — LLM values are overridden.
         ledger_id: Injected server-side by the analyst node.
-        category: Category NAME, case-insensitive exact. "其它" also matches
-            uncategorized transactions (same grouping as the report nodes).
+        category: Category NAME, case-insensitive exact. "未分类" matches
+            uncategorized transactions (NULL category — the report's 未分类
+            bucket); 其它 is an ordinary category name.
+        account: Account NAME, case-insensitive exact. Naming an account is a
+            drill-down into THAT account: its rows are returned even when it
+            is off-book (rows carry off_book=true) so scope questions like
+            「统计是否包括X账户」get real rows instead of a false empty list.
         tx_type: "expense" | "income" | "transfer" | "" (all types).
         from_date: "YYYY-MM-DD" inclusive lower bound; "" = unbounded.
         to_date: "YYYY-MM-DD" inclusive upper bound (through end of day); "" = unbounded.
@@ -441,9 +449,10 @@ def list_transactions_tool(
 
     Returns:
         JSON {"count", "transactions": [{"id", "date", "type", "title",
-        "merchant", "amount", "currency", "category"}]} newest first,
-        off-book payer accounts excluded (report parity). Unknown category
-        name → {"error": ..., "available": [...]} instead of a silent empty list.
+        "merchant", "amount", "currency", "category", "off_book"}]} newest
+        first. Without an account filter, off-book payer accounts are excluded
+        (report parity). Unknown category/account name → {"error": ...,
+        "available": [...]} instead of a silent empty list.
     """
     db = _sess()
     try:
@@ -451,27 +460,40 @@ def list_transactions_tool(
             db.query(Transaction)
             .outerjoin(Category, Transaction.category_id == Category.id)
             .join(Account, Transaction.account_id == Account.id)
-            .filter(
-                Transaction.ledger_id == ledger_id,
-                Account.off_book.is_(False),
-            )
+            .filter(Transaction.ledger_id == ledger_id)
         )
-        if category.strip():
-            wanted = category.strip()
-            cat = (
-                db.query(Category)
-                .filter(Category.user_id == user_id, func.lower(Category.name) == wanted.lower())
+        acc = None
+        if account.strip():
+            wanted_acc = account.strip()
+            acc = (
+                db.query(Account)
+                .filter(Account.user_id == user_id, func.lower(Account.name) == wanted_acc.lower())
                 .first()
             )
-            if cat is None and wanted != "其它":
-                names = [c.name for c in db.query(Category.name).filter(Category.user_id == user_id).all()]
-                return json.dumps({"error": f"unknown category {wanted!r}", "available": names}, ensure_ascii=False)
-            if cat is not None and wanted == "其它":
-                q = q.filter((Category.id == cat.id) | (Category.id.is_(None)))
-            elif cat is not None:
-                q = q.filter(Category.id == cat.id)
-            else:  # "其它" requested and no such category exists: NULL matches only
+            if acc is None:
+                names = [a.name for a in db.query(Account.name).filter(Account.user_id == user_id).all()]
+                return json.dumps({"error": f"unknown account {wanted_acc!r}", "available": names}, ensure_ascii=False)
+            # payer-side only (transactions_tools also matches to_account_id):
+            # every returned row then has this account as payer, so the row-level
+            # off_book flag stays unambiguous
+            q = q.filter(Transaction.account_id == acc.id)
+        else:
+            q = q.filter(Account.off_book.is_(False))
+        if category.strip():
+            wanted = category.strip()
+            if wanted == "未分类":
+                # 报表的「未分类」行 = category_id 为 NULL 的交易，不是某个同名分类
                 q = q.filter(Category.id.is_(None))
+            else:
+                cat = (
+                    db.query(Category)
+                    .filter(Category.user_id == user_id, func.lower(Category.name) == wanted.lower())
+                    .first()
+                )
+                if cat is None:
+                    names = [c.name for c in db.query(Category.name).filter(Category.user_id == user_id).all()]
+                    return json.dumps({"error": f"unknown category {wanted!r}", "available": names}, ensure_ascii=False)
+                q = q.filter(Category.id == cat.id)
         if tx_type:
             q = q.filter(Transaction.type == tx_type)
         if from_date:
@@ -490,7 +512,8 @@ def list_transactions_tool(
                 "id": t.id, "date": t.txn_date.date().isoformat(), "type": t.type.value,
                 "title": t.title or "", "merchant": t.merchant or "",
                 "amount": float(t.original_amount), "currency": t.currency,
-                "category": (t.category.name if t.category else None) or "其它",
+                "category": (t.category.name if t.category else None) or "未分类",
+                "off_book": bool(acc.off_book) if acc is not None else False,
             } for t in txs],
         }, ensure_ascii=False)
     except Exception as e:

@@ -976,3 +976,40 @@ def test_query_node_unknown_category_fails_loud(db):
     reply = asyncio_run(node({**state, "preliminary_data": {"category": "不存在分类Q", "limit": 5}}))["reply"]
     assert "不存在分类Q" in reply
     assert "分类" in reply
+
+
+def test_query_node_filters_by_account_name(db):
+    """「日本旅游账户的支出」类追问：account 名过滤，点名表外账户也回行（不排除）。"""
+    node, state = _query_state()
+    d = SessionLocal()
+    try:
+        acc = Account(user_id=1, name="Q旅游账户", type="bank", default_currency="JPY", off_book=True)
+        acc2 = Account(user_id=1, name="Q其它账户", type="cash", default_currency="CNY")
+        d.add_all([acc, acc2])
+        d.flush()
+        base = datetime(2026, 10, 1)
+        d.add_all([
+            Transaction(type="expense", user_id=1, ledger_id=1, account_id=acc.id,
+                        original_amount=4700, currency="JPY", base_amount=4700,
+                        base_currency="JPY", title="焼肉Q", txn_date=base),
+            Transaction(type="expense", user_id=1, ledger_id=1, account_id=acc2.id,
+                        original_amount=30, currency="CNY", base_amount=30,
+                        base_currency="CNY", title="午饭Q2", txn_date=base),
+        ])
+        d.commit()
+    finally:
+        d.close()
+    try:
+        reply = asyncio_run(node({**state, "preliminary_data": {"account": "Q旅游账户", "limit": 10}}))["reply"]
+        assert "焼肉Q" in reply and "午饭Q2" not in reply
+
+        reply_bad = asyncio_run(node({**state, "preliminary_data": {"account": "不存在账户Q", "limit": 5}}))["reply"]
+        assert "不存在账户Q" in reply_bad
+    finally:
+        d = SessionLocal()
+        try:
+            d.query(Transaction).filter(Transaction.title.in_(["焼肉Q", "午饭Q2"])).delete(synchronize_session=False)
+            d.query(Account).filter(Account.name.in_(["Q旅游账户", "Q其它账户"])).delete(synchronize_session=False)
+            d.commit()
+        finally:
+            d.close()

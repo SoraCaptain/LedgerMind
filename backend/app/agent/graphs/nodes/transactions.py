@@ -439,6 +439,17 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         if cat is None:
             return {"reply": f"没有叫「{cat_name}」的分类，可以说「分类列表」看看有哪些。"}
         category_id = cat.id
+    account_id = None
+    acc_name = (data.get("account") or "").strip()
+    if acc_name:
+        db = _get_session()
+        try:
+            account, acc_reason = _resolve_account(db, acc_name, state.get("user_id"))
+            if account is None:
+                return {"reply": _account_clarify_text(db, acc_name, state.get("user_id"), acc_reason)}
+        finally:
+            db.close()
+        account_id = account.id
     ledger_id = state.get("current_ledger_id")
     ledger_label = None
     if (data.get("target_ledger") or "").strip() or (state.get("last_report_ledger") or {}).get("id"):
@@ -458,6 +469,7 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         "tx_type": data.get("type"),
         "category_id": category_id,
         "uncategorized": uncategorized,
+        "account_id": account_id,
         "limit": data.get("limit", 10),
     }))
     if isinstance(r, dict) and "error" in r:

@@ -32,7 +32,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
    若用户货币(detected_currency)≠账本货币→设currency_mismatch=true，保持用户货币不变。
    date 是交易【实际发生日期】YYYY-MM-DD：用户提到过去的日期（如"昨天""前天""上周二""8月3号"）时，根据上面的今天日期换算成绝对日期填入；今天或未提及则填null。
 
-2. query_transactions → {{"limit":10,"type":"expense|income|null","category":""}}  (category=分类名过滤，用户想看某分类的消费明细/包括哪些时填，如「饮食包括哪些」→饮食；未提则留空)
+2. query_transactions → {{"limit":10,"type":"expense|income|null","category":"","account":"","target_ledger":""}}  (category=分类名过滤，用户想看某分类的消费明细/包括哪些时填，如「饮食包括哪些」→饮食；account=账户名过滤，用户点名某账户的明细/支出时填，如「日本旅游账户的支出」→日本旅游；未提则留空。target_ledger：用户点名另一本账本查交易时填账本名；追问上一轮报告的分类明细时必须继承该报告的 target_ledger，如上一轮是「日币账本」的报告、本轮问「其它包括哪些」→target_ledger=日币；未点名且上文无报告账本则留空=当前账本)
 3. report_summary → {{"period":"today|week|month|year","display_currency":"","target_ledger":""}}  (用户要【当前时段】汇总时触发：今天/本周/本月/今年花了多少、收支如何。display_currency：用户明确要按另一种货币统计时填3位货币码，如「用日元统计这个月」→JPY（日元→JPY、港币→HKD、美元→USD、人民币→CNY、欧元→EUR、英镑→GBP）；未提货币则留空=按账本货币。target_ledger：用户点名要在另一本账本上统计时填账本名，如「本月账本 日币花了多少」→日币；未点名留空=当前账本。区分：「用X币统计/折算/换成X币」→display_currency；「X账本」「账本X」（X为账本名或货币别名）→target_ledger）
 4. create_account → {{"name":"","type":"bank|alipay|wechat|cash|credit_card|debit_card|savings_card|investment|other","currency":"","number":""}}  (number=卡号/账号，用户提到卡号或账号数字时填，如「新建账户 汇丰银行 HKD 123-456789-001」)
    currency 仅在用户明确说明账户货币时填写；未说明必须留空（系统会反问）。
@@ -60,9 +60,9 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图识别模块。
 25. parse_statement → {{}}  (用户发送银行/信用卡月结单 PDF 文件，或明确要求对账/核对账单/核对月结单。data 为空，交易明细从 PDF 提取。注意：「9月账单」这类要看某月消费报告的是 report_period，不是本意图)
 
 省略式追问：用户消息本身信息不全（如「那上周呢」「再来10笔」「第3笔改成餐饮」「换成日元看看」「饮食呢」）且对话历史里有上一条 assistant 回答时，按对该回答的追问理解：
-- 同维度换时段/换范围/换币种 → 沿用上一轮 intent，继承其 data 中用户本轮未提及的字段（period/type/limit/start_date/end_date/display_currency 等）
+- 同维度换时段/换范围/换币种/换账本 → 沿用上一轮 intent，继承其 data 中用户本轮未提及的字段（period/type/limit/start_date/end_date/display_currency/target_ledger 等）
 - 「第N笔」「那一笔」指上一条交易列表回复中的第 N 条 → 从该回复的 #编号 解析出交易 id 填入 tx_id（update_or_delete_transaction）
-- 追问上一回答的细分（某分类/某账户/为什么/对比）→ intent=analysis
+- 追问上一回答的细分：为什么/对比/趋势/多分类汇总 → intent=analysis；只看某分类/账户的明细列表 → query_transactions（category/account 过滤，并继承上一轮报告的 target_ledger）；追问上轮统计/报告的口径或范围（如「统计是否包括X账户的支出」「X算进去了吗」「怎么没算X」）→ intent=analysis（由分析节点查证后回答，不要改成明细列举）
 对话历史为空或消息本身信息完整时，忽略本条，按消息本身独立分类；若上下文提示存在待回答的追问（resume 场景），本条不适用，以该提示的规则为准。
 
 若无法明确判断意图，confidence应 < 0.5，intent填help。

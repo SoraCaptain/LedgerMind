@@ -162,7 +162,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `BASE_CURRENCY` | HKD | Global fallback; per-user via `users.base_currency` |
 | `SIGNAL_API_URL` | `http://signal-cli:8080` | Docker service name |
 | `SIGNAL_PHONE_NUMBER` | (empty) | Required for Signal replies (E.164) |
-| `LLM_API_URL` | `http://10.6.88.13:8002/v1` | LLM endpoint（agent 主路径 + Signal fallback，本地 vLLM 或网上 OpenAI-compatible API） |
+| `LLM_API_URL` | `http://10.6.88.13:8003/v1` | LLM endpoint（agent 主路径 + Signal fallback，本地 vLLM 或网上 OpenAI-compatible API） |
 | `LLM_API_KEY` | (empty) | 网上 token API 的密钥；空 = 不带认证（本地 vLLM） |
 | `MODEL_NAME` | Qwen3.6-35B-A3B | Agent 主路径模型名 |
 | `LLM_MODEL` | (empty) | Signal webhook fallback 路径的模型名（网上 API 必填，本地 vLLM 可留空） |
