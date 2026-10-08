@@ -55,6 +55,39 @@ def test_transaction_critical_columns(integration_engine):
     assert required <= cols
 
 
+def test_default_currencies_seeded(integration_engine):
+    """The data migration seeds the maintained currency list — the txn edit
+    dialog's dual-currency dropdown reads it, and pre-TWD deployments miss
+    the option otherwise. Re-runs the migration (the per-test TRUNCATE wipes
+    whatever the session's initial upgrade seeded)."""
+    from alembic import command
+    from alembic.config import Config as AlembicConfig
+
+    cfg = AlembicConfig(os.path.join(BACKEND_DIR, "alembic.ini"))
+    cfg.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
+    try:
+        command.downgrade(cfg, "-1")
+        # pre-migration state plus user edits: a renamed default row and a
+        # deleted one — ON CONFLICT must keep the former, resurrect the latter.
+        # Clear first: in isolation no sibling teardown has truncated yet.
+        with integration_engine.begin() as conn:
+            conn.execute(text("DELETE FROM currencies"))
+            conn.execute(
+                text("INSERT INTO currencies (code, name, created_at) VALUES "
+                     "('HKD', '港紙', now() AT TIME ZONE 'UTC'), "
+                     "('CNY', '人民币', now() AT TIME ZONE 'UTC'), "
+                     "('USD', '美元', now() AT TIME ZONE 'UTC')")
+            )
+        command.upgrade(cfg, "head")
+    finally:
+        command.upgrade(cfg, "head")
+
+    with integration_engine.connect() as conn:
+        rows = dict(conn.execute(text("SELECT code, name FROM currencies")).fetchall())
+    assert {"HKD", "CNY", "JPY", "USD", "TWD"} <= set(rows)
+    assert rows["HKD"] == "港紙"
+
+
 def test_category_user_id_not_nullable(integration_engine):
     """Migration a3f7c21d94e8 tightened categories to per-user (user_id NOT NULL)."""
     cols = {c["name"]: c for c in inspect(integration_engine).get_columns("categories")}
