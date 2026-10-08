@@ -9,6 +9,14 @@ vi.mock('../../lib/hooks', () => ({ useVisualViewport: () => vv.state }));
 vi.mock('./Sidebar', () => ({ Sidebar: () => null }));
 vi.mock('./TopBar', () => ({ TopBar: () => null }));
 vi.mock('./BottomNav', () => ({ BottomNav: () => null }));
+// AppShell mounts the nav pages itself (keep-alive registry) — stub them out
+vi.mock('../../routes/dashboard', () => ({ Dashboard: () => null }));
+vi.mock('../../routes/transactions', () => ({ Transactions: () => null }));
+vi.mock('../../routes/accounts', () => ({ Accounts: () => null }));
+vi.mock('../../routes/reports', () => ({ Reports: () => null }));
+vi.mock('../../routes/ledgers', () => ({ Ledgers: () => null }));
+vi.mock('../../routes/budgets', () => ({ Budgets: () => null }));
+vi.mock('../../routes/chat', () => ({ Chat: () => null }));
 
 function renderShell() {
   return render(

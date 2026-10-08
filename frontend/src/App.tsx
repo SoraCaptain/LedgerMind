@@ -2,15 +2,8 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from './lib/auth';
 import { AppShell } from './components/layout/AppShell';
-import { Dashboard } from './routes/dashboard';
 import { Login } from './routes/login';
-import { Transactions } from './routes/transactions';
-import { Accounts } from './routes/accounts';
 import { AccountDetail } from './routes/account-detail';
-import { Reports } from './routes/reports';
-import { Ledgers } from './routes/ledgers';
-import { Budgets } from './routes/budgets';
-import { Chat } from './routes/chat';
 
 /** Gates all app routes: wait for token validation, then require a logged-in user. */
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -38,16 +31,11 @@ export function App() {
               </RequireAuth>
             }
           >
-            <Route index element={<Dashboard />} />
-            <Route path="transactions" element={<Transactions />} />
-            <Route path="accounts" element={<Accounts />} />
+            {/* Static nav pages are rendered by AppShell's keep-alive registry,
+                not by the router — only parametric/non-nav routes live here. */}
             <Route path="accounts/:id" element={<AccountDetail />} />
-            <Route path="reports" element={<Reports />} />
-            <Route path="ledgers" element={<Ledgers />} />
-            <Route path="budgets" element={<Budgets />} />
-            <Route path="chat" element={<Chat />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
     </AuthProvider>

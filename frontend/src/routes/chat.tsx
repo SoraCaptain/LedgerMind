@@ -16,6 +16,7 @@ import {
   Download,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { queryClient } from '../lib/queryClient';
 import { useAuth } from '../lib/auth';
 import { ImageViewer } from '../components/ui/ImageViewer';
 import { cn, toLocalDate } from '../lib/utils';
@@ -168,6 +169,22 @@ const SUGGESTIONS = [
 /** Icons cycled over personalized suggestion chips. */
 const CHIP_ICONS = [Wallet, BarChart3, Search, Image];
 
+/* Kept-alive pages never remount, so their queries refresh only through
+ * invalidation — these bases cover everything the agent can write. */
+const AGENT_DATA_QUERY_KEYS = [
+  'txs',
+  'recent-txs',
+  'balances',
+  'accounts',
+  'account',
+  'categories',
+  'ledgers',
+  'budgets',
+  'report-monthly',
+  'report-balances',
+  'summary',
+];
+
 const INTENT_BADGES: Record<
   string,
   { label: string; color: string; icon: React.ElementType }
@@ -212,7 +229,7 @@ export function Chat() {
   const [viewingImage, setViewingImage] = useState<string | null>(null);
 
   // delete a single chat message (server row + local bubble); plain async —
-  // this route manages state manually, no react-query
+  // this dialog's flow manages state manually
   const [deletingMsg, setDeletingMsg] = useState(false);
   const delMsg = {
     isPending: deletingMsg,
@@ -511,6 +528,10 @@ export function Chat() {
       // mismatch ③ flow) — follow it so the top bar / ledgers page update
       if (res.ledger_id && user && res.ledger_id !== user.last_ledger_id) {
         if (user) updateUser({ ...user, last_ledger_id: res.ledger_id });
+      }
+
+      for (const key of AGENT_DATA_QUERY_KEYS) {
+        queryClient.invalidateQueries({ queryKey: [key] });
       }
 
       const assistantMessage: Message = {

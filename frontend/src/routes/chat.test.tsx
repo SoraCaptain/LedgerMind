@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../lib/auth';
+import { queryClient } from '../lib/queryClient';
 import { Chat } from './chat';
 
 /**
@@ -390,5 +391,66 @@ describe('Chat PDF upload (statement reconcile)', () => {
     const link = chip.closest('a')!;
     expect(link.getAttribute('href')).toBe('/api/v1/upload/def9012.pdf');
     expect(link.getAttribute('target')).toBe('_blank');
+  });
+});
+
+describe('Chat data refresh (keep-alive pages)', () => {
+  /**
+   * Kept-alive nav pages never remount on switches, so invalidation is the
+   * only path their react-query caches refresh through. A successful agent
+   * send may have written transactions/accounts/ledgers — every data query
+   * base must be invalidated or 明细/首页 show stale data after a chat entry.
+   */
+  it('invalidates all data query bases after a successful send', async () => {
+    installFetchStub();
+    const spy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('How can I help you today?');
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: '记个午餐 50' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    await screen.findByText('已记录');
+    const keys = spy.mock.calls.map((c) => (c[0] as { queryKey: string[] }).queryKey[0]);
+    for (const k of [
+      'txs', 'recent-txs', 'balances', 'accounts', 'account', 'categories',
+      'ledgers', 'budgets', 'report-monthly', 'report-balances', 'summary',
+    ]) {
+      expect(keys, `missing invalidation for '${k}'`).toContain(k);
+    }
+  });
+
+  it('does not invalidate when the send fails', async () => {
+    const calls: RecordedCall[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, init });
+        let body: unknown;
+        if (url.includes('/auth/me')) body = authUser;
+        else if (url.includes('/agent/history/dates') || url.includes('/agent/history?')) body = [];
+        else if (url.includes('/agent/suggestions')) body = [];
+        else if (url.includes('/agent/chat')) throw new Error('boom');
+        else throw new Error(`unmocked url: ${url}`);
+        return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+      }),
+    );
+    const spy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('How can I help you today?');
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: '记个午餐 50' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    await screen.findByText('Error: boom');
+    expect(spy).not.toHaveBeenCalled();
   });
 });
