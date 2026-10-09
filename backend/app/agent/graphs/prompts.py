@@ -57,3 +57,31 @@ STATEMENT_EXTRACTION_PROMPT = """你是一个银行/信用卡月结单解析器�
 6. 储蓄账户通常分列 Deposit/Withdrawal（col_direction）；信用卡通常金额无符号（消费=默认）或带 CR/尾缀负号（还款/退款）。
 
 严格JSON输出。"""
+
+
+# Tabular ledger/bill import — one-shot column-role mapping for UNKNOWN
+# schemas (known profiles like wechat_pay never call this). The LLM sees
+# headers + up to 3 sample rows only and maps columns to roles; row parsing
+# stays deterministic code. Output is structurally validated before use.
+IMPORT_SCHEMA_MAP_PROMPT = """你是一个表格账单/账本文件的列角色映射器。输入是某个 CSV/Excel 文件的表头和前几行样本，你要判断每一列是什么角色，输出一个 JSON 映射。只做列映射，绝不逐行抽取数据。
+
+输出 schema（不存在的角色填 null）：
+{
+  "date_col": 0,              // 交易时间/日期列的列号（从0开始）——必填
+  "amount_col": 2,            // 金额列——必填
+  "direction_col": 3,         // 收/支方向列——必填
+  "direction_map": {"支出": "expense", "收入": "income"},  // 该列的取值→方向；只允许 expense/income
+  "account_col": 4,           // 资金账户/支付方式/资产账户列（如有）
+  "currency_col": 6,          // 币种列（如有；如"港币"、"CNY"）
+  "category_col": 5,          // 分类列（如有）
+  "merchant_col": null,       // 交易对方/商户列（如有）
+  "title_col": null,          // 摘要/商品/描述列（如有）
+  "notes_col": 7,             // 备注列（如有）
+  "date_format": null         // 仅当日期是固定非常规格式时给 strptime 格式，如 "%Y%m%d"；常规格式填 null
+}
+
+判断要点：
+- 表头行本身可能不在第一行（文件开头可能有统计/说明文字）——以给出的表头为准。
+- direction_map 覆盖样本里出现过的全部方向取值；出现不了方向含义的值不要硬猜，映射里省略它。
+- 金额列必须是纯数字（可含千分位/货币符号）；标题里没有金额语义的列不要选。
+严格JSON输出。"""
