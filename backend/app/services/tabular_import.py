@@ -133,8 +133,11 @@ def _read_tabular_rows(path: str, max_rows: int) -> tuple[list[list[Any]], bool]
     if ext == ".xls":
         raise TabularImportError("暂不支持旧版 .xls 格式，请在 Excel 里另存为 .xlsx 或 .csv 后重试。")
     if ext == ".csv":
-        with open(path, "rb") as f:
-            raw = f.read()
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError as exc:
+            raise TabularImportError("收到的文件无效，请通过聊天窗口重新上传。") from exc
         rows = _decode_csv_bytes(raw)
         if len(rows) > max_rows:
             return rows[:max_rows], True
@@ -238,8 +241,11 @@ def _amount_header_currency(headers: list[str]) -> str:
     raise TabularImportError("没有找到金额列（表头应类似「金额(元)」），该文件可能不是微信账单导出。")
 
 
-def _parse_wechat(rows: list[list[Any]], truncated: bool, source: str) -> TabularParseResult:
-    header_i = _wechat_header_index(rows)
+def _parse_wechat(
+    rows: list[list[Any]], truncated: bool, source: str, header_i: int | None = None,
+) -> TabularParseResult:
+    if header_i is None:
+        header_i = _wechat_header_index(rows)
     if header_i is None:
         raise TabularImportError("微信账单表头不完整（缺交易时间/支付方式等必需列），请重新导出。")
     headers = [str(c).strip() for c in rows[header_i]]
@@ -297,7 +303,7 @@ def _parse_wechat(rows: list[list[Any]], truncated: bool, source: str) -> Tabula
         }
         entry = StmtEntry(
             type=entry_type or "expense", amount=amount, currency=currency,
-            trade_date=dt.date(), post_date=None,
+            trade_date=dt.date(), post_date=None, date=dt.date(),
             merchant=merchant[:120], notes=notes if notes != "/" else "",
             kind="transfer" if neutral else "purchase", raw=raw,
             dir_conflict=entry_type is None,
@@ -356,33 +362,18 @@ def _validate_schema_mapping(
 
 
 def _parse_generic(
-    rows: list[list[Any]], truncated: bool, source: str,
-    schema_map_fn: Callable[[str], str] | None, safe_json_fn: Callable[[str], Any | None],
+    truncated: bool, source: str, mapping: dict,
+    header_i: int, headers: list[str], data_rows: list[list[Any]],
 ) -> TabularParseResult:
-    header_i = next(
-        (i for i, row in enumerate(rows[:MAX_HEADER_SCAN_ROWS])
-         if row and any(str(c).strip() for c in row if c is not None)), 0)
-    headers = [str(c).strip() for c in (rows[header_i] or [])]
-    data_rows = [list(r) for r in rows[header_i + 1:] if r and any(
-        str(c).strip() for c in r if c is not None)]
+    # header location is prepare_tabular's job; all callers pass it in
     if not headers or not data_rows:
         raise TabularImportError("文件里没有可解析的表格数据（表头或数据行为空）。")
 
-    if schema_map_fn is None or safe_json_fn is None:
-        raise TabularImportError("该文件格式暂不支持：没有可用的列映射能力。")
-    sample = "\n".join(
-        ",".join("" if c is None else str(c) for c in row[:len(headers)]) for row in data_rows[:3])
-    prompt = (
-        "表头（第 %d 行）：\n%s\n\n前3行样本：\n%s" % (header_i + 1, ",".join(headers), sample)
-    )
-    raw_resp = schema_map_fn(prompt)
-    mapping = _validate_schema_mapping(safe_json_fn(raw_resp) or {}, headers, data_rows)
-    if mapping is None:
+    m = _validate_schema_mapping(mapping, headers, data_rows)
+    if m is None:
         raise TabularImportError(
             "无法确定这份文件的列含义（自动映射未通过校验）。"
             "请使用标准导出格式，或告诉我每一列是什么。")
-
-    m = mapping
     entries: list[StmtEntry] = []
     excluded: list[StmtEntry] = []
     skipped = 0
@@ -417,7 +408,7 @@ def _parse_generic(
         }
         entries.append(StmtEntry(
             type=entry_type or "expense", amount=amount, currency=currency,
-            trade_date=dt.date(), post_date=None,
+            trade_date=dt.date(), post_date=None, date=dt.date(),
             merchant=merchant, notes=notes, kind="purchase", raw=raw,
             dir_conflict=entry_type is None,
             currency_missing=bool(currency_word) and currency is None,
@@ -426,6 +417,68 @@ def _parse_generic(
 
 
 # ── entry point ────────────────────────────────────────────────────────
+
+@dataclass
+class PreparedTabular:
+    """Rows read + header located; ready for profile parse or LLM mapping."""
+    rows: list[list[Any]]
+    truncated: bool
+    is_wechat: bool
+    header_i: int
+    headers: list[str]
+    data_rows: list[list[Any]]
+
+
+def prepare_tabular(path: str, max_rows: int = DEFAULT_MAX_ROWS) -> PreparedTabular:
+    """Phase 1: decode/locate header. wechat detection decides whether the
+    caller needs an LLM column mapping before phase 2 (parse_prepared)."""
+    rows, truncated = _read_tabular_rows(path, max_rows)
+    if not rows:
+        raise TabularImportError("文件是空的。")
+    header_i = _wechat_header_index(rows)
+    if header_i is not None:
+        headers = [str(c).strip() for c in rows[header_i]]
+        data_rows = [list(r) for r in rows[header_i + 1:] if r and any(
+            str(c).strip() for c in r if c is not None)]
+        return PreparedTabular(rows, truncated, True, header_i, headers, data_rows)
+    header_i = next(
+        (i for i, row in enumerate(rows[:MAX_HEADER_SCAN_ROWS])
+         if row and any(str(c).strip() for c in row if c is not None)), 0)
+    headers = [str(c).strip() for c in (rows[header_i] or [])]
+    data_rows = [list(r) for r in rows[header_i + 1:] if r and any(
+        str(c).strip() for c in r if c is not None)]
+    if not headers or not data_rows:
+        raise TabularImportError("文件里没有可解析的表格数据（表头或数据行为空）。")
+    return PreparedTabular(rows, truncated, False, header_i, headers, data_rows)
+
+
+def schema_map_prompt(prepared: PreparedTabular) -> str:
+    """The user-message half of the LLM schema-mapping call."""
+    sample = "\n".join(
+        ",".join("" if c is None else str(c) for c in row[:len(prepared.headers)])
+        for row in prepared.data_rows[:3])
+    return (
+        f"表头（第 {prepared.header_i + 1} 行）：\n{','.join(prepared.headers)}\n\n"
+        f"前3行样本：\n{sample}"
+    )
+
+
+def parse_prepared(
+    prepared: PreparedTabular, mapping: dict | None, source: str,
+) -> TabularParseResult:
+    """Phase 2: deterministic row parse. mapping is the validated LLM
+    output for unknown schemas (re-validated here); ignored for wechat."""
+    if prepared.is_wechat:
+        return _parse_wechat(
+            prepared.rows, prepared.truncated, "微信支付", header_i=prepared.header_i)
+    if not isinstance(mapping, dict):
+        raise TabularImportError(
+            "无法确定这份文件的列含义（自动映射未通过校验）。"
+            "请使用标准导出格式，或告诉我每一列是什么。")
+    return _parse_generic(
+        prepared.truncated, source, mapping,
+        header_i=prepared.header_i, headers=prepared.headers, data_rows=prepared.data_rows)
+
 
 def parse_tabular_file(
     path: str,
@@ -436,13 +489,16 @@ def parse_tabular_file(
 ) -> TabularParseResult:
     """Parse a CSV/XLSX ledger export. wechat_pay profile first; anything
     else needs a schema_map_fn (LLM) whose output passes validation."""
-    rows, truncated = _read_tabular_rows(path, max_rows)
-    if not rows:
-        raise TabularImportError("文件是空的。")
+    prepared = prepare_tabular(path, max_rows=max_rows)
     source = os.path.splitext(os.path.basename(path))[0]
-    if _wechat_header_index(rows) is not None:
-        return _parse_wechat(rows, truncated, "微信支付")
-    return _parse_generic(rows, truncated, source, schema_map_fn, safe_json_fn)
+    mapping: dict | None = None
+    if not prepared.is_wechat:
+        if schema_map_fn is None or safe_json_fn is None:
+            raise TabularImportError("该文件格式暂不支持：没有可用的列映射能力。")
+        raw_resp = schema_map_fn(schema_map_prompt(prepared))
+        mapping = _validate_schema_mapping(
+            safe_json_fn(raw_resp) or {}, prepared.headers, prepared.data_rows)
+    return parse_prepared(prepared, mapping, source)
 
 
 def split_chunks(

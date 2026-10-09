@@ -50,6 +50,11 @@ class AgentSettings(BaseSettings):
     reconcile_max_entries: int = 100
     reconcile_date_buffer_days: int = 2
     reconcile_post_date_buffer_days: int = 5
+
+    # Ledger import (CSV/Excel) — per LEDGER_IMPORT_DESIGN §10
+    import_max_rows: int = 5000          # parse cap, beyond = truncated
+    import_detail_limit: int = 50         # report missing detail cap
+    import_chunk_trigger_rows: int = 500  # above → chunked walk (P6)
     merchant_fuzzy_threshold: float = 0.6
 
     # Graph

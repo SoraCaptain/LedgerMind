@@ -46,17 +46,19 @@
 测试：`test_reconciliation.py` +1 新例（渠道账单 caller 形状：demotion 开、reverse-diff 无）+ 3 处既有 reverse-diff 测试改传新参数（PDF caller 形状）；`test_categories.py` +1 aliases round-trip。
 验收：全量 811 passed 全绿；postgres 容器内 migration 冒烟通过。
 
-## P4 — 节点主体：不分块全流程（3 天）
+## P4 — 节点主体：不分块全流程 ✅（2026-10-09 完成）
 
-`agent/graphs/nodes/ledger_import.py`（新）状态机：报告 → actions（复用 `_parse_actions` 扩 `补YYYY-MM`）→ 执行（`_record_missing` 改造为逐条 account/ledger/category）。
+`agent/graphs/nodes/ledger_import.py`（替换 P1 stub，~700 行）状态机：parse（park 复用免重复 LLM）→ account_map（合并追问）→ ledger → 报告 → actions。
 
-- [ ] 账户映射：后四位 endswith 唯一命中 / `_resolve_account` 四层 / 收入行特例 / 不计入账户→off_book
-- [ ] 合并追问：`N=账户名|新建|跳过` 解析器、坏语法退化单问、asked_count≥3 放弃落未核对
-- [ ] 用户指认 → `accounts.aliases` 持久化；新建默认值（钱包→wechat 型、卡→number 存后四位）
-- [ ] ledger 解析复用 `_resolve_statement_ledgers` + ledger stage
-- [ ] 报告格式（设计 §9.1）+ 确认制执行 + 每笔回显 #ID
-测试：`tests/test_ledger_import_node.py`（设计 §12.2 的非分块部分：全流程落库断言、后四位三分支、追问语法、aliases 持久化重导免问；另补 preamble+未知格式 fail-closed 用例）。
-验收：微信样本（mock LLM 的 schema 路径 + 真 LLM 各跑一遍）96 笔对账 + 补记正确。
+- [x] 账户映射：后四位 endswith 唯一命中 / **alias 精确命中优先于后四位歧义**（用户指认过的知识压过尾号多命中）/ `_resolve_account` 四层 / 收入行零钱特例 / 不计入→off_book 优先
+- [x] 合并追问：`N=账户名|新建|新建不计入|跳过` 解析器、单项时裸答退化、asked≥3 放弃落未核对
+- [x] 用户指认 → `accounts.aliases` 持久化（重导免问，实测验证）；新建默认值（钱包→wechat 型、卡→number 存后四位+去括号名、不计入→off_book）
+- [x] ledger 解析复用 `_resolve_statement_ledgers` + ledger stage
+- [x] 报告（设计 §9.1）+ 确认制执行 + 每笔回显 #ID + 中性交易/未核对/跳过账户分行；`补YYYY-MM` 月度语法；明细截 50 + 按月汇总
+- [x] 附带修复：`StmtEntry.date` 从未由 tabular parser 填写（PDF normalize 的职责）——match_statement 会炸，两处 ctor 补 `date=dt.date()`；排除 excluded 行的标签也参与映射（P6 transfer 配对需要，跳过要被记住）
+- [x] tabular_import 拆两阶段（`prepare_tabular` → LLM 映射 → `parse_prepared`）使异步节点干净注入 LLM；csv 读包 OSError；agent/config +3 旋钮
+测试：`tests/test_ledger_import_node.py` 14 例（全流程落库断言 account/ledger/category NULL/txn_date 时分秒/notes 单号尾、后四位唯一/多命中/零命中、追问语法含新建+跳过、alias 持久化重导免问、ledger 追问轮、月度语法、改A+填B（金额修正+base 联动）、忽略混用护栏、LLM 映射路径、fail-closed×2）；P1 的 3 个 stub 断言同步更新为真行为。
+验收：真实微信样本 96→95 笔端到端：5 支付账户**零追问全自动**（钱包名直配+双卡后四位），报告+全部补记 95 笔落库（时分秒保留、账户正确）。全量 829 passed。
 
 ## P5 — 分类映射（1 天）
 

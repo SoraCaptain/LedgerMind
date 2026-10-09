@@ -486,9 +486,14 @@ async def parse_statement_node(state: dict) -> dict:
     data = merge_resume_fields(state)
     stage = data.get("stage")
 
-    # the action round executes against the parked payload — no file needed
+    # the action round executes against the parked payload — no file
+    # needed. Import rounds park "import_actions" (their payload carries
+    # per-entry accounts and month grammar the PDF executor lacks) and
+    # must dispatch to the import node BEFORE the extension routing.
     if stage == "actions":
         return await _execute_actions(state, data)
+    if stage == "import_actions":
+        return await import_ledger_node(state)
 
     file_path = state.get("file_path")
     if not file_path:

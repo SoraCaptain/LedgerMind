@@ -26,6 +26,12 @@ def _explode(*args, **kwargs):
     raise AssertionError("extract_pdf_text must not run for CSV/Excel files")
 
 
+class _JunkLLM:
+    async def ainvoke(self, messages):
+        class _Resp:
+            content = '{"date_col": 99}'
+        return _Resp()
+
 def _upload(client, content, filename, mime=None):
     return client.post(
         "/api/v1/upload/",
@@ -128,10 +134,14 @@ def test_upload_txt_still_rejected(client, tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_csv_routes_to_import_node_not_pdf_extractor(monkeypatch, tmp_path):
-    """A tabular file_path must answer via the import stub without ever
-    touching the PDF pipeline — the extractor raising proves the bypass."""
+    """A tabular file_path must answer via the import pipeline without ever
+    touching the PDF one — the extractor raising proves the bypass. (The
+    generic CSV has no LLM mapping here, so the node fail-closes.)"""
     monkeypatch.setattr(stmt_mod, "extract_pdf_text", _explode)
     monkeypatch.setattr(stmt_mod, "UPLOAD_DIR", str(tmp_path))
+    import app.agent.graphs.nodes.ledger_import as li_mod
+    monkeypatch.setattr(li_mod, "get_text_llm",
+                        lambda temperature=0.0: _JunkLLM())
     bill = tmp_path / "aa.csv"
     bill.write_bytes(CSV_BYTES)
 
@@ -140,11 +150,13 @@ async def test_csv_routes_to_import_node_not_pdf_extractor(monkeypatch, tmp_path
     })
 
     assert r["intent"] == "parse_statement"
-    assert "开发中" in r["reply"]
+    assert "无法确定" in r["reply"] or "列含义" in r["reply"]
 
 
 @pytest.mark.asyncio
 async def test_xlsx_routes_to_import_node(monkeypatch, tmp_path):
+    """A bare fake zip named .xlsx fails closed inside the import pipeline
+    (openpyxl cannot read it) — still never reaches the PDF extractor."""
     monkeypatch.setattr(stmt_mod, "extract_pdf_text", _explode)
     monkeypatch.setattr(stmt_mod, "UPLOAD_DIR", str(tmp_path))
     bill = tmp_path / "aa.xlsx"
@@ -154,7 +166,8 @@ async def test_xlsx_routes_to_import_node(monkeypatch, tmp_path):
         "file_path": str(bill), "text": "帮我导入对账", "user_id": 1,
     })
 
-    assert "CSV/Excel" in r["reply"]
+    assert r["intent"] == "parse_statement"
+    assert "重新导出" in r["reply"]
 
 
 def _mk_msg(user_id: int, image_url: str) -> int:
@@ -179,6 +192,9 @@ async def test_chat_with_csv_gets_stub_reply_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setattr(stmt_mod, "extract_pdf_text", _explode)
     monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
     monkeypatch.setattr(stmt_mod, "UPLOAD_DIR", str(tmp_path))
+    import app.agent.graphs.nodes.ledger_import as li_mod
+    monkeypatch.setattr(li_mod, "get_text_llm",
+                        lambda temperature=0.0: _JunkLLM())
     bill = tmp_path / "e2e.csv"
     bill.write_bytes(CSV_BYTES)
 
@@ -189,8 +205,10 @@ async def test_chat_with_csv_gets_stub_reply_end_to_end(monkeypatch, tmp_path):
         await agent_runtime.initialize()
     try:
         r = await agent_runtime.chat(text="", user_id=1, file_path=str(bill))
-        assert "开发中" in r["reply"]
-        assert agent_runtime._pending.get(uid) is None   # stub parks nothing
+        # deterministic file_path routing, no LLM; generic csv with no
+        # mapping capability fail-closes
+        assert "列含义" in r["reply"] or "无法确定" in r["reply"]
+        assert agent_runtime._pending.get(uid) is None
     finally:
         agent_runtime._pending.pop(uid, None)
         agent_runtime.memory_managers.pop(f"user:{uid}", None)
