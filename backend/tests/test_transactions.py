@@ -234,6 +234,27 @@ class TestTransactionCRUD:
         assert resp.status_code == 422
         assert "HKD" in resp.json()["detail"]
 
+    def test_create_cross_transfer_without_to_amount_snapshots_currency(self, client):
+        """Even without a known received amount, the destination currency is
+        snapshotted so the to-side display doesn't fall back to the txn
+        currency."""
+        src = _make_account(client, "TxFXSnapSrc")
+        dst = _make_account(client, "TxFXSnapDst", currency="USD")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "ledger_id": 1,
+                "account_id": src["id"],
+                "to_account_id": dst["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["to_amount"] is None
+        assert resp.json()["to_currency"] == "USD"
+
 
     def test_update_transfer_noop_keeps_to_amount(self, client):
         tx, _, _ = _make_cross_transfer(client)
@@ -245,12 +266,12 @@ class TestTransactionCRUD:
     def test_update_transfer_amount_change_clears_stale_to_amount(self, client):
         """The recorded destination amount is only valid for the amount it
         was recorded against — a changed basis without a new to_amount falls
-        back to conversion (NULL)."""
+        back to conversion (NULL), keeping only the currency snapshot."""
         tx, _, _ = _make_cross_transfer(client)
         resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"original_amount": "200"})
         assert resp.status_code == 200
         assert resp.json()["to_amount"] is None
-        assert resp.json()["to_currency"] is None
+        assert resp.json()["to_currency"] == "USD"
 
     def test_update_transfer_to_account_change_clears_stale_to_amount(self, client):
         tx, _, _ = _make_cross_transfer(client)
@@ -260,6 +281,7 @@ class TestTransactionCRUD:
         )
         assert resp.status_code == 200
         assert resp.json()["to_amount"] is None
+        assert resp.json()["to_currency"] == "USD"
 
     def test_update_transfer_sets_to_amount_with_derived_currency(self, client):
         tx, _, _ = _make_cross_transfer(client)
@@ -317,6 +339,25 @@ class TestTransactionCRUD:
         )
         assert resp.status_code == 200
         assert resp.json()["currency"] == "HKD"
+
+    def test_update_transfer_backfills_legacy_null_to_currency(self, client, db):
+        """Legacy cross-currency transfers with NULL to_currency get the
+        destination snapshot backfilled on any PUT."""
+        src = _make_account(client, "TxFXBackfillSrc")
+        dst = _make_account(client, "TxFXBackfillDst", currency="USD")
+        legacy = Transaction(
+            type=TransactionType.transfer, ledger_id=1, user_id=1,
+            account_id=src["id"], to_account_id=dst["id"],
+            original_amount=Decimal("100"), currency="CNY",
+            base_amount=Decimal("100"), base_currency="CNY",
+        )
+        db.add(legacy)
+        db.flush()
+
+        resp = client.put(f"/api/v1/transactions/{legacy.id}", json={"title": "renamed"})
+        assert resp.status_code == 200
+        assert resp.json()["to_amount"] is None
+        assert resp.json()["to_currency"] == "USD"
 
     def test_update_type_change_clears_to_amount(self, client):
         """to_amount is transfer-only; retyping the txn drops the residue."""
@@ -974,6 +1015,34 @@ class TestAgentToolIdentity:
                 for a in db.query(Account).filter(Account.name == "RecToolAcc").all():
                     db.delete(a)
                 db.delete(db.get(User, foreign_user.id))
+            db.commit()
+            db.close()
+
+    def test_record_tool_cross_transfer_snapshots_to_currency(self):
+        """Tool path mirrors the node/REST snapshot: cross-currency transfer
+        without a stated to_amount still records the destination currency."""
+        db = SessionLocal()
+        try:
+            led = db.query(Ledger).filter(Ledger.owner_id == 1).first()
+            src = Account(user_id=1, name="ToolSnapSrc", type="cash", default_currency="CNY")
+            dst = Account(user_id=1, name="ToolSnapDst", type="cash", default_currency="HKD")
+            db.add_all([src, dst])
+            db.commit()
+
+            r = json.loads(record_transaction.invoke({
+                "tx_type": "transfer", "ledger_id": led.id, "user_id": 1,
+                "account_id": src.id, "to_account_id": dst.id,
+                "original_amount": 100, "currency": "CNY",
+            }))
+            assert r.get("ok") is True, r
+            tx = db.get(Transaction, r["tx_id"])
+            assert tx.to_amount is None
+            assert tx.to_currency == "HKD"
+            db.delete(tx)
+        finally:
+            db.query(Account).filter(Account.name.in_(["ToolSnapSrc", "ToolSnapDst"])).delete(
+                synchronize_session=False
+            )
             db.commit()
             db.close()
 

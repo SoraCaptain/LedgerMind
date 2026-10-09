@@ -155,18 +155,153 @@ async def test_transfer_same_account_rejected():
 
 async def test_transfer_from_currency_mismatch_rejected():
     """A transfer must leave the from-account in its own currency — a
-    foreign transfer currency is rejected with an actionable reply."""
+    currency belonging to NEITHER account is rejected with an actionable
+    reply. (A single amount in the DESTINATION currency is not rejected —
+    it's treated as the received side and the out amount gets asked.)"""
     src = _mk_account("TRF外币户", currency="HKD")
     dst = _mk_account("TRF外币对手")
     try:
         result = await record_transaction_node(_state({
-            "type": "transfer", "amount": 100, "currency": "CNY",
+            "type": "transfer", "amount": 100, "currency": "USD",
             "account": "TRF外币户", "to_account": "TRF外币对手",
-        }))
+        }, text="恒生转招行 500美元"))
         assert "HKD 账户" in result["reply"], result
         assert _tx_for_account(src) is None
     finally:
         _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_history_inherited_currency_still_asks():
+    """The extractor inherits currency from conversation history/ledger
+    context despite its rule — an unevidenced currency must not suppress the
+    transfer-side question."""
+    src = _mk_account("TRF史继CNY")
+    dst = _mk_account("TRF史继HKD", currency="HKD")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 5000, "currency": "HKD",
+            "account": "TRF史继CNY", "to_account": "TRF史继HKD",
+        }, text="恒生转招行 5000"))
+        q = result.get("pending_interrupt_reason") or ""
+        assert "① 支出：转出 5000 CNY" in q and "② 收入：到账 5000 HKD" in q, result
+        assert _tx_for_account(src) is None
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_stated_out_amount_asks_for_to_side():
+    """A currency evidenced in the user's message settles the side — then
+    the OTHER amount is still mandatory."""
+    src = _mk_account("TRF明说CNY")
+    dst = _mk_account("TRF明说HKD", currency="HKD")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 5000, "currency": "CNY",
+            "account": "TRF明说CNY", "to_account": "TRF明说HKD",
+        }, text="招行转恒生 5000块"))
+        q = result.get("pending_interrupt_reason") or ""
+        assert "转出 5000 CNY" in q and "到账金额是多少（HKD）" in q, result
+        assert _tx_for_account(src) is None
+
+        fill = result["preliminary_data"]
+        assert fill["user_choice"] == "transfer_fill_to"
+        assert fill["out_amount"] == "5000"
+
+        r2 = await record_transaction_node(_state(
+            {k: v for k, v in fill.items() if k not in ("user_choice", "out_amount")} | {"amount": 54600},
+            text="54600", asked_count=2, hitl_data=fill,
+        ))
+        assert "已记录 transfer" in r2["reply"], r2
+        assert "到账 54600 HKD" in r2["reply"], r2
+        tx = _tx_for_account(src)
+        assert tx.currency == "CNY"
+        assert tx.original_amount == Decimal("5000")
+        assert Decimal(str(tx.to_amount)) == Decimal("54600")
+        assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_dest_stated_amount_asks_for_out_side():
+    """A single amount named in the DESTINATION currency is the received
+    side — the outgoing amount gets asked, not the record rejected."""
+    src = _mk_account("TRF到币CNY")
+    dst = _mk_account("TRF到币HKD", currency="HKD")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 5000, "currency": "HKD",
+            "account": "TRF到币CNY", "to_account": "TRF到币HKD",
+        }, text="招行转恒生 到账5000港元"))
+        q = result.get("pending_interrupt_reason") or ""
+        assert "到账 5000 HKD" in q and "转出金额是多少（CNY）" in q, result
+        assert _tx_for_account(src) is None
+
+        fill = result["preliminary_data"]
+        assert fill["user_choice"] == "transfer_fill_from"
+        assert fill["in_amount"] == "5000"
+
+        r2 = await record_transaction_node(_state(
+            {k: v for k, v in fill.items() if k not in ("user_choice", "in_amount", "to_amount")} | {"amount": 3600},
+            text="3600", asked_count=2, hitl_data=fill,
+        ))
+        assert "已记录 transfer" in r2["reply"], r2
+        tx = _tx_for_account(src)
+        assert tx.currency == "CNY"
+        assert tx.original_amount == Decimal("3600")
+        assert Decimal(str(tx.to_amount)) == Decimal("5000")
+        assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_side_answer_ignores_stray_currency():
+    """Resume ① with a context-hallucinated currency in the pending fields —
+    the follow-up asks for the to amount and records at the from-account's
+    currency, never the stray."""
+    src = _mk_account("TRF杂币CNY")
+    dst = _mk_account("TRF杂币HKD", currency="HKD")
+    try:
+        pending = {
+            "type": "transfer", "currency": "TWD",
+            "account": "TRF杂币CNY", "to_account": "TRF杂币HKD",
+            "user_choice": "transfer_side", "amount": None, "side_amount": "5000",
+        }
+        r1 = await record_transaction_node(_state(
+            {k: v for k, v in pending.items() if k not in ("user_choice", "side_amount")},
+            text="1", asked_count=2, hitl_data=pending,
+        ))
+        q = r1.get("pending_interrupt_reason") or ""
+        assert "到账金额是多少（HKD）" in q, r1
+        assert _tx_for_account(src) is None
+
+        fill = r1["preliminary_data"]
+        r2 = await record_transaction_node(_state(
+            {k: v for k, v in fill.items() if k not in ("user_choice", "out_amount")} | {"amount": 54600},
+            text="54600", asked_count=3, hitl_data=fill,
+        ))
+        assert "已记录 transfer" in r2["reply"], r2
+        tx = _tx_for_account(src)
+        assert tx.currency == "CNY"  # from-account's currency, not the stray TWD
+        assert Decimal(str(tx.to_amount)) == Decimal("54600")
+        assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+def test_currency_stated_evidence():
+    from app.agent.graphs.nodes.transactions import _currency_stated
+
+    assert _currency_stated("HKD", "恒生转招行 58564.45港币")
+    assert _currency_stated("CNY", "到账5000块")
+    assert _currency_stated("CNY", "到账5000元")
+    assert _currency_stated("CNY", "50 RMB")
+    assert _currency_stated("TWD", "2500台币")
+    # a bare 元 inside another currency's name is NOT CNY evidence
+    assert not _currency_stated("CNY", "500美元")
+    assert not _currency_stated("CNY", "500港元")
+    # history/ledger context without a textual mention never counts
+    assert not _currency_stated("HKD", "恒生转招行 5000")
+    assert not _currency_stated("TWD", "1")
 
 
 async def test_transfer_records_to_amount_for_cross_currency():
@@ -231,7 +366,143 @@ async def test_transfer_invalid_to_amount_warns_instead_of_silent_drop():
             tx = _tx_for_account(src)
             assert tx is not None
             assert tx.to_amount is None
-            assert tx.to_currency is None
+            # invalid amount, but the cross-currency label is still snapshotted
+            assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+# ── transfer: single bare amount between foreign-currency accounts ─────
+
+
+async def test_transfer_single_amount_cross_currency_asks():
+    """One bare number between foreign-currency accounts is ambiguous — the
+    agent must ask which side it is, never record a guess."""
+    src = _mk_account("TRF单数CNY")
+    dst = _mk_account("TRF单数HKD", currency="HKD")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 5000,
+            "account": "TRF单数CNY", "to_account": "TRF单数HKD",
+        }))
+        q = result.get("pending_interrupt_reason") or ""
+        assert "① 支出：转出 5000 CNY" in q and "② 收入：到账 5000 HKD" in q, result
+        assert result.get("asked_count") == 1
+        assert _tx_for_account(src) is None
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_menu_out_answer_then_amount_records():
+    """① 支出: the number is the outgoing amount — the received amount is
+    asked next, then the record carries BOTH sides."""
+    src = _mk_account("TRF侧答CNY")
+    dst = _mk_account("TRF侧答HKD", currency="HKD")
+    try:
+        pending = {
+            "type": "transfer", "account": "TRF侧答CNY", "to_account": "TRF侧答HKD",
+            "user_choice": "transfer_side", "amount": None, "side_amount": "5000",
+        }
+        # the button's "1" may come back extracted as amount=1 — side_amount
+        # must restore the real known amount
+        r1 = await record_transaction_node(_state(
+            {k: v for k, v in pending.items() if k not in ("user_choice", "side_amount")} | {"amount": 1},
+            text="1", asked_count=2, hitl_data=pending,
+        ))
+        q = r1.get("pending_interrupt_reason") or ""
+        assert "转出 5000 CNY" in q and "到账金额是多少（HKD）" in q, r1
+        assert _tx_for_account(src) is None  # nothing until both sides known
+
+        fill = r1["preliminary_data"]
+        r2 = await record_transaction_node(_state(
+            {k: v for k, v in fill.items() if k not in ("user_choice", "out_amount")} | {"amount": 54600},
+            text="54600", asked_count=3, hitl_data=fill,
+        ))
+        assert "已记录 transfer" in r2["reply"], r2
+        assert "到账 54600 HKD" in r2["reply"], r2
+
+        tx = _tx_for_account(src)
+        assert tx is not None
+        assert tx.currency == "CNY"
+        assert tx.original_amount == Decimal("5000")
+        assert Decimal(str(tx.to_amount)) == Decimal("54600")
+        assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_menu_in_answer_then_amount_records():
+    """② 收入: the number is the received amount — the outgoing amount is
+    asked next, then the record carries BOTH sides."""
+    src = _mk_account("TRF收侧CNY")
+    dst = _mk_account("TRF收侧HKD", currency="HKD")
+    try:
+        pending = {
+            "type": "transfer", "account": "TRF收侧CNY", "to_account": "TRF收侧HKD",
+            "user_choice": "transfer_side", "amount": None, "side_amount": "5000",
+        }
+        r1 = await record_transaction_node(_state(
+            {k: v for k, v in pending.items() if k not in ("user_choice", "side_amount")},
+            text="2", asked_count=2, hitl_data=pending,
+        ))
+        q = r1.get("pending_interrupt_reason") or ""
+        assert "到账 5000 HKD" in q and "转出金额是多少（CNY）" in q, r1
+        assert _tx_for_account(src) is None
+
+        fill = r1["preliminary_data"]
+        r2 = await record_transaction_node(_state(
+            {k: v for k, v in fill.items() if k not in ("user_choice", "in_amount", "to_amount")} | {"amount": 3600},
+            text="3600", asked_count=3, hitl_data=fill,
+        ))
+        assert "已记录 transfer" in r2["reply"], r2
+        assert "到账 5000 HKD" in r2["reply"], r2
+
+        tx = _tx_for_account(src)
+        assert tx.currency == "CNY"
+        assert tx.original_amount == Decimal("3600")
+        assert Decimal(str(tx.to_amount)) == Decimal("5000")
+        assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_fill_from_garbage_answer_reasks():
+    """A non-numeric answer to the 转出金额 follow-up re-asks with the known
+    received side intact (never records, never loses it)."""
+    src = _mk_account("TRF坏答CNY")
+    dst = _mk_account("TRF坏答HKD", currency="HKD")
+    try:
+        pending = {
+            "type": "transfer", "currency": "CNY",
+            "account": "TRF坏答CNY", "to_account": "TRF坏答HKD",
+            "amount": None, "in_amount": "5000", "user_choice": "transfer_fill_from",
+        }
+        result = await record_transaction_node(_state(
+            {k: v for k, v in pending.items() if k not in ("user_choice", "in_amount")},
+            text="不知道", asked_count=2, hitl_data=pending,
+        ))
+        q = result.get("pending_interrupt_reason") or ""
+        assert "到账 5000 HKD" in q and "转出金额是多少（CNY）" in q, result
+        assert _tx_for_account(src) is None
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_side_unrecognized_answer_reasks():
+    src = _mk_account("TRF重问CNY")
+    dst = _mk_account("TRF重问HKD", currency="HKD")
+    try:
+        pending = {
+            "type": "transfer", "account": "TRF重问CNY", "to_account": "TRF重问HKD",
+            "user_choice": "transfer_side", "amount": None, "side_amount": "5000",
+        }
+        result = await record_transaction_node(_state(
+            {k: v for k, v in pending.items() if k not in ("user_choice", "side_amount")},
+            text="不知道", asked_count=2, hitl_data=pending,
+        ))
+        q = result.get("pending_interrupt_reason") or ""
+        assert "请回复 ①/②" in q, result
+        assert _tx_for_account(src) is None
     finally:
         _cleanup(acc_ids=[src, dst])
 

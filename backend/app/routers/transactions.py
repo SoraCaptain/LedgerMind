@@ -130,6 +130,12 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
                 ),
             )
         to_amount, to_currency = payload.to_amount, dest_cur
+    elif payload.type == TransactionType.transfer:
+        to_amount = None
+        dest_cur = _account_currency(to_account)
+        # cross-currency snapshot even without a known amount — the to-side
+        # display falls back to it, not the (foreign) txn currency
+        to_currency = dest_cur if dest_cur != payload.currency.upper() else None
     else:
         to_amount, to_currency = None, None
 
@@ -314,6 +320,12 @@ def update_transaction(
                 status_code=422,
                 detail=f"transfer 必须用转出账户货币 {eff_from_cur}（收到 {eff_currency}）",
             )
+        # cross-currency destination snapshot when no amount is known — also
+        # backfills legacy rows whose to_currency was left NULL
+        if updates.get("to_amount", tx.to_amount) is None:
+            dest_id = updates.get("to_account_id") or tx.to_account_id
+            eff_dest_cur = _account_currency(_owned_account(db, dest_id, user.id))
+            updates["to_currency"] = eff_dest_cur if eff_dest_cur != eff_currency else None
 
     # Convert item_lines Pydantic models → list[dict] for JSON column
     if "item_lines" in updates and updates["item_lines"] is not None:

@@ -119,6 +119,9 @@ def record_transaction(
                     tx_to_amount = None
                 else:
                     tx_to_currency = dest_cur
+            if tx_to_amount is None and dest_cur != cur:
+                # cross-currency snapshot even without a known amount
+                tx_to_currency = dest_cur
 
         if category_id is not None and not db.query(Category).filter(Category.id == category_id, Category.user_id == owner_id).first():
             return json.dumps({"error": f"Category {category_id} not found"})
