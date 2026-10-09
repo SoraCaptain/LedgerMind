@@ -117,12 +117,14 @@ def _group_amount(g: _Group, now_local: datetime, tz_offset: int) -> Decimal:
     return g.amounts[0]  # majority-currency filter can shrink a 2-txn group to 1
 
 
-def _fetch_groups(db: Session, user: User) -> list[_Group]:
+def _fetch_groups(db: Session, user: User, now_utc: datetime | None = None) -> list[_Group]:
     """Recurring expense patterns of the user's active ledger, newest first."""
     if user.last_ledger_id is None:
         return []
 
-    lookback = datetime.utcnow() - timedelta(days=agent_settings.habit_lookback_days)
+    # the injected clock is authoritative end-to-end — a caller-pinned now
+    # must also pin the lookback window, or fixtures drift out with real time
+    lookback = (now_utc or datetime.utcnow()) - timedelta(days=agent_settings.habit_lookback_days)
     txns = (
         db.query(Transaction)
         .filter(
@@ -183,12 +185,14 @@ def _fetch_groups(db: Session, user: User) -> list[_Group]:
     return groups
 
 
-def _get_groups_cached(db: Session, user: User) -> list[_Group]:
+def _get_groups_cached(
+    db: Session, user: User, now_utc: datetime | None = None,
+) -> list[_Group]:
     now = time.monotonic()
     hit = _groups_cache.get(user.id)
     if hit and now - hit[0] < agent_settings.habit_cache_ttl_sec:
         return hit[1]
-    result = _fetch_groups(db, user)
+    result = _fetch_groups(db, user, now_utc)
     _groups_cache[user.id] = (now, result)
     return result
 
@@ -207,7 +211,7 @@ def build_suggestions(
 ) -> list[dict]:
     """Recurring-expense quick-entry chips, most frequent habits first."""
     now_local = (now_utc or datetime.utcnow()) - timedelta(minutes=tz_offset)
-    groups = _get_groups_cached(db, user)
+    groups = _get_groups_cached(db, user, now_utc)
     ranked = sorted(
         groups, key=lambda g: (len(g.amounts), max(g.dates)), reverse=True
     )
@@ -328,7 +332,7 @@ def build_entities(
     complete with the pattern's category and time-aware amount. All
     completions are `insert` tokens the frontend appends to the input.
     """
-    groups = _get_groups_cached(db, user)
+    groups = _get_groups_cached(db, user, now_utc)
     now_local = (now_utc or datetime.utcnow()) - timedelta(minutes=tz_offset)
 
     def _completion(label: str, kind: str) -> dict:
@@ -385,7 +389,7 @@ def build_time_hints(
     now_local = now - timedelta(minutes=tz_offset)
 
     hints = []
-    for g in _get_groups_cached(db, user):
+    for g in _get_groups_cached(db, user, now_utc):
         local_dates = [d - timedelta(minutes=tz_offset) for d in g.dates]
         score = 0
         # monthly: ~same day-of-month (dom distance covers prior months; the
