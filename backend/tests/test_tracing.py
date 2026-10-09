@@ -13,14 +13,16 @@ else stubs the SDK surface and stays offline.
 
 import threading
 import time
+import uuid
 from contextlib import contextmanager, nullcontext
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
 
 from app.agent import runtime as runtime_module
 from app.agent.config import settings as agent_settings
-from app.agent.observability import shutdown_tracing, trace_span
+from app.agent.observability import observe_query, shutdown_tracing, trace_span
 from app.agent.observability import tracing as tracing_module
 from app.agent.runtime import agent_runtime
 
@@ -29,10 +31,11 @@ from app.agent.runtime import agent_runtime
 _UID = 999
 
 
-@pytest.fixture
+@pytest.fixture()
 def offline_langfuse(monkeypatch):
     """Enable tracing in settings but stub the SDK surface: no real client,
-    no threads, no network — tests the span/config contract only."""
+    no threads, no network — tests the span/config contract only.
+    Returns the fake client so observe_query tests can script it."""
     monkeypatch.setattr(agent_settings, "enable_langfuse", True)
     monkeypatch.setattr(agent_settings, "langfuse_public_key", "pk-lf-test")
     monkeypatch.setattr(agent_settings, "langfuse_secret_key", "sk-lf-test")
@@ -49,6 +52,7 @@ def offline_langfuse(monkeypatch):
     monkeypatch.setattr(
         "langfuse.langchain.CallbackHandler", lambda *a, **k: MagicMock()
     )
+    return fake_client
 
 
 class TestTraceSpan:
@@ -165,6 +169,213 @@ class TestRuntimeInvokeWiring:
         await agent_runtime.chat("hello", user_id=_UID, sender="+85299998888")
         assert seen == {"user_id": _UID, "sender": "+85299998888"}
         assert len(calls) == 1
+
+
+class TestObserveQuery:
+    def test_disabled_never_touches_client(self, monkeypatch):
+        monkeypatch.setattr(agent_settings, "enable_langfuse", False)
+        import langfuse
+
+        fake = MagicMock()
+        monkeypatch.setattr(langfuse, "get_client", fake)
+        observe_query("q", {"a": 1})({"b": 2})  # gate returns before any SDK import
+        fake.assert_not_called()
+
+    def test_no_active_trace_creates_nothing(self, offline_langfuse):
+        offline_langfuse.get_current_trace_id.return_value = None
+        observe_query("q", {"a": 1})({"b": 2})  # out-of-graph caller — no orphan trace
+        offline_langfuse.start_observation.assert_not_called()
+
+    def test_immediate_output_closes_span(self, offline_langfuse):
+        offline_langfuse.get_current_trace_id.return_value = "t" * 32
+        obs = MagicMock()
+        offline_langfuse.start_observation.return_value = obs
+        observe_query("account-resolved", {"name": "x"}, {"account_id": 3})
+        offline_langfuse.start_observation.assert_called_once_with(
+            name="account-resolved", as_type="span", input={"name": "x"}
+        )
+        obs.update.assert_called_once_with(output={"account_id": 3})
+        obs.end.assert_called_once()
+
+    def test_deferred_finish_closes_span(self, offline_langfuse):
+        offline_langfuse.get_current_trace_id.return_value = "t" * 32
+        obs = MagicMock()
+        offline_langfuse.start_observation.return_value = obs
+        finish = observe_query("report-summary-query", {"ledger_id": 1})
+        obs.end.assert_not_called()  # stays open until the result is known
+        finish({"count": 0})
+        obs.update.assert_called_once_with(output={"count": 0})
+        obs.end.assert_called_once()
+
+    def test_client_failure_is_swallowed(self, offline_langfuse):
+        offline_langfuse.get_current_trace_id.return_value = "t" * 32
+        offline_langfuse.start_observation.side_effect = RuntimeError("sdk down")
+        finish = observe_query("q", {})
+        finish({})  # fail-soft: never raises into the chat path
+
+    def test_finish_failure_is_swallowed(self, offline_langfuse):
+        offline_langfuse.get_current_trace_id.return_value = "t" * 32
+        obs = MagicMock()
+        obs.update.side_effect = RuntimeError("sdk down")
+        offline_langfuse.start_observation.return_value = obs
+        observe_query("q", {})({"x": 1})  # must not raise
+
+    def test_nests_under_the_emitting_node_run(self, offline_langfuse):
+        from langchain_core.runnables.config import var_child_runnable_config
+
+        handler = MagicMock()
+        node_run_id = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+        callbacks = MagicMock()
+        callbacks.parent_run_id = node_run_id
+        handler_tok = tracing_module._current_handler.set(handler)
+        child_tok = var_child_runnable_config.set({"callbacks": callbacks})
+        try:
+            finish = observe_query("report-summary-query", {"ledger_id": 1})
+            start = handler.on_chain_start.call_args
+            assert start.args == (None, {"ledger_id": 1})
+            assert start.kwargs["parent_run_id"] == node_run_id
+            assert start.kwargs["name"] == "report-summary-query"
+            run_id = start.kwargs["run_id"]
+
+            handler.on_chain_end.assert_not_called()  # closes with the result
+            finish({"count": 0})
+            end = handler.on_chain_end.call_args
+            assert end.args == ({"count": 0},)
+            assert end.kwargs["run_id"] == run_id
+            assert end.kwargs["parent_run_id"] == node_run_id
+        finally:
+            tracing_module._current_handler.reset(handler_tok)
+            var_child_runnable_config.reset(child_tok)
+
+    def test_immediate_output_also_nests(self, offline_langfuse):
+        from langchain_core.runnables.config import var_child_runnable_config
+
+        handler = MagicMock()
+        callbacks = MagicMock()
+        callbacks.parent_run_id = uuid.UUID("00000000-0000-0000-0000-00000000000b")
+        handler_tok = tracing_module._current_handler.set(handler)
+        child_tok = var_child_runnable_config.set({"callbacks": callbacks})
+        try:
+            observe_query("account-resolved", {"name": "x"}, {"account_id": 3})
+            assert handler.on_chain_start.call_args.kwargs["name"] == "account-resolved"
+            assert handler.on_chain_end.call_args.args == ({"account_id": 3},)
+        finally:
+            tracing_module._current_handler.reset(handler_tok)
+            var_child_runnable_config.reset(child_tok)
+
+    def test_handler_without_node_context_falls_back_to_client(
+        self, offline_langfuse
+    ):
+        handler = MagicMock()
+        handler_tok = tracing_module._current_handler.set(handler)
+        try:
+            offline_langfuse.get_current_trace_id.return_value = "t" * 32
+            offline_langfuse.start_observation.return_value = MagicMock()
+            finish = observe_query("q", {})
+            finish({"x": 1})
+            handler.on_chain_start.assert_not_called()  # no node run to nest under
+            assert offline_langfuse.start_observation.called
+        finally:
+            tracing_module._current_handler.reset(handler_tok)
+
+
+class TestQueryProvenance:
+    """Nodes must emit their DB-query provenance (ledger_id, window, filters,
+    resolver tier) — these payloads answer 'how was this output computed'."""
+
+    @staticmethod
+    def _recorder(monkeypatch, module):
+        """Capture (name, input, output) triples: output fills in when the
+        call site invokes the returned finish callable."""
+        events = []
+
+        def fake_observe_query(name, params, output=None):
+            events.append([name, params, output])
+
+            def finish(result):
+                events[-1][2] = result
+
+            return finish
+
+        monkeypatch.setattr(module, "observe_query", fake_observe_query)
+        return events
+
+    async def test_report_summary_emits_ledger_and_window(self, monkeypatch):
+        from app.agent.graphs.nodes import reports as reports_module
+
+        events = self._recorder(monkeypatch, reports_module)
+        now = datetime.utcnow()
+        state = {
+            "user_id": 1,
+            "current_ledger_id": 1,
+            "current_ledger_name": "TestLedger",
+            "current_ledger_currency": "CNY",
+            "preliminary_data": {"period": "month"},
+        }
+        await reports_module.report_summary_node(state)
+
+        led = next(e for e in events if e[0] == "ledger-resolved")
+        assert led[1] == {"target": "", "source": "current-ledger"}
+        assert led[2] == {
+            "ledger_id": 1,
+            "ledger_name": "TestLedger",
+            "currency": "CNY",
+        }
+        q = next(e for e in events if e[0] == "report-summary-query")
+        assert q[1]["ledger_id"] == 1
+        assert q[1]["period"] == "month"
+        assert q[1]["txn_date_from"].startswith(f"{now:%Y-%m}-01T00:00:00")
+        assert q[1]["txn_date_to"] is None
+        assert q[1]["include_off_book"] is False
+        assert q[1]["display_currency"] == "CNY"
+        assert q[1]["fx"] == 1.0
+        assert q[2]["count"] == 0
+        assert q[2]["net"] == 0.0
+        assert q[2]["off_book_expense_excluded"] == 0
+
+    async def test_query_transactions_emits_final_tool_args(self, monkeypatch):
+        from app.agent.graphs.nodes import transactions as tx_module
+
+        events = self._recorder(monkeypatch, tx_module)
+        state = {
+            "user_id": 1,
+            "current_ledger_id": 1,
+            "current_ledger_name": "TestLedger",
+            "current_ledger_currency": "CNY",
+            "preliminary_data": {},
+        }
+        await tx_module.query_transactions_node(state)
+
+        q = next(e for e in events if e[0] == "query-transactions")
+        assert q[1] == {
+            "ledger_id": 1,
+            "tx_type": None,
+            "category_id": None,
+            "uncategorized": False,
+            "account_id": None,
+            "limit": 10,
+        }
+        assert q[2] == {"returned": 0, "error": None}
+
+    def test_resolve_account_emits_tier(self, db, monkeypatch):
+        from app.agent.graphs import resolvers as resolvers_module
+        from app.models.account import Account, AccountType
+
+        events = self._recorder(monkeypatch, resolvers_module)
+        db.add(Account(user_id=1, name="支付宝", type=AccountType.cash,
+                       default_currency="CNY"))
+        db.flush()
+
+        acc, reason = resolvers_module._resolve_account(db, "支付宝", 1)
+        assert reason == "exact"
+        name, params, out = events[-1]
+        assert name == "account-resolved"
+        assert params == {"name": "支付宝"}
+        assert out == {"reason": "exact", "account_id": acc.id}
+
+        resolvers_module._resolve_account(db, "不存在", 1)
+        assert events[-1][1] == {"name": "不存在"}
+        assert events[-1][2] == {"reason": "not_found", "account_id": None}
 
 
 class TestClientLifecycle:

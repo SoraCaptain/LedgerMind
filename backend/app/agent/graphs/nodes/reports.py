@@ -10,6 +10,7 @@ from sqlalchemy import func
 from app.agent.graphs.resolvers import _resolve_ledger
 from app.agent.graphs.nodes.transactions import _user_ledgers
 from app.agent.graphs.utils import _CURRENCY_ALIASES
+from app.agent.observability import observe_query
 from app.agent.state import LedgerGraphState
 from app.agent.tools.budget_tools import (
     get_budget_status_tool,
@@ -51,13 +52,24 @@ def _resolve_report_ledger(state: LedgerGraphState, data: dict) -> tuple[dict | 
         # freshness window) and there is something to resolve against
         inherited = state.get("last_report_ledger") or {}
         if any(l["id"] == inherited.get("id") for l in ledgers):
+            observe_query("ledger-resolved",
+                          {"target": target, "source": "inherit-last-report"},
+                          {"ledger_id": inherited["id"],
+                           "ledger_name": inherited.get("name") or "",
+                           "currency": inherited.get("currency") or ""})
             return {"id": inherited["id"],
                     "name": inherited.get("name") or "",
                     "currency": inherited.get("currency") or ""}, ""
         if current is None:
             return None, "当前没有活跃账本，没法出报告；先创建或切换一个账本再试。"
+        observe_query("ledger-resolved",
+                      {"target": target, "source": "current-ledger"},
+                      {"ledger_id": current["id"],
+                       "ledger_name": current["name"],
+                       "currency": current["currency"]})
         return current, ""
-    led, _reason = _resolve_ledger(ledgers, target, None)
+    led, reason = _resolve_ledger(ledgers, target, None)
+    source = f"target:{reason}" if led is not None else None
     if led is None:
         # 「日元/日币」 as a currency alias: unique-currency match among the
         # user's ledgers (name-based fuzzy already missed, e.g. 日元 vs 日币)
@@ -66,18 +78,29 @@ def _resolve_report_ledger(state: LedgerGraphState, data: dict) -> tuple[dict | 
         )
         if code:
             led, reason = _resolve_ledger(ledgers, None, code)
+            if led is not None:
+                source = "target:currency-alias"
             if led is None and reason == "ambiguous":
                 same = "、".join(l["name"] for l in ledgers if (l["currency"] or "").upper() == code)
                 return None, f"你有两本{code}账本：{same}——点名其一即可。"
     if led is None:
         names = "、".join(f"{l['name']}({l['currency']})" for l in ledgers)
         return None, f"没找到叫「{target}」的账本。现有：{names}"
+    observe_query("ledger-resolved",
+                  {"target": target, "source": source},
+                  {"ledger_id": led["id"], "ledger_name": led["name"],
+                   "currency": led["currency"]})
     return led, ""
 
 
 def _category_monthly_avg(db, ledger_id: int, report_start: datetime) -> dict[str, float]:
     """Per-category monthly average over the 90 days BEFORE the report month.
     The report month itself is excluded — it must not inflate its own baseline."""
+    done = observe_query("category-baseline-query", {
+        "ledger_id": ledger_id,
+        "txn_date_from": (report_start - timedelta(days=90)).isoformat(),
+        "txn_date_to": report_start.isoformat(),
+    })
     rows = (
         db.query(Category.name, func.sum(Transaction.base_amount))
         .join(Transaction, Transaction.category_id == Category.id)
@@ -90,7 +113,9 @@ def _category_monthly_avg(db, ledger_id: int, report_start: datetime) -> dict[st
         .group_by(Category.name)
         .all()
     )
-    return {name: float(total or 0) / 3.0 for name, total in rows}
+    avgs = {name: float(total or 0) / 3.0 for name, total in rows}
+    done({"monthly_averages": avgs})
+    return avgs
 
 
 def _delta_note(amt: float, avg: float) -> str:
@@ -132,6 +157,15 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
         if start:
             q = q.filter(Transaction.txn_date >= start)
         include_off_book = bool(data.get("include_off_book"))
+        done = observe_query("report-summary-query", {
+            "ledger_id": led_id,
+            "period": period,
+            "txn_date_from": start.isoformat() if start else None,
+            "txn_date_to": None,
+            "include_off_book": include_off_book,
+            "display_currency": display_cur,
+            "fx": fx,
+        })
         if not include_off_book:
             # off-book payers (公司卡/代付…) are not the user's spending —
             # surface the excluded amount instead of silently dropping it
@@ -159,6 +193,8 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
             off_exp = sum(float(t.base_amount) * fx for t in off_q.all())
             if off_exp:
                 off_note = f"\n🏢 另有表外账户支出 {off_exp:,.2f} {lc}（不含在上方，问「表外支出」可看）"
+        done({"income": inc, "expense": exp, "net": inc - exp, "count": len(txs),
+              "off_book_expense_excluded": off_exp if not include_off_book else None})
         fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
         # report_ledger: runtime stores it in session memory so the next
         # message can inherit this report's ledger scope deterministically
@@ -264,12 +300,23 @@ async def report_period_node(state: LedgerGraphState) -> dict:
         else:
             return {"reply": f"报告类型「{report_type}」我还不支持。可以问「上个月的报告」「2025年的报告」或「9月20日到10月8日的开销」。"}
 
+        include_off_book = bool(data.get("include_off_book"))
+        done = observe_query("report-period-query", {
+            "ledger_id": led_id,
+            "period": period,
+            "report_type": report_type,
+            "txn_date_from": start_dt.isoformat(),
+            "txn_date_to": end_dt.isoformat(),
+            "include_off_book": include_off_book,
+            "display_currency": display_cur,
+            "fx": fx,
+        })
         q = db.query(Transaction).filter(
             Transaction.ledger_id == led_id,
             Transaction.txn_date >= start_dt,
             Transaction.txn_date <= end_dt,
         )
-        if not bool(data.get("include_off_book")):
+        if not include_off_book:
             q = (
                 q.join(Account, Transaction.account_id == Account.id)
                 .filter(Account.off_book.is_(False))
@@ -278,6 +325,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
 
         inc = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.income)
         exp = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.expense)
+        done({"income": inc, "expense": exp, "net": inc - exp, "count": len(txs)})
 
         # Category breakdown
         cat_spending = defaultdict(float)

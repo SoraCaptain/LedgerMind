@@ -9,6 +9,7 @@ import difflib
 
 from sqlalchemy import func
 
+from app.agent.observability import observe_query
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
 from app.models.category import Category
@@ -102,7 +103,7 @@ def _build_entity_context(
         return ""
 
 
-def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
+def _resolve_account_tiers(db, name: str, user_id: int | None = None) -> tuple:
     """Resolve an account scoped to a user. Tier order matters:
 
     1. case-insensitive exact name — a literal account ALWAYS wins, so typing
@@ -154,6 +155,13 @@ def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
     if len(alias_hits) >= 2:
         return None, "ambiguous"
     return None, "not_found"
+
+
+def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
+    acc, reason = _resolve_account_tiers(db, name, user_id)
+    observe_query("account-resolved", {"name": name},
+                  {"reason": reason, "account_id": acc.id if acc else None})
+    return acc, reason
 
 
 def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str, role: str = "") -> str:
@@ -251,7 +259,7 @@ _CATEGORY_SYNONYMS: dict[str, str] = {
 }
 
 
-def _resolve_category(db, name: str | None, user_id: int | None):
+def _resolve_category_tiers(db, name: str | None, user_id: int | None):
     """Resolve a category scoped to a user. Tier order mirrors
     _resolve_account: case-insensitive exact name → unique CI contains-match
     → typo similarity (clear winner only) → synonym table. Returns None when
@@ -285,6 +293,13 @@ def _resolve_category(db, name: str | None, user_id: int | None):
     if target:
         return q.filter(func.lower(Category.name) == target.lower()).first()
     return None
+
+
+def _resolve_category(db, name: str | None, user_id: int | None):
+    cat = _resolve_category_tiers(db, name, user_id)
+    observe_query("category-resolved", {"name": name},
+                  {"category_id": cat.id if cat else None})
+    return cat
 
 
 def _resolve_ledger(ledgers: list[dict], name: str | None, currency: str | None) -> tuple:
