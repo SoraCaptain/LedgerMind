@@ -506,7 +506,7 @@ def test_reverse_diff_scoping_and_labels(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "W"},
-    ]), stmt_account_ids={card})
+    ]), stmt_account_ids={card}, reverse_diff_account_ids={card})
 
     labels = {t.amount: label for t, label in res.reverse_diff}
     assert labels == {
@@ -514,6 +514,20 @@ def test_reverse_diff_scoping_and_labels(db):
         Decimal("20.00"): "next_statement",
         Decimal("30.00"): "boundary",
     }
+
+
+def test_reverse_diff_opt_out_for_channel_bills(db):
+    """The ledger-import caller shape: stmt_account_ids set (demotion on)
+    but no reverse_diff_account_ids — a channel bill doesn't cover non-channel
+    card usage, so recorded-but-not-on-bill must not surface."""
+    card = _mk_account(db, "Red")
+    _mk_txn(db, card, amount="10.00", date="2026-09-10")
+
+    res = match_statement(db, UID, _stmt([
+        {"trade_date": "2026-09-28", "raw_amount": "128.00", "merchant": "W"},
+    ]), stmt_account_ids={card})
+
+    assert res.reverse_diff == []
 
 
 def test_suspect_entry_goes_uncertain_not_matched(db):
@@ -570,7 +584,7 @@ def test_no_double_reporting_in_reverse_diff(db):
         {"trade_date": "2026-09-15", "raw_amount": "99.10", "col_direction": "income",
          "merchant": "R"},
         {"trade_date": "2026-09-15", "raw_amount": "99.00", "merchant": "S"},
-    ]), stmt_account_ids={card})
+    ]), stmt_account_ids={card}, reverse_diff_account_ids={card})
 
     assert [m.kind for m in res.mismatches] == ["direction"]
     assert any("近似金额" in reason for _, reason in res.uncertain)
@@ -614,7 +628,7 @@ def test_duplicate_kind_requires_merchant_similarity(db):
 
     res = match_statement(db, UID, _stmt([
         {"trade_date": "2026-09-28", "raw_amount": "250.00", "merchant": "OCTOPUS CARDS LTD"},
-    ]), stmt_account_ids={card})
+    ]), stmt_account_ids={card}, reverse_diff_account_ids={card})
 
     assert not res.mismatches           # leftover same-amount but alien merchant stays
     reverse_ids = {t.id for t, _ in res.reverse_diff}

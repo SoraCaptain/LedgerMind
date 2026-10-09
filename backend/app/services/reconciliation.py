@@ -486,14 +486,19 @@ def match_statement(
     date_buffer_days: int = 2,
     post_date_buffer_days: int = 5,
     merchant_threshold: float = 0.6,
+    reverse_diff_account_ids: set[int] | None = None,
 ) -> MatchResult:
     """Match normalized statement entries against the user's records.
 
     Any data change surfaces as a candidate — nothing here writes; the node
     applies fixes only after user confirmation. stmt_account_ids scopes the
-    reverse-diff and the account-mismatch demotion (multi-currency statements
-    resolve to several accounts, design §3.2b); matching itself stays
-    account-agnostic (商户/账户都是弱信号, design §4).
+    account-mismatch demotion (multi-currency statements resolve to several
+    accounts, design §3.2b); matching itself stays account-agnostic
+    (商户/账户都是弱信号, design §4). reverse_diff_account_ids separately scopes
+    the reverse-diff (None = none): the PDF path passes its statement
+    accounts, the ledger-import path never does — a channel bill doesn't
+    cover non-channel card usage, so "recorded but not on the bill" would
+    false-positive there.
     """
     result = MatchResult()
     if normalized.period_start is None or normalized.period_end is None:
@@ -649,14 +654,14 @@ def match_statement(
         else:
             result.missing.append(e)
 
-    # ── reverse-diff: recorded on the statement account, inside the period,
-    # consumed by nothing — informational only (design §4) ──
-    if stmt_account_ids:
+    # ── reverse-diff: recorded on the reverse-diff accounts, inside the
+    # period, consumed by nothing — informational only (design §4) ──
+    if reverse_diff_account_ids:
         lo = normalized.period_start - timedelta(days=post_date_buffer_days)
         hi = normalized.period_end
         tail_start = normalized.period_end - timedelta(days=post_date_buffer_days)
         for t in pool:
-            if t.id in consumed or t.id in referenced or t.account_id not in stmt_account_ids:
+            if t.id in consumed or t.id in referenced or t.account_id not in reverse_diff_account_ids:
                 continue
             if not (lo <= t.txn_date <= hi):
                 continue  # after period end = next statement's business

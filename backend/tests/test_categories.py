@@ -74,3 +74,22 @@ class TestCategoryCRUD:
         assert resp.status_code == 204
         resp2 = client.get(f"/api/v1/categories/{cat['id']}")
         assert resp2.status_code == 404
+
+
+def test_category_aliases_column_round_trips(db):
+    """aliases (JSON list) persists — the ledger-import flow writes confirmed
+    source-category mappings here (LEDGER_IMPORT_DESIGN.md §6)."""
+    from app.models.category import Category
+
+    cat = Category(user_id=1, name="餐饮", type="expense", aliases=["蔬菜", "水果"])
+    db.add(cat)
+    db.commit()
+    db.refresh(cat)
+
+    loaded = db.get(Category, cat.id)
+    assert loaded.aliases == ["蔬菜", "水果"]
+
+    loaded.aliases = (loaded.aliases or []) + ["买菜"]
+    db.commit()
+    db.refresh(loaded)
+    assert "买菜" in (loaded.aliases or [])

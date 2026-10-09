@@ -28,20 +28,23 @@
 测试：`tests/test_upload_tabular.py` 13 例（存取/magic 拒收/空 MIME csv/无扩展名取 MIME/413/txt 拒/node 分流证明不经 PDF 管线/runtime e2e 占位回复且不 park pending/删消息清文件）；`chat.test.tsx` +2 例（csv 发 file_path、📊 账单文件 chip）。
 验收：后端 767 passed 全绿；前端 tsc + 59 tests 全绿。真实浏览器手测待用户环境验证。
 
-## P2 — 解析层 `services/tabular_import.py`（2-3 天，纯函数无 DB）
+## P2 — 解析层 `services/tabular_import.py` ✅（2026-10-09 完成）
 
-- [ ] 编码级联（utf-8-sig/utf-16/gbk）+ 表头定位（前 20 行扫描）
-- [ ] wechat_pay profile：serial 日期（保时分秒）、金额列头币种、中性交易按交易类型（红包提现≠收入！）、收入行 `支付方式=/` + `已存入零钱` → 零钱、退款/关闭行跳过
-- [ ] LLM schema 映射：IMPORT_SCHEMA_MAP_PROMPT + 输出校验（索引越界/金额列非数值比例 → 拒收）
-- [ ] 中文币词表（港币→HKD…，未收录 → uncertain 不猜）
-- [ ] 产出 `NormalizedStatement`（period 推导、`StmtEntry.raw` 带源字段）+ 分块切分（按月/按季边界）
-测试：`tests/test_tabular_import.py` 全量（设计 §12.1），两个真实样本文件直接当 fixture 读（路径外置 env，CI 无样本则 skip）。
+- [x] 编码级联（utf-8-sig → utf-16 **仅限 BOM** → gbk；utf-16 裸解码器会吞 GBK 文件，实测教训）+ 表头定位（前 20 行扫描）
+- [x] wechat_pay profile：serial 日期（openpyxl from_excel，保时分秒）、金额列头币种（金额(元)→CNY/HK$→HKD，未知币种拒收）、中性交易仅按交易类型（红包提现=真实收入入零钱，微信摘要口径：收入22含提现2、中性仅转入零钱通1）、退款/关闭行跳过、收入行 `支付方式=/`+已存入零钱/已到账→零钱
+- [x] LLM schema 映射：IMPORT_SCHEMA_MAP_PROMPT（prompts.py）+ 结构化校验（列索引范围/direction_map 枚举/金额列数值比例 ≥0.6，拒收→「无法确定列含义」）
+- [x] 中文币词表（37 键→13 币种，未收录 → currency_missing 不猜）
+- [x] 产出 NormalizedStatement（period 推导、StmtEntry.raw 带源字段含 txn_dt/account_label/category/ref）+ split_chunks 按月/按季切分（ oldest→newest，空月跳过）
+- [x] 附带修复（独立 bug，与 P2 无关）：suggestions 时间炸弹——`_fetch_groups` 回看窗用真实 utcnow，固定时钟测试今天 12:00 起滑出 90 天窗；now_utc 注入贯穿 _get_groups_cached 全链（4 处调用点），生产行为不变
+测试：`tests/test_tabular_import.py` 28 例（编码×5 含偶数长 GBK 钉住 BOM 门、wechat 规则×6 含商品列独立保留/负索引哨兵、epoch 锚 25569=1970-01-01、schema 校验拒收×4 含 date_format 类型、真实样本×2：微信 96→95+1中性、团团 4452 全解析 5 币种 26 月块）；金额比较用 Decimal 字面量（float 17.1 ≠ Decimal("17.1") 坑）。
+验收：全量 803 passed 全绿。
 
-## P3 — 两个小手术（1 天，各自独立可合）
+## P3 — 两个小手术 ✅（2026-10-09 完成，各自独立可合）
 
-- [ ] `reconciliation.py`：`match_statement` 拆 `reverse_diff_account_ids` 参数（默认 None；PDF 调用方传原值，行为回归断言）
-- [ ] `models/category.py` + alembic migration：`Category.aliases` JSON 列（对齐 accounts.aliases；`RUN_INTEGRATION=1` 升级/回滚冒烟）
-测试：`tests/test_reconciliation.py` 增补 + migration 冒烟。
+- [x] `reconciliation.py`：`match_statement` 拆 `reverse_diff_account_ids` 参数（默认 None=不产出 reverse-diff；账户降级仍由 `stmt_account_ids` 单独控制）；PDF 调用方显式传原集合保持行为不变
+- [x] `models/category.py` + alembic `b9e2f4a6c8d1`：`Category.aliases` JSON 列（对齐 accounts.aliases，无 backfill）；migration 冒烟（scratch 库 upgrade→downgrade→re-upgrade，json 类型验证）全过
+测试：`test_reconciliation.py` +1 新例（渠道账单 caller 形状：demotion 开、reverse-diff 无）+ 3 处既有 reverse-diff 测试改传新参数（PDF caller 形状）；`test_categories.py` +1 aliases round-trip。
+验收：全量 811 passed 全绿；postgres 容器内 migration 冒烟通过。
 
 ## P4 — 节点主体：不分块全流程（3 天）
 
@@ -52,7 +55,7 @@
 - [ ] 用户指认 → `accounts.aliases` 持久化；新建默认值（钱包→wechat 型、卡→number 存后四位）
 - [ ] ledger 解析复用 `_resolve_statement_ledgers` + ledger stage
 - [ ] 报告格式（设计 §9.1）+ 确认制执行 + 每笔回显 #ID
-测试：`tests/test_ledger_import_node.py`（设计 §12.2 的非分块部分：全流程落库断言、后四位三分支、追问语法、aliases 持久化重导免问）。
+测试：`tests/test_ledger_import_node.py`（设计 §12.2 的非分块部分：全流程落库断言、后四位三分支、追问语法、aliases 持久化重导免问；另补 preamble+未知格式 fail-closed 用例）。
 验收：微信样本（mock LLM 的 schema 路径 + 真 LLM 各跑一遍）96 笔对账 + 补记正确。
 
 ## P5 — 分类映射（1 天）

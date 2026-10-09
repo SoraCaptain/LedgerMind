@@ -634,6 +634,7 @@ async def parse_statement_node(state: dict) -> dict:
             date_buffer_days=agent_settings.reconcile_date_buffer_days,
             post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
             merchant_threshold=agent_settings.merchant_fuzzy_threshold,
+            reverse_diff_account_ids=account_ids,
         )
 
         # ledgers by statement currency — decoupled from the ACTIVE ledger;
