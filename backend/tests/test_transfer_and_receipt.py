@@ -11,6 +11,7 @@ engine-bound sessions) — same pattern as tests/test_update_account.py.
 """
 
 import json
+from decimal import Decimal
 
 from app.agent.graphs.ledger_graph import parse_receipt_node, record_transaction_node
 from app.database import SessionLocal
@@ -150,6 +151,89 @@ async def test_transfer_same_account_rejected():
         assert _tx_for_account(acc) is None
     finally:
         _cleanup(acc_ids=[acc])
+
+
+async def test_transfer_from_currency_mismatch_rejected():
+    """A transfer must leave the from-account in its own currency — a
+    foreign transfer currency is rejected with an actionable reply."""
+    src = _mk_account("TRF外币户", currency="HKD")
+    dst = _mk_account("TRF外币对手")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 100, "currency": "CNY",
+            "account": "TRF外币户", "to_account": "TRF外币对手",
+        }))
+        assert "HKD 账户" in result["reply"], result
+        assert _tx_for_account(src) is None
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_records_to_amount_for_cross_currency():
+    """The stated received amount is persisted with the to-currency derived
+    from the destination account (was silently dropped before)."""
+    src = _mk_account("TRF跨币转出")
+    dst = _mk_account("TRF跨币转入", currency="HKD")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 5000, "currency": "CNY",
+            "account": "TRF跨币转出", "to_account": "TRF跨币转入", "to_amount": 54600,
+        }))
+        assert "已记录 transfer" in result["reply"], result
+        assert "到账 54600 HKD" in result["reply"], result
+        # the 💳 echo belongs to the no-to_account branch only — a transfer
+        # shows the arrow line instead
+        assert "💳" not in result["reply"], result
+
+        tx = _tx_for_account(src)
+        assert tx is not None
+        assert tx.to_account_id == dst
+        assert Decimal(str(tx.to_amount)) == Decimal("54600")
+        assert tx.to_currency == "HKD"
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_same_currency_drops_to_amount():
+    """to_amount is meaningless when both accounts share the currency."""
+    src = _mk_account("TRF同币甲")
+    dst = _mk_account("TRF同币乙")
+    try:
+        result = await record_transaction_node(_state({
+            "type": "transfer", "amount": 100, "currency": "CNY",
+            "account": "TRF同币甲", "to_account": "TRF同币乙", "to_amount": 100,
+        }))
+        assert "已记录 transfer" in result["reply"], result
+        assert "到账" not in result["reply"], result
+
+        tx = _tx_for_account(src)
+        assert tx is not None
+        assert tx.to_amount is None
+        assert tx.to_currency is None
+    finally:
+        _cleanup(acc_ids=[src, dst])
+
+
+async def test_transfer_invalid_to_amount_warns_instead_of_silent_drop():
+    """A stated but unusable received amount (unparseable / non-positive /
+    non-finite) is disclosed in the reply, not silently dropped."""
+    src = _mk_account("TRF坏到账转出")
+    dst = _mk_account("TRF坏到账转入", currency="HKD")
+    try:
+        for amount, bad_to in ((5000, "abc"), (5001, 0), (5002, "nan")):
+            result = await record_transaction_node(_state({
+                "type": "transfer", "amount": amount, "currency": "CNY",
+                "account": "TRF坏到账转出", "to_account": "TRF坏到账转入", "to_amount": bad_to,
+            }))
+            assert "已记录 transfer" in result["reply"], result
+            assert "到账金额无效" in result["reply"], result
+
+            tx = _tx_for_account(src)
+            assert tx is not None
+            assert tx.to_amount is None
+            assert tx.to_currency is None
+    finally:
+        _cleanup(acc_ids=[src, dst])
 
 
 # ── parse_receipt: no silent account fallback ────────────────────────────────

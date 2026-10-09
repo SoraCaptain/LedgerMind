@@ -19,6 +19,7 @@ from app.agent.tools.transactions_tools import (
     query_transactions as qt,
     update_transaction,
 )
+from app.core.config import settings
 from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
@@ -295,6 +296,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason)}
 
         to_account = None
+        to_amount_val: Decimal | None = None
+        to_currency_val: str | None = None
+        invalid_to_amount = False
         if tx_type == "transfer":
             to_name = data.get("to_account")
             to_account, to_reason = _resolve_account(db, to_name, state_user_id)
@@ -302,6 +306,29 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 return {"reply": _account_clarify_text(db, to_name, state_user_id, to_reason, role="转入")}
             if to_account.id == account.id:
                 return {"reply": "转出和转入不能是同一个账户，请换一个转入账户。"}
+            # A transfer leaves the from-account in its own currency — any
+            # other currency corrupts the from-side balance.
+            from_cur = (account.default_currency or settings.BASE_CURRENCY).upper()
+            if cur != from_cur:
+                return {"reply": (
+                    f"{account.name} 是 {from_cur} 账户，转出金额需用 {from_cur}（本次按 {cur} 记）。"
+                    f"请用 {from_cur} 金额重发，例如「{account.name}转{to_account.name} 5000 {from_cur}」。"
+                )}
+            # The received amount exists only when the destination currency
+            # differs; to_currency is derived from the account, never modeled.
+            dest_cur = (to_account.default_currency or settings.BASE_CURRENCY).upper()
+            raw_to_amount = data.get("to_amount")
+            if raw_to_amount is not None and dest_cur != cur:
+                try:
+                    to_amount_val = Decimal(str(raw_to_amount))
+                except Exception:
+                    to_amount_val = None
+                if to_amount_val is not None and (not to_amount_val.is_finite() or to_amount_val <= 0):
+                    to_amount_val = None
+                if to_amount_val is not None:
+                    to_currency_val = dest_cur
+                else:
+                    invalid_to_amount = True
 
         cat_name = (data.get("category") or "").strip()
         cat = _resolve_category(db, cat_name, state.get("user_id"))
@@ -363,6 +390,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
             user_id=state.get("user_id"),
             account_id=account.id, to_account_id=to_account.id if to_account else None,
+            to_amount=to_amount_val, to_currency=to_currency_val,
             original_amount=amt, currency=cur,
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
             title=data.get("title"), merchant=data.get("merchant"), notes=data.get("notes"),
@@ -389,6 +417,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply += f"\n📅 交易日期 {txn_dt.strftime('%Y-%m-%d')}"
         if to_account is not None:
             reply += f"\n{account.name} → {to_account.name}"
+            if to_amount_val is not None:
+                reply += f"（到账 {to_amount_val} {to_currency_val}）"
+            if invalid_to_amount:
+                reply += "\n⚠️ 到账金额无效，未记录；可在交易编辑里补填到账金额"
         else:
             # Echo the resolved account — especially important when the name
             # was typo-matched, so the user can catch a wrong resolution.

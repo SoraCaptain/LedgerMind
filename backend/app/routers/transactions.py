@@ -108,8 +108,15 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
     if payload.category_id is not None:
         _owned_category(db, payload.category_id, user_id)
 
-    # Cross-currency transfer: record what the destination actually received;
-    # to_currency is a server-derived snapshot for later account re-labeling.
+    # Cross-currency transfer: to_currency is derived from the destination
+    # account; the transfer currency is the from-account's own currency.
+    if payload.type == TransactionType.transfer:
+        from_cur = _account_currency(account)
+        if payload.currency.upper() != from_cur:
+            raise HTTPException(
+                status_code=422,
+                detail=f"transfer 必须用转出账户货币 {from_cur}（收到 {payload.currency.upper()}）",
+            )
     if payload.to_amount is not None:
         dest_cur = _account_currency(to_account) if to_account else None
         if dest_cur is None:
@@ -295,6 +302,18 @@ def update_transaction(
     ):
         updates["to_amount"] = None
         updates["to_currency"] = None
+
+    # Same invariant as create, on the EFFECTIVE post-update state: a legacy
+    # violating row must be fixed in the same PUT, not re-saved as-is.
+    if effective_type == TransactionType.transfer:
+        eff_from_id = updates.get("account_id") or tx.account_id
+        eff_from_cur = _account_currency(_owned_account(db, eff_from_id, user.id))
+        eff_currency = (updates.get("currency") or tx.currency or "").upper()
+        if eff_currency != eff_from_cur:
+            raise HTTPException(
+                status_code=422,
+                detail=f"transfer 必须用转出账户货币 {eff_from_cur}（收到 {eff_currency}）",
+            )
 
     # Convert item_lines Pydantic models → list[dict] for JSON column
     if "item_lines" in updates and updates["item_lines"] is not None:

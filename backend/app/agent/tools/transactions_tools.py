@@ -9,6 +9,7 @@ from langchain_core.tools import tool
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.database import SessionLocal
 from app.models.account import Account
 from app.models.ledger import Ledger
@@ -50,6 +51,7 @@ def record_transaction(
     user_id: int | None = None,
     category_id: int | None = None,
     to_account_id: int | None = None,
+    to_amount: float | None = None,
     exchange_rate: float | None = None,
     title: str | None = None,
     description: str | None = None,
@@ -66,7 +68,9 @@ def record_transaction(
     Use this tool when the user wants to record a transaction.
     tx_type must be one of: expense, income, transfer.
     When currency differs from the ledger currency, set foreign_currency and foreign_currency_rate.
-    For transfers, a to_account_id is required.
+    For transfers, a to_account_id is required; currency must equal the from-account's
+    own currency. For cross-currency transfers, to_amount is the actual amount the
+    destination received (to_currency is derived from the to-account server-side).
     txn_date is the ACTUAL occurrence time (ISO string "YYYY-MM-DD" or full datetime).
     Set it when the user mentions when it happened (e.g. "昨天", "上周二", "8月3号");
     omit it (None) when recording something that just happened.
@@ -81,11 +85,40 @@ def record_transaction(
 
         # Accounts must belong to the ledger's owner (user-scoped)
         owner_id = ledger.owner_id
-        if not db.query(Account).filter(Account.id == account_id, Account.user_id == owner_id).first():
+        account = (
+            db.query(Account)
+            .filter(Account.id == account_id, Account.user_id == owner_id)
+            .first()
+        )
+        if not account:
             return json.dumps({"error": f"Account {account_id} not found"})
 
-        if tx_type == "transfer" and to_account_id and not db.query(Account).filter(Account.id == to_account_id, Account.user_id == owner_id).first():
-            return json.dumps({"error": f"To-account {to_account_id} not found"})
+        cur = currency.upper()
+        to_account = None
+        tx_to_amount = None
+        tx_to_currency = None
+        if tx_type == "transfer":
+            if not to_account_id:
+                return json.dumps({"error": "transfer requires a to_account_id"})
+            to_account = db.query(Account).filter(
+                Account.id == to_account_id, Account.user_id == owner_id
+            ).first()
+            if not to_account:
+                return json.dumps({"error": f"To-account {to_account_id} not found"})
+            # a transfer leaves the from-account in its own currency — any
+            # other corrupts the from-side balance
+            from_cur = (account.default_currency or settings.BASE_CURRENCY).upper()
+            if cur != from_cur:
+                return json.dumps({
+                    "error": f"transfer currency must equal the from-account's currency {from_cur} (got {cur})"
+                })
+            dest_cur = (to_account.default_currency or settings.BASE_CURRENCY).upper()
+            if to_amount is not None and dest_cur != cur:
+                tx_to_amount = Decimal(str(to_amount))
+                if not tx_to_amount.is_finite() or tx_to_amount <= 0:
+                    tx_to_amount = None
+                else:
+                    tx_to_currency = dest_cur
 
         if category_id is not None and not db.query(Category).filter(Category.id == category_id, Category.user_id == owner_id).first():
             return json.dumps({"error": f"Category {category_id} not found"})
@@ -107,7 +140,7 @@ def record_transaction(
             else None
         )
 
-        computed_rate, base_amount = _compute_base(amount, currency.upper(), ledger.currency, er, on_date)
+        computed_rate, base_amount = _compute_base(amount, cur, ledger.currency, er, on_date)
 
         tx = Transaction(
             type=tx_type,
@@ -116,8 +149,10 @@ def record_transaction(
             category_id=category_id,
             account_id=account_id,
             to_account_id=to_account_id,
+            to_amount=tx_to_amount,
+            to_currency=tx_to_currency,
             original_amount=amount,
-            currency=currency.upper(),
+            currency=cur,
             exchange_rate=computed_rate,
             base_amount=base_amount,
             base_currency=ledger.currency,
@@ -240,6 +275,15 @@ def update_transaction(
         if original_amount is not None:
             tx.original_amount = Decimal(str(original_amount))
         if currency:
+            # same invariant as record: a transfer stays in the from-account's
+            # own currency — validate BEFORE mutating
+            if (tx_type or tx.type) == "transfer":
+                acct = db.get(Account, tx.account_id)
+                acc_cur = (acct.default_currency or settings.BASE_CURRENCY).upper() if acct else None
+                if acc_cur and currency.upper() != acc_cur:
+                    return json.dumps({
+                        "error": f"transfer currency must equal the from-account's currency {acc_cur} (got {currency.upper()})"
+                    })
             tx.currency = currency.upper()
 
         if original_amount is not None or currency:

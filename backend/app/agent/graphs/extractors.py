@@ -250,9 +250,10 @@ _RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图�
 对话历史（供追问指代消解）：{history}
 {resume_context}
 把用户消息抽取为一笔交易，严格输出 JSON：
-{{"type":"expense|income|transfer","amount":数字|null,"currency":"3位货币码|null","category":"","account":"","to_account":"仅转账填","title":"一句话摘要","merchant":"","notes":"","date":"YYYY-MM-DD|null"}}
+{{"type":"expense|income|transfer","amount":数字|null,"currency":"3位货币码|null","category":"","account":"","to_account":"仅转账填","to_amount":数字|null,"title":"一句话摘要","merchant":"","notes":"","date":"YYYY-MM-DD|null"}}
 规则：
 - currency 仅在用户明确提到货币时填：块/元→CNY，港币/港纸→HKD，日元→JPY，美元→USD，欧元→EUR，英镑→GBP
+- to_amount：跨币种转账且用户明示到账金额时填到账侧数字（如「恒生转招行 58564.45HKD->50000RMB」→ amount=58564.45、currency=HKD、to_amount=50000）；同币种转账或未明示留 null
 - date 是交易【实际发生日期】：相对表述（昨天/前天/上周二/8月3号）换算成绝对日期；今天或未提及填 null
 - 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果"""
 

@@ -215,6 +215,25 @@ class TestTransactionCRUD:
         )
         assert resp.status_code == 422
 
+    def test_create_transfer_currency_must_match_from_account(self, client):
+        """A transfer leaves the from-account in its own currency — any
+        other currency corrupts the from-side balance."""
+        src = _make_account(client, "TxFXSrc", currency="HKD")
+        dst = _make_account(client, "TxFXDst", currency="CNY")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "transfer",
+                "ledger_id": 1,
+                "account_id": src["id"],
+                "to_account_id": dst["id"],
+                "original_amount": "100",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 422
+        assert "HKD" in resp.json()["detail"]
+
 
     def test_update_transfer_noop_keeps_to_amount(self, client):
         tx, _, _ = _make_cross_transfer(client)
@@ -265,6 +284,39 @@ class TestTransactionCRUD:
         for bad in ("0", "-5"):
             resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"to_amount": bad})
             assert resp.status_code == 422, bad
+
+    def test_update_transfer_currency_must_match_from_account(self, client):
+        """PUT cannot move a transfer to a currency the from-account doesn't hold."""
+        tx, _, _ = _make_cross_transfer(client)  # src account + txn currency: CNY
+        resp = client.put(f"/api/v1/transactions/{tx['id']}", json={"currency": "USD"})
+        assert resp.status_code == 422
+        assert "CNY" in resp.json()["detail"]
+
+    def test_update_transfer_legacy_mismatch_needs_currency_fix(self, client, db):
+        """A legacy transfer already violating the invariant cannot be re-saved
+        as-is — the same PUT must fix the currency."""
+        src = _make_account(client, "TxFXLegacySrc", currency="HKD")
+        dst = _make_account(client, "TxFXLegacyDst", currency="CNY")
+        legacy = Transaction(
+            type=TransactionType.transfer, ledger_id=1, user_id=1,
+            account_id=src["id"], to_account_id=dst["id"],
+            original_amount=Decimal("100"), currency="CNY",
+            base_amount=Decimal("100"), base_currency="CNY",
+            # the currency-fix PUT re-derives base at this manual rate —
+            # no live fetch in unit tests
+            exchange_rate=Decimal("0.9"),
+        )
+        db.add(legacy)
+        db.flush()
+
+        resp = client.put(f"/api/v1/transactions/{legacy.id}", json={"title": "renamed"})
+        assert resp.status_code == 422
+
+        resp = client.put(
+            f"/api/v1/transactions/{legacy.id}", json={"title": "renamed", "currency": "HKD"}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["currency"] == "HKD"
 
     def test_update_type_change_clears_to_amount(self, client):
         """to_amount is transfer-only; retyping the txn drops the residue."""
