@@ -41,7 +41,7 @@ def test_upload_pdf_stored_as_is(client, tmp_path, monkeypatch):
 
 def test_upload_pdf_size_cap(client, tmp_path, monkeypatch):
     monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
-    monkeypatch.setattr(upload_mod, "PDF_MAX_BYTES", 16)
+    monkeypatch.setattr(upload_mod, "DOC_MAX_BYTES", 16)
 
     resp = _upload(client, content=b"%PDF" + b"x" * 32)
 
@@ -50,7 +50,7 @@ def test_upload_pdf_size_cap(client, tmp_path, monkeypatch):
 
 def test_upload_pdf_cap_boundary_passes(client, tmp_path, monkeypatch):
     monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
-    monkeypatch.setattr(upload_mod, "PDF_MAX_BYTES", len(PDF_BYTES))
+    monkeypatch.setattr(upload_mod, "DOC_MAX_BYTES", len(PDF_BYTES))
 
     assert _upload(client).status_code == 200
 

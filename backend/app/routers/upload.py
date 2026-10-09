@@ -1,8 +1,9 @@
-"""Chat image upload — normalizes uploads (shortest edge 1024), stores the
-normalized image + a 300px thumbnail, serves them for chat display, and
-hands the agent the server path for OCR. The raw upload is discarded.
+"""Chat file upload. Images are normalized (shortest edge 1024) into a
+stored display variant + a 300px thumbnail, served for chat display and
+handed to the agent for OCR — the raw image bytes are discarded. Documents
+(bank statement PDFs, CSV/Excel ledger exports) store as-is, no variants.
 
-Why normalization: uploads are iPhone photos (2-4MB). Serving the raw bytes as
+Why image normalization: uploads are iPhone photos (2-4MB). Serving the raw bytes as
 a chat thumbnail fails outright on tailscale/phone paths (frame renders, image
 never loads) and wastes disk. Stored variants:
   <uuid>.jpeg        normalized original, shortest edge ≤1024 (~150-250KB)
@@ -48,8 +49,23 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 THUMB_EDGE = 300
 
-# PDFs (bank statements) store as-is — no normalization, no thumbnail
-PDF_MAX_BYTES = 20 * 1024 * 1024
+# Non-image documents — bank statement PDFs and CSV/Excel ledger/bill
+# exports — store as-is: no normalization, no thumbnail.
+DOC_MAX_BYTES = 20 * 1024 * 1024
+
+# Binary formats must carry the right magic; CSV has none (plain text —
+# the import parser owns its content validation).
+_DOC_MAGIC = {
+    ".pdf": (b"%PDF", "PDF"),
+    ".xlsx": (b"PK\x03\x04", "Excel (xlsx)"),
+    ".xls": (b"\xd0\xcf\x11\xe0", "Excel (xls)"),
+}
+_EXT_BY_MIME = {
+    "application/pdf": ".pdf",
+    "text/csv": ".csv",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel": ".xls",
+}
 
 _MIME_BY_EXT = {
     ".png": "image/png",
@@ -59,6 +75,9 @@ _MIME_BY_EXT = {
     ".heic": "image/heic",
     ".gif": "image/gif",
     ".pdf": "application/pdf",
+    ".csv": "text/csv",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
 }
 
 
@@ -82,14 +101,18 @@ def _variants(filename: str) -> tuple[str, str]:
 async def upload_image(file: UploadFile = File(...), user: User = Depends(get_current_user)):
     content = await file.read()
 
-    is_pdf = (file.content_type or "").lower() == "application/pdf" or \
-        (file.filename or "").lower().endswith(".pdf")
-    if is_pdf:
-        if not content.startswith(b"%PDF"):
-            raise HTTPException(status_code=422, detail="文件内容不是有效的 PDF")
-        if len(content) > PDF_MAX_BYTES:
-            raise HTTPException(status_code=413, detail="PDF 太大（上限 20MB）")
-        name = f"{uuid.uuid4().hex}.pdf"
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    mime = (file.content_type or "").lower()
+    if not ext:
+        ext = _EXT_BY_MIME.get(mime, "")   # some browsers send MIME only
+    is_doc = ext in _DOC_MAGIC or ext == ".csv"
+    if is_doc:
+        magic_label = _DOC_MAGIC.get(ext)
+        if magic_label and not content.startswith(magic_label[0]):
+            raise HTTPException(status_code=422, detail=f"文件内容不是有效的 {magic_label[1]}")
+        if len(content) > DOC_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="文件太大（上限 20MB）")
+        name = f"{uuid.uuid4().hex}{ext}"
         with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
             f.write(content)
         return UploadResponse(

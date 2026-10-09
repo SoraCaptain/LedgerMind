@@ -21,6 +21,7 @@ from app.agent.config import settings as agent_settings
 from app.agent.graphs.prompts import STATEMENT_EXTRACTION_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import _safe_json, merge_resume_fields
+from app.agent.graphs.nodes.ledger_import import TABULAR_IMPORT_EXTS, import_ledger_node
 from app.agent.tools.transactions_tools import (
     _compute_base,
     _get_session,
@@ -491,11 +492,15 @@ async def parse_statement_node(state: dict) -> dict:
 
     file_path = state.get("file_path")
     if not file_path:
-        return {"reply": "请发送银行/信用卡的月结单 PDF 文件，我来帮你对账。", "intent": "parse_statement"}
+        return {"reply": "请发送银行/信用卡的月结单 PDF 或账单/账本文件（CSV/Excel），我来帮你对账。", "intent": "parse_statement"}
 
     real = _validate_upload_path(file_path)
     if real is None:
-        return {"reply": "收到的文件无效，请通过聊天窗口重新上传 PDF。", "intent": "parse_statement"}
+        return {"reply": "收到的文件无效，请通过聊天窗口重新上传 PDF 或 CSV/Excel 文件。", "intent": "parse_statement"}
+
+    # tabular ledger/bill exports take the import pipeline, not the PDF one
+    if os.path.splitext(real)[1].lower() in TABULAR_IMPORT_EXTS:
+        return await import_ledger_node({**state, "file_path": real})
 
     asked = state.get("asked_count", 0)
     user_note = (state.get("text") or "").strip()

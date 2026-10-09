@@ -106,6 +106,19 @@ interface SuggestionEntity {
 /** Minutes to add to local time to get UTC (JS getTimezoneOffset convention). */
 const TZ_OFFSET = new Date().getTimezoneOffset();
 
+// Documents — PDF statements and CSV/Excel ledger/bill exports — upload
+// as-is and send file_path; images send image_path. Browsers often leave a
+// CSV's MIME empty, so the extension is the primary signal.
+const DOC_EXT_RE = /\.(pdf|csv|xlsx|xls)$/i;
+const DOC_MIME_TYPES = [
+  'application/pdf',
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+];
+const isDocFile = (f: File | null | undefined): boolean =>
+  !!f && (DOC_EXT_RE.test(f.name) || DOC_MIME_TYPES.includes(f.type));
+
 const WEEKDAYS = '日一二三四五六';
 
 /** Local calendar date key 'YYYY-MM-DD' of a Date. */
@@ -397,23 +410,22 @@ export function Chat() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const isPdf = file.type === 'application/pdf';
-    // Validate type
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-    if (!allowed.includes(file.type)) {
-      alert('Please select a JPEG, PNG, or WebP image, or a PDF statement.');
+    const isDoc = isDocFile(file);
+    const isImage = ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
+    if (!isDoc && !isImage) {
+      alert('Please select a JPEG, PNG, or WebP image, or a PDF/CSV/Excel bill file.');
       return;
     }
 
-    // Validate size (images 10 MB, PDFs 20 MB)
-    const maxBytes = (isPdf ? 20 : 10) * 1024 * 1024;
+    // Validate size (images 10 MB, documents 20 MB)
+    const maxBytes = (isDoc ? 20 : 10) * 1024 * 1024;
     if (file.size > maxBytes) {
-      alert(isPdf ? 'PDF must be smaller than 20 MB.' : 'Image must be smaller than 10 MB.');
+      alert(isDoc ? 'File must be smaller than 20 MB.' : 'Image must be smaller than 10 MB.');
       return;
     }
 
     setSelectedFile(file);
-    if (isPdf) {
+    if (isDoc) {
       setImagePreview(null);   // no local preview — composer renders a chip
     } else {
       const reader = new FileReader();
@@ -455,13 +467,13 @@ export function Chat() {
 
     // Capture image data URL before clearing state
     const captureImageUrl = imagePreview;
-    const sendingPdf = selectedFile?.type === 'application/pdf';
+    const sendingDoc = isDocFile(selectedFile);
 
     // Optimistically add the user message
     const userMessage: Message = {
       id: generateId(),
       role: 'user',
-      content: text || (sendingPdf ? '(sent a PDF)' : '(sent an image)'),
+      content: text || (sendingDoc ? '(sent a file)' : '(sent an image)'),
       timestamp: Date.now(),
       imageUrl: captureImageUrl ?? undefined,
     };
@@ -514,8 +526,8 @@ export function Chat() {
       const res = await api.post<ChatResponse>('/agent/chat', {
         text: text || '',
         user_id: userId,
-        image_path: sendingPdf ? undefined : imagePath,
-        file_path: sendingPdf ? imagePath : undefined,
+        image_path: sendingDoc ? undefined : imagePath,
+        file_path: sendingDoc ? imagePath : undefined,
         tz_offset: TZ_OFFSET, // receipt-printed local times → stored as UTC
       });
 
@@ -859,18 +871,18 @@ export function Chat() {
                             : 'bg-surface-muted text-gray-200 rounded-bl-md',
                         )}
                       >
-                        {/* Image attachment — thumbnail, click for full size */}
-                        {msg.imageUrl && msg.imageUrl.endsWith('.pdf') ? (
+                        {/* Document attachment — PDF/CSV/Excel chip, click opens */}
+                        {msg.imageUrl && DOC_EXT_RE.test(msg.imageUrl) ? (
                           <div className="mb-2">
                             <a
-                              href={msg.imageUrl}
+                              href={msg.imageUrl.endsWith('.pdf') ? msg.imageUrl : `${msg.imageUrl}?download=1`}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface-light text-sm hover:bg-surface-hover transition-colors"
                             >
-                              <span>📄</span>
-                              <span className="text-blue-400">月结单 PDF</span>
-                              <span className="text-xs text-gray-400">点击打开</span>
+                              <span>{msg.imageUrl.endsWith('.pdf') ? '📄' : '📊'}</span>
+                              <span className="text-blue-400">{msg.imageUrl.endsWith('.pdf') ? '月结单 PDF' : '账单文件'}</span>
+                              <span className="text-xs text-gray-400">{msg.imageUrl.endsWith('.pdf') ? '点击打开' : '点击下载'}</span>
                             </a>
                           </div>
                         ) : msg.imageUrl && (
@@ -1008,8 +1020,8 @@ export function Chat() {
           </div>
         )}
 
-        {/* Attachment preview bar (image thumbnail or PDF chip) */}
-        {(imagePreview || selectedFile?.type === 'application/pdf') && (
+        {/* Attachment preview bar (image thumbnail or document chip) */}
+        {(imagePreview || isDocFile(selectedFile)) && (
           <div className="flex items-center gap-2.5 bg-surface-light border border-border rounded-lg p-2 animate-in fade-in">
             {imagePreview ? (
               <img
@@ -1018,7 +1030,7 @@ export function Chat() {
                 className="h-11 w-11 rounded-md object-cover border border-border flex-shrink-0"
               />
             ) : (
-              <span className="h-11 w-11 rounded-md border border-border bg-surface flex items-center justify-center flex-shrink-0">📄</span>
+              <span className="h-11 w-11 rounded-md border border-border bg-surface flex items-center justify-center flex-shrink-0">{selectedFile && (selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name)) ? '📄' : '📊'}</span>
             )}
             <span className="text-xs text-gray-400 truncate flex-1">
               {selectedFile?.name}
@@ -1071,15 +1083,15 @@ export function Chat() {
                 ? 'text-gray-700 cursor-not-allowed'
                 : 'text-gray-500 hover:text-blue-400 hover:bg-surface-muted',
             )}
-            title="Attach image (JPEG, PNG, WebP)"
-            aria-label="Attach image"
+            title="Attach image or bill file"
+            aria-label="Attach image or bill file"
           >
             <Paperclip className="w-4 h-4" />
           </button>
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp,application/pdf"
+            accept="image/jpeg,image/png,image/webp,application/pdf,.csv,.xlsx,.xls"
             onChange={handleFileSelect}
             className="hidden"
           />

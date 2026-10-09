@@ -394,6 +394,58 @@ describe('Chat PDF upload (statement reconcile)', () => {
   });
 });
 
+describe('Chat CSV upload (ledger import)', () => {
+  const csvUpload = {
+    path: '/srv/uploads/csv1001.csv',
+    filename: 'csv1001.csv',
+    url: '/api/v1/upload/csv1001.csv',
+  };
+
+  async function sendCsv(calls: RecordedCall[]) {
+    const { container } = render(
+      <AuthProvider>
+        <Chat />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/agent/history?'))).toBe(true));
+
+    const fileInput = container.querySelector('input[type="file"]')!;
+    // browsers send an empty MIME for CSVs — extension is the signal
+    fireEvent.change(fileInput, {
+      target: { files: [new File(['时间,金额\n'], 'bill.csv', { type: '' })] },
+    });
+
+    await screen.findByText('bill.csv');
+    expect(container.querySelector('img[alt="Preview"]')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Send message'));
+  }
+
+  it('sends file_path (not image_path) to the agent', async () => {
+    const calls = installFetchStub([], [], [], undefined, csvUpload);
+    await sendCsv(calls);
+
+    const chat = await waitFor(() => {
+      const c = calls.find((c) => c.url.includes('/agent/chat'));
+      expect(c).toBeDefined();
+      return c!;
+    });
+    const body = JSON.parse(String(chat.init.body));
+    expect(body.file_path).toBe('/srv/uploads/csv1001.csv');
+    expect(body.image_path).toBeUndefined();
+  });
+
+  it('renders the sent CSV as a 账单文件 chip linking to the file', async () => {
+    const calls = installFetchStub([], [], [], undefined, csvUpload);
+    await sendCsv(calls);
+
+    const chip = await screen.findByText('账单文件');
+    const link = chip.closest('a')!;
+    expect(link.getAttribute('href')).toBe('/api/v1/upload/csv1001.csv?download=1');
+    expect(link.getAttribute('target')).toBe('_blank');
+  });
+});
+
 describe('Chat data refresh (keep-alive pages)', () => {
   /**
    * Kept-alive nav pages never remount on switches, so invalidation is the
