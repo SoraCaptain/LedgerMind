@@ -8,6 +8,7 @@ from app.agent.graphs.extractors import (
     _resolve_period_fields,
     _resolve_single_date,
     extract_slots,
+    period_is_vague,
     sanitize_budget_period,
     sanitize_date_fields,
 )
@@ -69,6 +70,15 @@ class TestPeriodRules:
     def test_bare_month_future_is_last_year(self):
         assert _resolve_period_fields("11月汇总", TODAY) == {"type": "monthly", "period": "202511"}
 
+    def test_range_to_now(self):
+        # 反问文案自己建议的答案格式，必须能确定性解析
+        assert _resolve_period_fields("8月20日到今天", TODAY) == {
+            "type": "custom", "start_date": "2026-08-20", "end_date": "2026-10-08"}
+        assert _resolve_period_fields("9月1日至今", TODAY) == {
+            "type": "custom", "start_date": "2026-09-01", "end_date": "2026-10-08"}
+        assert _resolve_period_fields("从12月20日到今天", TODAY) == {
+            "type": "custom", "start_date": "2025-12-20", "end_date": "2026-10-08"}
+
     def test_explicit_date_range(self):
         assert _resolve_period_fields("8月20日到9月5日的开销", TODAY) == {
             "type": "custom", "start_date": "2026-08-20", "end_date": "2026-09-05"}
@@ -81,6 +91,53 @@ class TestPeriodRules:
         assert _resolve_period_fields("下个月预算", TODAY) == {
             "type": "monthly", "period": nm.strftime("%Y%m")}
 
+    def test_duration_months(self):
+        assert _resolve_period_fields("近三个月花了多少", TODAY) == {
+            "type": "custom", "start_date": "2026-08-01", "end_date": "2026-10-08"}
+        assert _resolve_period_fields("最近6个月", TODAY) == {
+            "type": "custom", "start_date": "2026-05-01", "end_date": "2026-10-08"}
+        assert _resolve_period_fields("半年报告", TODAY) == {
+            "type": "custom", "start_date": "2026-05-01", "end_date": "2026-10-08"}
+
+    def test_duration_days_weeks(self):
+        assert _resolve_period_fields("最近30天", TODAY) == {
+            "type": "custom", "start_date": "2026-09-09", "end_date": "2026-10-08"}
+        assert _resolve_period_fields("近两周", TODAY) == {
+            "type": "custom", "start_date": "2026-09-25", "end_date": "2026-10-08"}
+
+    def test_duration_does_not_swallow_calendar_forms(self):
+        # 「12月」是日历月不是时长；「2025年」是年份不是窗口；「3天前」是时点
+        assert _resolve_period_fields("12月账单", TODAY) == {"type": "monthly", "period": "202512"}
+        assert _resolve_period_fields("2025年的报告", TODAY) == {"type": "annual", "period": "2025"}
+        assert _resolve_period_fields("3天前的开销", TODAY) == {}
+        assert _resolve_period_fields("两个月前的报告", TODAY) == {}
+
+    def test_this_year(self):
+        assert _resolve_period_fields("今年的报告", TODAY) == {"type": "annual", "period": "2026"}
+
+    def test_xiangmu_qianqi_is_not_current(self):
+        # 「项目前期」内含子串「目前」，必须不触发
+        assert _resolve_period_fields("项目前期的开销", TODAY) == {}
+
+
+class TestVaguePeriodWords:
+    """裸「目前/最近」无具体范围 → 节点反问；带任何具体 token 则不反问。"""
+
+    def test_vague(self):
+        assert period_is_vague("目前花了多少")
+        assert period_is_vague("最近的报告")
+        assert period_is_vague("最近收支怎么样")
+
+    def test_concrete_ranges_do_not_ask(self):
+        assert not period_is_vague("近三个月花了多少")
+        assert not period_is_vague("最近30天")
+        assert not period_is_vague("最近三周")
+        assert not period_is_vague("本月汇总")
+        assert not period_is_vague("目前这个月")
+
+    def test_xiangmu_qianqi_is_not_vague(self):
+        assert not period_is_vague("项目前期的开销")
+
 
 class TestLeakedSlotSanitization:
     """Router leaks fat-intent slots against instructions — deterministic rules
@@ -92,6 +149,23 @@ class TestLeakedSlotSanitization:
         past = "202609" if date.today().month > 9 else "202509"
         assert data == {"period": past, "type": "monthly"}
 
+    def test_sanitize_report_summary_duration(self):
+        data = {"period": "month"}
+        sanitize_date_fields("report_summary", "近三个月花了多少", data)
+        assert data["period"] == "3m"
+        data = {"period": "3m"}
+        sanitize_date_fields("report_summary", "最近三个月", data)
+        assert data["period"] == "3m"
+        data = {}
+        sanitize_date_fields("report_summary", "近一个月花销", data)
+        assert data["period"] == "month"
+        data = {}
+        sanitize_date_fields("report_summary", "近一天", data)
+        assert data["period"] == "today"
+        data = {}
+        sanitize_date_fields("report_summary", "最近一年", data)
+        assert data["period"] == "year"
+
     def test_sanitize_budget_period(self):
         data = {"period": "202509"}
         sanitize_budget_period("9月的预算执行情况", data)
@@ -101,6 +175,12 @@ class TestLeakedSlotSanitization:
         sanitize_budget_period("下个月预算8000", data2)
         nm = ((date.today().replace(day=28) + timedelta(days=5)).replace(day=1)).strftime("%Y%m")
         assert data2["period"] == nm
+
+    def test_sanitize_budget_period_skips_annual(self):
+        # 今年/去年 → annual "2026"，写进 YYYYMM 字段就是脏行
+        data = {"period": "202610"}
+        sanitize_budget_period("今年的预算", data)
+        assert data["period"] == "202610"
 
 
 class _FakeLLM:

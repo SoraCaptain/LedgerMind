@@ -52,6 +52,8 @@ LAST_MONTH_YM = (TODAY.replace(day=1) - timedelta(days=1)).strftime("%Y%m")
 NEXT_MONTH_YM = ((TODAY.replace(day=28) + timedelta(days=5)).replace(day=1)).strftime("%Y%m")
 LAST_YEAR = str(TODAY.year - 1)
 RANGE_YEAR = TODAY.year if TODAY.month > 9 else TODAY.year - 1  # "8月20日到9月5日" year
+M3_START = (((TODAY.replace(day=1) - timedelta(days=1)).replace(day=1)
+             - timedelta(days=1)).replace(day=1)).isoformat()  # 近三个月窗口起点
 
 
 # ── lenient checkers ────────────────────────────────────────────────
@@ -109,6 +111,10 @@ CASES = [
                ("account", lambda v: has(v, "汇丰"))]),
     D(id="month-summary", text="本月汇总", intent="report_summary",
        fields=[("period", lambda v: v == "month")]),
+    D(id="cur-summary-3m", text="近三个月花了多少", intent="report_period",
+       fields=[("type", lambda v: v == "custom"),
+               ("start_date", lambda v: str(v) == M3_START)]),
+    D(id="cur-summary-vague", text="目前花了多少", intent="report_summary", fields=[]),
     D(id="recent-5", text="最近5笔", intent="query_transactions",
        fields=[("limit", lambda v: num_close(v, 5, 0.5))]),
     D(id="qtx-top2-spend", text="消费最高的两笔是？", intent="query_transactions",

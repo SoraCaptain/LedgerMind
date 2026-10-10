@@ -39,6 +39,7 @@ def _cleanup():
                 "基线餐", "本月餐", "基线行", "本月行",
                 "区间内上月", "区间内本月", "区间前", "区间后", "年内",
                 "双月餐一", "双月餐二", "双月基", "折算餐", "摘要折算",
+                "三月内", "三月前",
             )),
         ).delete(synchronize_session=False)
         db.query(Account).filter(
@@ -334,6 +335,123 @@ async def test_report_summary_display_currency_converts(monkeypatch):
         assert "支出: 50.00 HKD" in reply
         assert "1 CNY ≈ 0.5000 HKD" in reply
         assert "CNY" not in reply.replace("1 CNY ≈", "")  # labels all switched
+    finally:
+        _cleanup()
+
+
+async def test_report_summary_3m_period():
+    """「目前」→ period=3m（近三个月＝上上月1号起）：窗口内计入，窗口外排除，
+    回复带「近三个月」标签而非裸数字。"""
+    from app.agent.graphs.nodes.reports import report_summary_node
+
+    _cleanup()
+    now = datetime.utcnow()
+    month1 = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    m2_start = ((month1 - timedelta(days=1)).replace(day=1) - timedelta(days=1)).replace(day=1)
+    _seed([
+        ("洞察饮食", "三月内", Decimal("100"), m2_start + timedelta(days=1)),
+        ("洞察交通", "三月前", Decimal("999"), m2_start - timedelta(days=5)),
+    ])
+
+    try:
+        result = await report_summary_node(_report_state(preliminary_data={"period": "3m"}))
+        reply = result["reply"]
+        assert "近三个月" in reply
+        assert "999" not in reply   # 上上月1号之前的交易不得计入
+        assert "100.00" in reply
+    finally:
+        _cleanup()
+
+
+async def test_report_summary_vague_asks():
+    """裸「目前/最近」→ HITL 反问具体范围；已抽的其他字段随 pending 保留。"""
+    from app.agent.graphs.nodes.reports import report_summary_node
+
+    _cleanup()
+    try:
+        result = await report_summary_node(_report_state(
+            text="目前花了多少",
+            preliminary_data={"period": "month", "display_currency": "JPY"},
+        ))
+        assert result.get("pending_interrupt_reason")
+        assert result["intent"] == "report_summary"
+        values = {o["value"] for o in result["interrupt_payload"]["options"]}
+        assert values == {"近三个月", "本月", "上个月", "今年"}
+        assert result["preliminary_data"]["display_currency"] == "JPY"
+    finally:
+        _cleanup()
+
+
+async def test_report_summary_vague_answer_defaults_3m():
+    """反问后回答仍模糊（问过一次不再问）→ 兑现为近三个月。"""
+    from app.agent.graphs.nodes.reports import report_summary_node
+
+    _cleanup()
+    now = datetime.utcnow()
+    month1 = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    m2_start = ((month1 - timedelta(days=1)).replace(day=1) - timedelta(days=1)).replace(day=1)
+    _seed([
+        ("洞察饮食", "三月内", Decimal("100"), m2_start + timedelta(days=1)),
+        ("洞察交通", "三月前", Decimal("999"), m2_start - timedelta(days=5)),
+    ])
+
+    try:
+        result = await report_summary_node(_report_state(
+            text="就最近吧",
+            pending_question="「目前/最近」具体指哪个时间范围？",
+        ))
+        assert not result.get("pending_interrupt_reason")
+        assert "近三个月" in result["reply"]
+        assert "999" not in result["reply"]
+    finally:
+        _cleanup()
+
+
+async def test_report_summary_delegates_unreachable_answer():
+    """反问后用户答「上个月」— summary 枚举表达不了 → 委派 period 节点出月报。"""
+    from app.agent.graphs.nodes.reports import report_summary_node
+
+    _cleanup()
+    try:
+        result = await report_summary_node(_report_state(
+            text="上个月",
+            pending_question="「目前/最近」具体指哪个时间范围？",
+        ))
+        reply = result["reply"]
+        last = (datetime.utcnow().replace(day=1) - timedelta(days=1))
+        assert f"{last.year}年{last.month}月 账单报告" in reply  # period-node title, not summary
+    finally:
+        _cleanup()
+
+
+async def test_report_summary_vague_unrelated_new_topic_asks_again():
+    """pending 窗口内 gate 判为无关的新 vague 消息（answers_pending=False）
+    是新话题——重新反问，不静默兑成 3m 默认。"""
+    from app.agent.graphs.nodes.reports import report_summary_node
+
+    _cleanup()
+    try:
+        result = await report_summary_node(_report_state(
+            text="最近花了多少",
+            pending_question="这笔的金额是多少？",
+            answers_pending=False,
+        ))
+        assert result.get("pending_interrupt_reason")
+    finally:
+        _cleanup()
+
+
+async def test_report_period_vague_asks():
+    from app.agent.graphs.nodes.reports import report_period_node
+
+    _cleanup()
+    try:
+        result = await report_period_node(_report_state(
+            text="最近的报告",
+            preliminary_data={"period": None, "type": None},
+        ))
+        assert result.get("pending_interrupt_reason")
+        assert result["intent"] == "report_period"
     finally:
         _cleanup()
 

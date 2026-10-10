@@ -3,10 +3,16 @@
 import json
 from calendar import monthrange
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func
 
+from app.agent.graphs.extractors import (
+    _months_back_start,
+    _resolve_duration_window,
+    _resolve_period_fields,
+    period_is_vague,
+)
 from app.agent.graphs.resolvers import _resolve_ledger
 from app.agent.graphs.nodes.transactions import _user_ledgers
 from app.agent.graphs.utils import _CURRENCY_ALIASES
@@ -25,6 +31,47 @@ from app.services.exchange_rate import get_rate
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
+
+# Quick options for the vague-period (目前/最近) clarify. Typing any concrete
+# range stays available; enum-unreachable answers (上个月/8月/起止日) are
+# delegated by the summary node to report_period_node.
+_PERIOD_CLARIFY_OPTIONS = [
+    {"label": "近三个月", "value": "近三个月"},
+    {"label": "本月", "value": "本月"},
+    {"label": "上个月", "value": "上个月"},
+    {"label": "今年", "value": "今年"},
+]
+
+
+def _vague_period_result(intent: str, data: dict) -> dict:
+    return {
+        "intent": intent,
+        "preliminary_data": data,
+        "pending_interrupt_reason": (
+            "「目前/最近」具体指哪个时间范围？也可以直接说，如「上个月」「8月」或「8月20日到今天」。"
+        ),
+        "interrupt_payload": {"options": _PERIOD_CLARIFY_OPTIONS},
+    }
+
+
+def _summary_expressible(r: dict, today: date) -> bool:
+    """Can the summary period enum (today/week/month/year/3m) render this
+    deterministic window exactly? False → delegate to report_period_node."""
+    t = r.get("type")
+    if not t:
+        return True
+    if t == "monthly":
+        return str(r.get("period")) == today.strftime("%Y%m")
+    if t == "annual":
+        return str(r.get("period")) == str(today.year)
+    if r.get("end_date") != today.isoformat():
+        return False
+    return r.get("start_date") in {
+        today.isoformat(),                          # today
+        today.replace(day=1).isoformat(),           # month
+        _months_back_start(today, 3).isoformat(),   # 3m
+        today.replace(month=1, day=1).isoformat(),  # year
+    }
 
 
 def _resolve_report_ledger(state: LedgerGraphState, data: dict) -> tuple[dict | None, str]:
@@ -132,12 +179,31 @@ def _delta_note(amt: float, avg: float) -> str:
 
 async def report_summary_node(state: LedgerGraphState) -> dict:
     data = state.get("preliminary_data", {})
+    text = state.get("text") or ""
+    today = date.today()
+    if period_is_vague(text):
+        # answers_pending=False → gate judged this an unrelated new topic:
+        # ask again rather than silently cashing it in as the 3m default
+        resuming = state.get("pending_question") and state.get("answers_pending") is not False
+        if resuming:
+            data["period"] = "3m"  # asked once, answer still vague — documented default
+        else:
+            return _vague_period_result("report_summary", data)
+    else:
+        r = _resolve_period_fields(text, today)
+        if not _summary_expressible(r, today):
+            data.update(r)
+            return await report_period_node({**state, "preliminary_data": data})
 
     period = data.get("period", "month")
     now = datetime.utcnow()
+    month1 = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    # 近三个月：上上月1号起（本月 + 前两个月起始，对齐月度口径）
+    month3 = ((month1 - timedelta(days=1)).replace(day=1) - timedelta(days=1)).replace(day=1)
     starts = {"today": now.replace(hour=0,minute=0,second=0,microsecond=0),
               "week": (now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0),
-              "month": now.replace(day=1,hour=0,minute=0,second=0,microsecond=0),
+              "month": month1,
+              "3m": month3,
               "year": now.replace(month=1,day=1,hour=0,minute=0,second=0,microsecond=0)}
     start = starts.get(period)
 
@@ -176,7 +242,7 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
         txs = q.all()
         inc = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.income)
         exp = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.expense)
-        labels = {"today":"今日","week":"本周","month":"本月","year":"今年","all":"全部"}
+        labels = {"today":"今日","week":"本周","month":"本月","year":"今年","3m":"近三个月","all":"全部"}
         lc = display_cur
         off_note = ""
         if not include_off_book:
@@ -254,6 +320,13 @@ def _display_fx(data: dict, ledger_currency: str | None) -> tuple[str, float]:
 
 async def report_period_node(state: LedgerGraphState) -> dict:
     data = state.get("preliminary_data", {})
+    text = state.get("text") or ""
+    if period_is_vague(text):
+        resuming = state.get("pending_question") and state.get("answers_pending") is not False
+        if resuming:
+            data.update(_resolve_duration_window("近三个月", date.today()))
+        else:
+            return _vague_period_result("report_period", data)
 
     period = data.get("period") or datetime.utcnow().strftime("%Y%m")
     report_type = data.get("type") or "monthly"

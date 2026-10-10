@@ -76,8 +76,78 @@ def _resolve_single_date(text: str, today: date) -> date | None:
 
 _RANGE_RE = re.compile(
     r"(?:(20\d{2})\s*年)?(\d{1,2})月(\d{1,2})[日号]?\s*(?:到|至|—|-|~)\s*(?:(20\d{2})\s*年)?(\d{1,2})月(\d{1,2})[日号]?")
+# 「8月20日到今天/至今」— relative end the clarify message itself suggests
+_RANGE_TO_NOW_RE = re.compile(
+    r"(?:从|自)?\s*(?:(20\d{2})\s*年)?(\d{1,2})月(\d{1,2})[日号]?\s*(?:到|至|—|-|~)?\s*(?:今天|至今)")
 _MONTH_RE = re.compile(r"(\d{1,2})月(?!\d{1,2}[日号])")
 _YEAR_RE = re.compile(r"(20\d{2})\s*年")
+
+# Vague time words with no concrete range — report nodes clarify (HITL)
+# instead of guessing; (?<!项) keeps 项目前期 out.
+_VAGUE_TIME_RE = re.compile(r"(?<!项)(?:目前|最近)")
+_CONCRETE_TIME_RE = re.compile(
+    r"今天|今日|昨|前天|本周|这周|上周|上上周|下周|本月|这个月|这月|上月|上个月|下月|下个月|今年|去年|明年|"
+    r"\d+\s*(?:天|周|个?月|年|[日号])|"
+    r"[一二两三四五六七八九十半]+\s*(?:个月|周|天|年)")
+
+
+def period_is_vague(text: str) -> bool:
+    """Bare 目前/最近 with no concrete range anywhere — report nodes must
+    ask back rather than silently pick a window."""
+    return bool(_VAGUE_TIME_RE.search(text)) and not _CONCRETE_TIME_RE.search(text)
+
+
+_CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _cn_num(s: str) -> int | None:
+    if s.isdigit():
+        return int(s)
+    if "十" not in s:
+        return _CN_DIGITS.get(s)
+    tens, _, ones = s.partition("十")
+    if (tens and tens not in _CN_DIGITS) or (ones and ones not in _CN_DIGITS):
+        return None
+    return (_CN_DIGITS.get(tens, 1) if tens else 1) * 10 + (_CN_DIGITS.get(ones, 0) if ones else 0)
+
+
+# 个月 requires the 个 so a bare 「12月」 stays a calendar month;
+# (?!前) keeps 「3天前」 a point-in-time, not a window.
+_DUR_RE = re.compile(r"(?:最?近)?的?\s*([一二两三四五六七八九十\d]+|半)\s*(个月|天|周|年)(?!前)")
+
+
+def _months_back_start(today: date, n: int) -> date:
+    """1st day of the month n-1 months before today's (n=1 → 本月1号)."""
+    d = today.replace(day=1)
+    for _ in range(n - 1):
+        d = (d - timedelta(days=1)).replace(day=1)
+    return d
+
+
+def _resolve_duration_window(text: str, today: date) -> dict:
+    """「近/最近N个月|N天|N周|N年|半年|半个月」→ custom window ending today."""
+    m = _DUR_RE.search(text)
+    if not m:
+        return {}
+    raw, unit = m.group(1), m.group(2)
+    if raw == "半":
+        start = _months_back_start(today, 6) if unit == "年" else today - timedelta(days=14)
+        return {"type": "custom", "start_date": start.isoformat(), "end_date": today.isoformat()}
+    n = _cn_num(raw)
+    if n is None or n < 1:
+        return {}
+    if "月" in unit:
+        start = _months_back_start(today, n)
+    elif "年" in unit:
+        if n > 10:  # a 4-digit year like 2025年 belongs to _YEAR_RE, not a window
+            return {}
+        start = _months_back_start(today, n * 12)
+    elif "天" in unit:
+        start = today - timedelta(days=n - 1)
+    else:
+        start = today - timedelta(days=7 * n - 1)
+    return {"type": "custom", "start_date": start.isoformat(), "end_date": today.isoformat()}
 
 
 def _resolve_period_fields(text: str, today: date) -> dict:
@@ -87,6 +157,18 @@ def _resolve_period_fields(text: str, today: date) -> dict:
     m = re.search(r"(20\d{2})\s*年\s*(\d{1,2})月(?!\d{1,2}[日号])", text)
     if m and 1 <= int(m.group(2)) <= 12:
         return {"type": "monthly", "period": f"{int(m.group(1))}{int(m.group(2)):02d}"}
+    r = _resolve_duration_window(text, today)
+    if r:
+        return r
+    m = _RANGE_TO_NOW_RE.search(text)
+    if m:
+        y = int(m.group(1)) if m.group(1) else today.year
+        start = _safe_date(y, int(m.group(2)), int(m.group(3)))
+        if start and start > today:  # 「12月20日到今天」 said in January
+            start = _shift_year(start, -1)
+        if start and start <= today:
+            return {"type": "custom", "start_date": start.isoformat(), "end_date": today.isoformat()}
+        return {}
     m = _RANGE_RE.search(text)
     if m:
         y = today.year
@@ -122,6 +204,8 @@ def _resolve_period_fields(text: str, today: date) -> dict:
         if 1 <= mo <= 12:
             y = today.year - 1 if "去年" in text or today.month <= mo else today.year
             return {"type": "monthly", "period": f"{y}{mo:02d}"}
+    if "今年" in text:  # bare 今年 with no month anywhere
+        return {"type": "annual", "period": str(today.year)}
     if "去年" in text:  # bare 去年 with no month anywhere
         return {"type": "annual", "period": str(today.year - 1)}
     if "月" not in text:  # explicit year, no month anywhere → annual
@@ -138,6 +222,22 @@ def _apply_date_rules(intent: str, text: str, data: dict, today: date) -> None:
             data["date"] = d.isoformat()
     elif intent == "report_period":
         data.update(_resolve_period_fields(text, today))
+    elif intent == "report_summary":
+        # only windows the period enum can express exactly; everything else
+        # (近两个月、近30天…) stays with the LLM or delegates to report_period
+        m = _DUR_RE.search(text)
+        if not m:
+            return
+        n = _cn_num(m.group(1))
+        unit = m.group(2)
+        if n == 1 and "月" in unit:
+            data["period"] = "month"
+        elif n == 1 and "天" in unit:
+            data["period"] = "today"
+        elif n == 1 and "年" in unit:
+            data["period"] = "year"
+        elif n == 3 and "月" in unit:
+            data["period"] = "3m"
 
 
 def sanitize_date_fields(intent: str, text: str, data: dict) -> None:
@@ -147,9 +247,10 @@ def sanitize_date_fields(intent: str, text: str, data: dict) -> None:
 
 
 def sanitize_budget_period(text: str, data: dict) -> None:
-    """Period-only sanitization for the thin budget intents (YYYYMM fields)."""
+    """Period-only sanitization for the thin budget intents (YYYYMM fields).
+    Annual results (今年/去年 → "2026") must never leak into a YYYYMM slot."""
     r = _resolve_period_fields(text, date.today())
-    if r.get("period"):
+    if r.get("type") == "monthly":
         data["period"] = r["period"]
 
 
@@ -273,9 +374,9 @@ _QUERY_TX = """你是交易查询参数抽取模块。今天是 {today}。
 _REPORT_SUMMARY = """你是当前时段汇总参数抽取模块。今天是 {today}。
 对话历史：{history}
 {resume_context}
-严格输出 JSON：{{"period":"today|week|month|year","display_currency":"","target_ledger":""}}
+严格输出 JSON：{{"period":"today|week|month|year|3m","display_currency":"","target_ledger":""}}
 规则：
-- period：今天→today，本周→week，本月/这个月→month，今年→year
+- period：今天→today，本周→week，本月/这个月→month，今年→year，近三个月/最近三个月→3m
 - display_currency：「用X币统计/折算/换成X币看」的展示货币3位码（日元JPY 港币HKD 美元USD 人民币CNY 欧元EUR 英镑GBP）
 - target_ledger：「X账本/账本X」（X为账本名或货币别名）→ 填账本名。注意「用X币统计」是展示货币不是账本
 - 追问（如「换成日元看看」「那日币账本呢」）：period 继承上一轮，只更新用户本轮提及的字段"""
@@ -287,7 +388,7 @@ _REPORT_PERIOD = """你是特定时段报表参数抽取模块。今天是 {toda
 规则：
 - monthly 单月：period=YYYYMM（「上个月」→上一个月；「9月账单」→最近过去的9月）
 - annual 整年：period=YYYY（「2025年的报告」「去年」）
-- custom 起止区间：必须填 start_date/end_date（YYYY-MM-DD）。「上周」→上周一到周日；「8月20日到9月5日」按今天换算年份；模糊词取合理近似（月底≈当月20日，月初≈当月10日）
+- custom 起止区间：必须填 start_date/end_date（YYYY-MM-DD）。「上周」→上周一到周日；「8月20日到9月5日」按今天换算年份；「近/最近N个月/N天/N周/半年」→custom 按今天倒推（如近三个月→两个月前的1号）；模糊词取合理近似（月底≈当月20日，月初≈当月10日）
 - display_currency / target_ledger 规则同汇总报表：「用X币统计」→display_currency；「X账本」→target_ledger；两者可同时填
 - 若为对追问的回答：合并此前字段与本条新信息"""
 
