@@ -36,7 +36,7 @@ MATCHED = [46268.5, "商户消费", "永辉超市", "买菜", "支出", 68.12,
            "零钱", "支付成功", "4200003225202610099", "/", "/"]
 
 _ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "现金钱包", "招商银行储蓄卡", "不计入账户", "八达通 w"]
-_LEDGERS_MADE = ["第二人民币本"]
+_LEDGERS_MADE = ["第二人民币本", "旅行", "人民币日常", "人民币贷款", "港币本"]
 
 
 @pytest.fixture(autouse=True)
@@ -46,9 +46,24 @@ def upload_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
+_CATS_MADE = ["餐饮", "其它", "利息"]
+
+
 @pytest.fixture()
 def clean_db():
     yield
+    from app.models.category import Category
+    db = SessionLocal()
+    try:
+        db.query(Category).filter(Category.user_id == UID,
+                                  Category.name.in_(_CATS_MADE)).delete(synchronize_session=False)
+        test_ledger = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                              Ledger.name == "TestLedger").first()
+        if test_ledger is not None:
+            test_ledger.aliases = None   # un-persist ledger-map answers from this test
+        db.commit()
+    finally:
+        db.close()
     db = SessionLocal()
     try:
         db.query(Transaction).filter(Transaction.user_id == UID).filter(
@@ -125,6 +140,14 @@ async def _run(path, text="", **kw):
     return await import_ledger_node(_state(path, text=text, **kw))
 
 
+async def _settle_ledger(path, r, name="TestLedger"):
+    """User rule: WeChat bills always ask which ledger — answer it and
+    return whatever comes next (usually the report)."""
+    if "记到哪个账本" in (r.get("pending_interrupt_reason") or ""):
+        r = await import_ledger_node(_resume(path, r["preliminary_data"], name))
+    return r
+
+
 # ── happy path ─────────────────────────────────────────────────────────
 
 async def test_wechat_full_flow_record_and_report(clean_db, tmp_path):
@@ -134,7 +157,7 @@ async def test_wechat_full_flow_record_and_report(clean_db, tmp_path):
     _mk_txn(acc_wallet, Decimal("68.12"), "2026-09-03T12:00:00", "永辉超市")
     path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL, MATCHED])
 
-    r = await _run(path)
+    r = await _settle_ledger(path, await _run(path))
 
     # report: matched 1, missing 2 (both labels auto-resolved), neutral 1
     assert "已记录 1 笔" in r["pending_interrupt_reason"]
@@ -173,7 +196,7 @@ async def test_month_action_records_only_that_month(clean_db, tmp_path):
     aug = [46237.5, "商户消费", "八月店", "东西", "支出", 30.0,
            "零钱", "支付成功", "4200003225202610088", "/", "/"]
     path = _wechat_file(tmp_path, [CARD, aug])
-    r = await _run(path)
+    r = await _settle_ledger(path, await _run(path))
     parked = r["preliminary_data"]
     months = {m["date"][:7] for m in parked["missing"]}
     assert months == {"2026-08", "2026-10"}
@@ -203,7 +226,8 @@ async def test_last4_multi_hit_asks_then_alias_persists(clean_db, tmp_path):
     ask = r["pending_interrupt_reason"]
     assert "招商银行储蓄卡(7211)" in ask and "尾号都是" in ask
 
-    done = await import_ledger_node(_resume(path, r["preliminary_data"], f"1=招行"))
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], f"1=招行")))
     assert "招商银行储蓄卡(7211)→招行（映射）" in done["pending_interrupt_reason"]
     assert "漏记 1 笔" in done["pending_interrupt_reason"]
 
@@ -215,18 +239,18 @@ async def test_last4_multi_hit_asks_then_alias_persists(clean_db, tmp_path):
         db.close()
 
     # re-import the same file: alias + number ambiguity resolved silently
+    # (the WeChat ledger ask may still fire — that's the always-ask rule)
     again = await _run(_wechat_file(tmp_path, [CARD], name="wx2.xlsx"))
-    assert "pending_interrupt_reason" not in again or "还没对上" not in again.get(
-        "pending_interrupt_reason", "")
+    assert "还没对上" not in (again.get("pending_interrupt_reason") or "")
 
 
 async def test_create_wallet_and_skip(clean_db, tmp_path):
     path = _wechat_file(tmp_path, [WALLET_INCOME, NEUTRAL])
     r = await _run(path)
-    ask = r["pending_interrupt_reason"]
-    assert "零钱" in ask
+    assert "还没对上" in r["pending_interrupt_reason"]      # account ask (零钱+零钱通)
 
-    done = await import_ledger_node(_resume(path, r["preliminary_data"], "1=新建 2=跳过"))
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], "1=新建 2=跳过")))
     report = done["pending_interrupt_reason"]
     assert "零钱→零钱（新建）" in report
     assert "已跳过账户" in report
@@ -248,8 +272,9 @@ async def test_create_wallet_and_skip(clean_db, tmp_path):
 
 async def test_card_create_stores_last4(clean_db, tmp_path):
     path = _wechat_file(tmp_path, [CARD])
-    r = await _run(path)
-    done = await import_ledger_node(_resume(path, r["preliminary_data"], "1=新建"))
+    r = await _run(path)                       # account ask (7211 unmatched)
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], "1=新建")))   # ledger ask → report
     db = SessionLocal()
     try:
         acc = db.query(Account).filter(Account.user_id == UID,
@@ -268,7 +293,8 @@ async def test_bare_answer_for_single_question(clean_db, tmp_path):
     r = await _run(path)
     assert "还没对上" in r["pending_interrupt_reason"]
 
-    done = await import_ledger_node(_resume(path, r["preliminary_data"], "现金钱包"))
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], "现金钱包")))
     assert "零钱→现金钱包（映射）" in done["pending_interrupt_reason"]
 
 
@@ -277,16 +303,19 @@ async def test_give_up_after_three_rounds_lists_unaccounted(clean_db, tmp_path):
     r = await _run(path)
     # resume with asked_count beyond threshold and a non-answer
     done = await import_ledger_node(_resume(path, r["preliminary_data"], "不知道", asked=4))
-    report = done["pending_interrupt_reason"] if "pending_interrupt_reason" in done \
-        else done.get("reply", "")
-    assert "账户未映射" in report
+    if "记到哪个账本" in (done.get("pending_interrupt_reason") or ""):
+        done = await import_ledger_node(_resume(path, done["preliminary_data"], "x", asked=4))
+    report = done.get("pending_interrupt_reason") or done.get("reply", "")
+    # account round gave up (账户未映射 on the report) OR the ledger round
+    # hit its own give-up reply — both are past-threshold surrenders
+    assert "账户未映射" in report or "还是没对上账本" in report
 
 
 async def test_offbook_label_prefers_offbook_account(clean_db, tmp_path):
     _mk_account("不计入账户", off_book=True)
     path = _wechat_file(tmp_path, [[46300.5, "商户消费", "公司代付", "团建", "支出", 100.0,
                                 "不计入账户", "支付成功", "4200003225202610055", "/", "/"]])
-    r = await _run(path)
+    r = await _settle_ledger(path, await _run(path))
     assert "不计入账户→不计入账户（自动）" in r["pending_interrupt_reason"]
 
 
@@ -325,7 +354,7 @@ async def test_fix_amount_and_fill_merchant(clean_db, tmp_path):
     _mk_txn(acc_wallet, Decimal("68.12"), "2026-09-03T12:00:00", "")
     path = _wechat_file(tmp_path, [CARD, MATCHED])
 
-    r = await _run(path)
+    r = await _settle_ledger(path, await _run(path))
     report = r["pending_interrupt_reason"]
     assert "疑似记错 1 笔" in report
     parked = r["preliminary_data"]
@@ -351,7 +380,7 @@ async def test_fix_amount_and_fill_merchant(clean_db, tmp_path):
 async def test_ignore_mix_guard_and_plain_ignore(clean_db, tmp_path):
     _mk_account("招行", number="00007211")
     path = _wechat_file(tmp_path, [CARD])
-    r = await _run(path)
+    r = await _settle_ledger(path, await _run(path))
     parked = r["preliminary_data"]
     mix = await import_ledger_node(_resume(path, parked, "1 忽略"))
     assert "不能与其他操作混用" in mix["pending_interrupt_reason"]
@@ -373,7 +402,7 @@ def _mock_llm(mapping: dict):
 GENERIC_MAP = {
     "date_col": 0, "amount_col": 1, "direction_col": 2,
     "direction_map": {"支出": "expense", "收入": "income"},
-    "account_col": 4, "currency_col": 6, "category_col": 3,
+    "account_col": 4, "currency_col": 6, "category_col": 3, "ledger_col": 5,
     "merchant_col": None, "title_col": None, "notes_col": 7, "date_format": None,
 }
 
@@ -389,13 +418,26 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
     p.write_text(csv_text, encoding="utf-8")
 
     r = await _run(str(p))
+    # category column present (交通) but no same-name category → confirm round
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
     assert "疑似漏记 1 笔" in r["pending_interrupt_reason"]
     parked = r["preliminary_data"]
     item = parked["missing"][0]
     assert item["txn_dt"] == "2026-09-25T20:30:46"
+    assert item["category"] == "交通"
 
     done = await import_ledger_node(_resume(str(p), parked, "1"))
-    assert "已补记 1 笔" in done["reply"]
+    out = done.get("reply") or done["pending_interrupt_reason"]
+    assert "已补记 1 笔" in out
+    db = SessionLocal()
+    try:
+        tx = db.query(Transaction).filter(
+            Transaction.user_id == UID, Transaction.notes.like("导入对账补记%")).one()
+        assert "原账本: 人民币" in tx.notes            # source-app ledger kept
+    finally:
+        db.close()
 
 
 async def test_unknown_schema_fails_closed(clean_db, tmp_path, monkeypatch):
@@ -438,6 +480,10 @@ async def test_import_actions_round_routes_through_statement_node(clean_db, tmp_
                    "/", "已存入零钱", "1000050001202609090", "/", "/"]   # 2026-09-05
     path = _wechat_file(tmp_path, [CARD, sept_income])
     r = await parse_statement_node({"file_path": path, "text": "", "user_id": UID})
+    if "记到哪个账本" in (r.get("pending_interrupt_reason") or ""):
+        r = await parse_statement_node({
+            "file_path": path, "text": "TestLedger", "user_id": UID, "asked_count": 2,
+            "hitl_data": dict(r["preliminary_data"]), "pending_question": "q"})
     assert r.get("pending_interrupt_reason") and "疑似漏记 2 笔" in r["pending_interrupt_reason"]
     parked = r["preliminary_data"]
     assert parked["stage"] == "import_actions"
@@ -455,3 +501,442 @@ async def test_import_actions_round_routes_through_statement_node(clean_db, tmp_
         assert tx.account_id == acc
     finally:
         db.close()
+
+
+# ── category mapping (P5) ──────────────────────────────────────────────
+
+def _mk_category(name, ctype="expense"):
+    from app.models.category import Category, CategoryType
+    db = SessionLocal()
+    try:
+        cat = Category(user_id=UID, name=name, type=CategoryType(ctype))
+        db.add(cat)
+        db.commit()
+        db.refresh(cat)
+        return cat.id
+    finally:
+        db.close()
+
+
+def _cats_cleanup(names):
+    from app.models.category import Category
+    db = SessionLocal()
+    try:
+        db.query(Category).filter(Category.user_id == UID,
+                                  Category.name.in_(names)).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+CAT_CSV = (
+    "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+    "2026-09-25 20:30:46,17.1,支出,蔬菜,八达通 w,人民币,人民币,\n"
+    "2026-09-24 10:00:00,20.0,支出,水果,八达通 w,人民币,人民币,\n"
+    "2026-09-23 10:00:00,30.0,支出,餐饮,八达通 w,人民币,人民币,\n"
+    "2026-09-22 10:00:00,5.0,支出,借出,八达通 w,人民币,人民币,\n"
+)
+_CAT_MAP_LLM = {"蔬菜": "餐饮", "水果": "餐饮", "借出": None}
+
+
+def _cat_llm():
+    class _LLM:
+        async def ainvoke(self, messages):
+            is_category_call = "分类映射器" in str(messages[0].get("content", ""))
+            payload = _CAT_MAP_LLM if is_category_call else GENERIC_MAP
+            class _Resp:
+                content = json.dumps(payload, ensure_ascii=False)
+            return _Resp()
+    return _LLM()
+
+
+async def test_category_passthrough_skips_llm(clean_db, tmp_path, monkeypatch):
+    """Exact same-name categories map directly — no confirm round, no
+    category LLM call (the schema-mapping call for an unknown CSV still runs)."""
+    dining = _mk_category("餐饮")
+
+    class _SchemaOnlyLLM:
+        calls = 0
+
+        async def ainvoke(self, messages):
+            _SchemaOnlyLLM.calls += 1
+            class _Resp:
+                content = json.dumps(GENERIC_MAP, ensure_ascii=False)
+            return _Resp()
+
+    monkeypatch.setattr(li_mod, "get_text_llm",
+                        lambda temperature=0.0: _SchemaOnlyLLM())
+    p = tmp_path / "c.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,人民币,人民币,\n", encoding="utf-8")
+    _mk_account("八达通 w")
+
+    r = await _run(str(p))
+    if "源账本还没对上" in (r.get("pending_interrupt_reason") or ""):
+        r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=跳过"))
+    assert "疑似漏记 1 笔" in r["pending_interrupt_reason"]   # no category ask round
+    assert _SchemaOnlyLLM.calls == 1                          # schema only, no category call
+    parked = r["preliminary_data"]
+    assert parked["category_map"] == {"餐饮": dining}
+    assert "1 类同名直通" in r["pending_interrupt_reason"]
+
+    done = await import_ledger_node(_resume(str(p), parked, "1"))
+    db = SessionLocal()
+    try:
+        tx = db.query(Transaction).filter(Transaction.user_id == UID,
+                                          Transaction.notes.like("导入对账补记%")).one()
+        assert tx.category_id == dining
+    finally:
+        db.close()
+
+
+async def test_category_llm_proposal_confirm_and_persist(clean_db, tmp_path, monkeypatch):
+    """蔬菜/水果→餐饮 via LLM proposal; 确认 persists aliases + lands on txns;
+    re-import then passes through without asking."""
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _cat_llm())
+    dining = _mk_category("餐饮")
+    _mk_account("八达通 w")
+    p = tmp_path / "c.csv"
+    p.write_text(CAT_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "蔬菜 → 餐饮（1 笔）" in ask and "水果 → 餐饮（1 笔）" in ask
+    assert "借出 → 不映射" in ask
+    assert not any(l.startswith("餐饮") for l in ask.split("\n"))  # 直通源不进建议表
+
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
+    report = r["pending_interrupt_reason"]
+    assert "🏷 分类映射：1 类同名直通、蔬菜→餐饮、水果→餐饮" in report
+    assert "📊 源账本映射：人民币→TestLedger" in report
+    parked = r["preliminary_data"]
+    assert parked["category_map"]["借出"] is None
+
+    done = await import_ledger_node(_resume(str(p), parked, "全部补记"))
+    out = done.get("reply") or done["pending_interrupt_reason"]
+    assert "已补记 4 笔" in out
+
+    from app.models.category import Category
+    db = SessionLocal()
+    try:
+        dining_row = db.get(Category, dining)
+        assert "蔬菜" in (dining_row.aliases or []) and "水果" in (dining_row.aliases or [])
+        txs = {t.original_amount: t for t in db.query(Transaction).filter(
+            Transaction.user_id == UID, Transaction.notes.like("导入对账补记%")).all()}
+        assert txs[Decimal("17.1")].category_id == dining
+        assert "原分类: 蔬菜" in txs[Decimal("17.1")].notes   # mapping provenance kept
+        assert txs[Decimal("30.0")].category_id == dining     # 餐饮 passthrough
+        assert "原分类" not in txs[Decimal("30.0")].notes     # passthrough adds no noise
+        assert txs[Decimal("5.0")].category_id is None      # 借出 unmapped → NULL
+    finally:
+        db.close()
+
+    # re-import: aliases make 蔬菜/水果 pass through — no confirm round and
+    # no CATEGORY LLM call (the schema-mapping call for an unknown CSV reruns)
+    class _SchemaOnly:
+        async def ainvoke(self, messages):
+            if "分类映射器" in str(messages[0].get("content", "")):
+                raise AssertionError("category LLM must not re-run: alias passthrough")
+            class _Resp:
+                content = json.dumps(GENERIC_MAP, ensure_ascii=False)
+            return _Resp()
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _SchemaOnly())
+    again = await _run(str(p))
+    # 蔬菜/水果 now pass through via aliases — the confirm round only lists
+    # 借出 again (跳过/不映射 never persists, by design)
+    ask = again["pending_interrupt_reason"]
+    assert "借出 → 不映射" in ask
+    assert "蔬菜" not in ask and "水果" not in ask
+
+
+async def test_category_answer_overrides_and_alias_clash(clean_db, tmp_path, monkeypatch):
+    """Per-item answers beat suggestions; an alias already claimed by another
+    category is refused — mapping works this run, nothing silently re-bound."""
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _cat_llm())
+    dining = _mk_category("餐饮")
+    other = _mk_category("其它")
+    _mk_account("八达通 w")
+    p = tmp_path / "c.csv"
+    p.write_text(CAT_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    # proposals: 1 蔬菜→餐饮 2 水果→餐饮 3 借出→不映射
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=其它 2=跳过"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=跳过"))
+    report = r["pending_interrupt_reason"]
+    assert "蔬菜→其它" in report
+
+    from app.models.category import Category
+    db = SessionLocal()
+    try:
+        other_row = db.get(Category, other)
+        assert "蔬菜" in (other_row.aliases or [])      # 其它 claimed 蔬菜
+        dining_row = db.get(Category, dining)
+        # a second import mapping 蔬菜→餐饮 must NOT steal the claimed alias
+        assert li_mod._persist_category_alias(db, UID, "蔬菜", dining_row) is False
+        assert "蔬菜" not in (dining_row.aliases or [])
+        # same-name clash: a category literally named 水果 blocks its alias too
+        assert li_mod._persist_category_alias(db, UID, "餐饮", other_row) is False
+    finally:
+        db.close()
+
+
+async def test_category_over_threshold_unmapped_not_blocking(clean_db, tmp_path, monkeypatch):
+    """Beyond the asked threshold the confirm round gives up: proposals all
+    land unmapped and the reconcile proceeds."""
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _cat_llm())
+    _mk_category("餐饮")
+    _mk_account("八达通 w")
+    p = tmp_path / "c.csv"
+    p.write_text(CAT_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    # asked beyond threshold with a non-answer → give up, keep reconciling
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"],
+                                            "改天再说", asked=4))
+    # category round gave up; the source-ledger round is also past threshold
+    if "源账本还没对上" in (done.get("pending_interrupt_reason") or ""):
+        done = await import_ledger_node(_resume(str(p), done["preliminary_data"],
+                                                "再说", asked=4))
+    report = done.get("pending_interrupt_reason") or done.get("reply", "")
+    assert "疑似漏记 4 笔" in report
+    # gave up: unmapped sources simply carry no key
+    assert "蔬菜" not in done["preliminary_data"]["category_map"]
+
+
+async def test_category_invalid_llm_target_treated_null(clean_db, tmp_path, monkeypatch):
+    """A hallucinated target (not in the user's list / wrong type) reads as
+    no suggestion — never a KeyError or a fabricated category."""
+    class _Hallu:
+        async def ainvoke(self, messages):
+            is_category_call = "分类映射器" in str(messages[0].get("content", ""))
+            payload = ({"蔬菜": "不存在的分类", "水果": "利息", "借出": "餐饮"}
+                       if is_category_call else GENERIC_MAP)
+            class _Resp:
+                content = json.dumps(payload, ensure_ascii=False)
+            return _Resp()
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _Hallu())
+    _mk_category("餐饮")
+    _mk_category("利息", ctype="income")
+    _mk_account("八达通 w")
+    p = tmp_path / "c.csv"
+    p.write_text(CAT_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "蔬菜 → 不映射" in ask        # fabricated target → null
+    assert "水果 → 不映射" in ask        # income category for an expense source → null
+    assert "借出 → 餐饮" in ask          # valid same-type target survives
+
+
+# ── source-ledger mapping ──────────────────────────────────────────────
+
+SRC_LEDGER_CSV = (
+    "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+    "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,旅行,港币,午饭\n"
+    "2026-09-26 10:00:00,20.0,支出,餐饮,八达通 w,日常,港币,晚饭\n"
+)
+
+
+async def test_source_ledger_same_name_maps_silently(clean_db, tmp_path, monkeypatch):
+    """A source ledger with a same-name system ledger records there — no
+    ask round, no currency fallback."""
+    _mk_account("八达通 w")
+    _mk_category("餐饮")   # passthrough: keeps this test LLM-free
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    db = SessionLocal()
+    try:
+        travel = Ledger(owner_id=UID, name="旅行", currency="HKD")
+        db.add(travel)
+        db.commit()
+        db.refresh(travel)
+        travel_id = travel.id
+    finally:
+        db.close()
+    p = tmp_path / "s.csv"
+    p.write_text(SRC_LEDGER_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    # 旅行 same-name ✓; 日常 unmatched → one ask round listing only 日常
+    ask = r["pending_interrupt_reason"]
+    assert "源账本还没对上" in ask and "日常 —— 1 笔" in ask
+    assert "旅行" not in ask
+
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=跳过"))
+    report = done["pending_interrupt_reason"]
+    assert "已跳过源账本：日常" in report
+    parked = done["preliminary_data"]
+    by_note = {m["notes"]: m for m in parked["missing"]}
+    assert by_note["午饭"]["ledger_id"] == travel_id          # source ledger won
+    # 晚饭 (skipped source) falls back to currency resolution — the only
+    # HKD ledger happens to be 旅行 itself, so both land there
+    assert by_note["晚饭"]["ledger_id"] == travel_id
+
+    final = await import_ledger_node(_resume(str(p), parked, "全部补记"))
+    out = final.get("reply") or final["pending_interrupt_reason"]
+    assert "已补记 2 笔" in out
+
+
+async def test_source_ledger_create_persist_and_reimport_direct(clean_db, tmp_path, monkeypatch):
+    _mk_account("八达通 w")
+    _mk_category("餐饮")   # passthrough: keeps this test LLM-free
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    p = tmp_path / "s.csv"
+    p.write_text(SRC_LEDGER_CSV.replace(",日常,", ",旅行,"), encoding="utf-8")  # both 旅行
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "旅行 —— 2 笔" in ask
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=新建"))
+
+    db = SessionLocal()
+    try:
+        travel = db.query(Ledger).filter(Ledger.owner_id == UID,
+                                         Ledger.name == "旅行").one()
+        assert travel.currency == "HKD"                       # dominant entry currency
+        assert "旅行" in (travel.aliases or [])
+        travel_id = travel.id
+    finally:
+        db.close()
+    assert "旅行→旅行(HKD)（新建）" in r["pending_interrupt_reason"]
+    parked = r["preliminary_data"]
+    assert all(m["ledger_id"] == travel_id for m in parked["missing"])
+
+    await import_ledger_node(_resume(str(p), parked, "全部补记"))
+    # re-import: alias passthrough — no ledger ask, and everything already
+    # recorded (all matched, nothing actionable)
+    again = await _run(str(p))
+    rep = again.get("pending_interrupt_reason") or again.get("reply", "")
+    assert "源账本还没对上" not in rep
+    assert "无需补记" in rep or "已记录 2 笔" in rep
+
+
+async def test_wechat_bill_always_asks_which_cny_ledger(clean_db, tmp_path):
+    """User rule: a WeChat bill always asks which CNY ledger to import
+    into — even when only one exists, the source says nothing about it."""
+    _mk_account("零钱", atype=AccountType.wechat)
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="人民币日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    path = _wechat_file(tmp_path, [WALLET_INCOME])
+
+    r = await _run(path)
+    ask = r["pending_interrupt_reason"]
+    assert "记到哪个账本" in ask and "人民币日常" in ask
+
+    done = await import_ledger_node(_resume(path, r["preliminary_data"], "人民币日常"))
+    assert "疑似漏记 1 笔" in done["pending_interrupt_reason"]
+
+
+async def test_wechat_bill_lists_all_cny_ledgers(clean_db, tmp_path):
+    _mk_account("零钱", atype=AccountType.wechat)
+    db = SessionLocal()
+    try:
+        daily = Ledger(owner_id=UID, name="人民币日常", currency="CNY")
+        db.add(daily)
+        db.add(Ledger(owner_id=UID, name="人民币贷款", currency="CNY"))
+        db.commit()
+        db.refresh(daily)
+        daily_id = daily.id
+    finally:
+        db.close()
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME])
+    _mk_account("招行", number="00007211")
+
+    r = await _run(path)
+    ask = r["pending_interrupt_reason"]
+    assert "人民币日常" in ask and "人民币贷款" in ask
+
+    done = await import_ledger_node(_resume(path, r["preliminary_data"], "人民币日常"))
+    parked = done["preliminary_data"]
+    assert {m["ledger_id"] for m in parked["missing"]} == {daily_id}
+
+
+async def test_source_ledger_named_wechat_asks_not_default(clean_db, tmp_path, monkeypatch):
+    """A source-app ledger named 微信 goes through the normal mapping ask —
+    no silent default target."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("零钱", atype=AccountType.wechat)
+    _mk_category("餐饮")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="人民币日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    p = tmp_path / "w.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,零钱,微信,人民币,tea\n",
+                 encoding="utf-8")
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "源账本还没对上" in ask and "微信 —— 1 笔" in ask   # asks, no default
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=人民币日常"))
+    assert "微信→人民币日常(CNY)" in done["pending_interrupt_reason"]
+
+
+async def test_wechat_ledger_wrong_then_right_answer_survives(clean_db, tmp_path):
+    """Regression: the ledger-stage re-ask must carry its payload — a wrong
+    ledger name followed by the right one used to lose ALL state (fresh
+    re-parse, note swallowed, asked exhausted → import dead)."""
+    _mk_account("零钱", atype=AccountType.wechat)
+    db = SessionLocal()
+    try:
+        daily = Ledger(owner_id=UID, name="人民币日常", currency="CNY")
+        db.add(daily)
+        db.commit()
+        db.refresh(daily)
+        daily_id = daily.id
+    finally:
+        db.close()
+    path = _wechat_file(tmp_path, [WALLET_INCOME])
+
+    r = await _run(path)
+    assert "记到哪个账本" in r["pending_interrupt_reason"]
+    # wrong answer → re-ask carrying the SAME parked state
+    wrong = await import_ledger_node(_resume(path, r["preliminary_data"], "不存在的账本"))
+    assert "记到哪个账本" in wrong["pending_interrupt_reason"]
+    assert wrong["preliminary_data"].get("parse_result") is not None   # state survived
+    # correct answer lands the report with the right ledger
+    done = await import_ledger_node(_resume(path, wrong["preliminary_data"], "人民币日常"))
+    assert "疑似漏记 1 笔" in done["pending_interrupt_reason"]
+    assert done["preliminary_data"]["missing"][0]["ledger_id"] == daily_id
+
+
+async def test_ledger_map_error_retry_does_not_relist_solved(clean_db, tmp_path, monkeypatch):
+    """Regression: a partially-wrong ledger-map answer must not re-list the
+    item that succeeded — re-answering 新建 hit the ledger UNIQUE constraint."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("八达通 w")
+    _mk_category("餐饮")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="港币本", currency="HKD"))
+        db.commit()
+    finally:
+        db.close()
+    p = tmp_path / "m.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,旅行,港币,a\n"
+                 "2026-09-26 10:00:00,20.0,支出,餐饮,八达通 w,日常,港币,b\n",
+                 encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "源账本还没对上" in r["pending_interrupt_reason"]
+
+    # 旅行=新建 succeeds; 日常=坏名字 fails → retry must list ONLY 日常
+    partial = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=新建 2=坏名字"))
+    ask = partial["pending_interrupt_reason"]
+    assert "日常 —— 1 笔" in ask and "坏名字" in ask
+    assert "旅行" not in ask
+
+    fixed = await import_ledger_node(_resume(str(p), partial["preliminary_data"], "1=港币本"))
+    report = fixed["pending_interrupt_reason"]
+    assert "旅行→旅行(HKD)（新建）" in report
+    assert "日常→港币本(HKD)" in report

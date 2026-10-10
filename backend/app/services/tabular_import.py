@@ -318,7 +318,7 @@ def _parse_wechat(
 
 _SCHEMA_KEYS = (
     "date_col", "amount_col", "direction_col", "account_col", "currency_col",
-    "category_col", "merchant_col", "title_col", "notes_col",
+    "category_col", "merchant_col", "title_col", "notes_col", "ledger_col",
 )
 
 
@@ -335,7 +335,7 @@ def _validate_schema_mapping(
         if not isinstance(v, int) or not 0 <= v < n:
             return None
     for key in ("account_col", "currency_col", "category_col",
-                "merchant_col", "title_col", "notes_col"):
+                "merchant_col", "title_col", "notes_col", "ledger_col"):
         v = mapping.get(key)
         if v is not None and (not isinstance(v, int) or not 0 <= v < n):
             return None
@@ -404,6 +404,8 @@ def _parse_generic(
             if m.get("account_col") is not None else None,
             "category": (str(row[m["category_col"]]).strip() or None)
             if m.get("category_col") is not None else None,
+            "ledger": (str(row[m["ledger_col"]]).strip() or None)
+            if m.get("ledger_col") is not None else None,
             "title": title or None, "merchant": merchant or None,
         }
         entries.append(StmtEntry(

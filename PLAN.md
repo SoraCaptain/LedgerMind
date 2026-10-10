@@ -60,12 +60,16 @@
 测试：`tests/test_ledger_import_node.py` 14 例（全流程落库断言 account/ledger/category NULL/txn_date 时分秒/notes 单号尾、后四位唯一/多命中/零命中、追问语法含新建+跳过、alias 持久化重导免问、ledger 追问轮、月度语法、改A+填B（金额修正+base 联动）、忽略混用护栏、LLM 映射路径、fail-closed×2）；P1 的 3 个 stub 断言同步更新为真行为。
 验收：真实微信样本 96→95 笔端到端：5 支付账户**零追问全自动**（钱包名直配+双卡后四位），报告+全部补记 95 笔落库（时分秒保留、账户正确）。全量 829 passed。
 
-## P5 — 分类映射（1 天）
+## P5 — 分类映射 ✅（2026-10-09 完成）
 
-- [ ] 精确同名 CI 直通 → CATEGORY_MAP_PROMPT 一次建议（同 type 白名单校验，防幻觉）→ 确认轮（「确认」/`N=分类|跳过`，超限全按不映射不阻塞）
-- [ ] `categories.aliases` 持久化（冲突拒绝不静默改绑）；补记 category 落库
-测试：§12.2 分类映射全部分支。
-验收：团团样本 蔬菜/水果→餐饮 映射生效且重导直通。
+- [x] 精确同名 CI 直通（含 **alias 直通**——确认持久化后的重导免问；同 type 约束：支出源永不映到收入分类），不过 LLM 不问
+- [x] CATEGORY_MAP_PROMPT 一次建议（同 type 白名单校验，幻觉目标/类型不符 → null；**响应用 _safe_json 解析**——裸 json.loads 会被 markdown 围栏坑成全 null）
+- [x] 确认轮（「确认」/`N=分类名|跳过`/「都不映射」，asked≥3 放弃不阻塞主流程；跳过/不映射不持久化——重导时该源重新建议，预期行为）
+- [x] `categories.aliases` 持久化（同用户另一分类已占名/别名 → 拒绝不静默改绑）；补记 category_id 落库、未映射→NULL；报告 🏷 行；payload/re-park 全链携带 category_map
+测试：+5 例（直通免 LLM（schema 调用计数=1）、LLM 建议+确认持久化+重导直通+借出 NULL、逐条改写+alias 冲突拒绝、超限放弃、幻觉目标/类型不符按 null）。
+验收：真 LLM（deepseek-flash）团团 47 源分类 → 7 直通 + 33 建议（蔬菜/水果/买菜→餐饮、年终奖→工资、银行利息→利息；借出/还款保守 null）。全量 854 passed。
+- [x] **P5b 源账本映射（用户点名追加）**：Ledger.aliases 新列（migration `c3f8d2e4a9b6`，冒烟过，dev 已升）+ 同名/别名直取 → 合并追问（映射/新建[众数币种]/跳过回退币种）→ 指认持久化；币种解析降为回退路径；报告 📊/⏭️ 行；notes 原账本留档（schema 映射 +ledger_col 角色）；修复 resume 链 bug（ledger_map/币种轮 carry 缺 category_proposals:[] 导致分类轮重建重弹）。+7 例（同名直取+跳过回退、新建持久化重导直通、原分类/原账本 notes 断言、微信默认×3：账单默认落账本/源账本名微信/目标不存在回退）。**微信账单必问规则（用户定；先实现过「默认进人民币日常」，用户否决改为必问）**：wechat_bill 每次列出同币种账本问用户（唯一也问），asked 超限放弃；源账本名「微信」走常规问询。
+⚠️ 环境坑入记忆：本 shell 残留 MODEL_NAME=Qwen 覆盖 backend/.env，直调 get_text_llm 需显式 MODEL_NAME=deepseek-flash；dev postgres 已升 c3f8d2e4a9b6。
 
 ## P6 — 分块 + 月份直达 + 批量汇率（2 天）
 

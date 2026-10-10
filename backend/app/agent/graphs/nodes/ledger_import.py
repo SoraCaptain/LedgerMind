@@ -30,6 +30,7 @@ from app.agent.graphs.utils import _safe_json, merge_resume_fields
 from app.agent.local_models import get_text_llm
 from app.agent.tools.transactions_tools import _compute_base, _get_session
 from app.models.account import Account, AccountType
+from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
@@ -306,9 +307,99 @@ async def import_ledger_node(state: dict) -> dict:
             })
         # unresolved remains (gave up) → those labels' entries surface as 未核对
 
-        # ── ledger per currency (reuse the PDF path's resolution + ask) ──
+        # ── category mapping (design §6): exact name passthrough → one LLM
+        # proposal (validated) → one confirm round; persists as aliases ──
+        category_map: dict = dict(data.get("category_map") or {})
+        proposals = data.get("category_proposals")
+        if stage == "category_map":
+            errors = _apply_category_answers(
+                db, uid, (state.get("text") or ""),
+                data.get("category_proposals") or [], category_map)
+            proposals = None      # consumed this round
+            if errors and asked < 3:
+                ask = _ask_categories_interrupt(
+                    data.get("category_proposals") or [], asked, {
+                        "parse_result": result, "account_map": account_map,
+                        "skipped_labels": skipped_labels,
+                        "created_labels": created_labels,
+                        "mapped_provenance": mapped_provenance,
+                        "category_map": category_map,
+                        "source_note": source_note,
+                    })
+                ask["pending_interrupt_reason"] += "\n❌ " + "；".join(errors)
+                return ask
+            # over-threshold or clean: unanswered proposals stay unmapped
+        elif proposals is None and any(e.raw.get("category") for e in statement.entries):
+            categories = db.query(Category).filter(Category.user_id == uid).all()
+            direct, proposals = await _build_category_proposals(
+                statement, categories, get_text_llm)
+            category_map.update(direct)
+
+        if proposals and asked < 3:
+            return _ask_categories_interrupt(proposals, asked, {
+                "parse_result": result, "account_map": account_map,
+                "skipped_labels": skipped_labels, "created_labels": created_labels,
+                "mapped_provenance": mapped_provenance, "category_map": category_map,
+                "category_proposals": proposals, "source_note": source_note,
+            })
+
+        # ── source-ledger mapping (user-confirmed): the source app's own
+        # ledger column outranks currency resolution ──
+        source_ledger_map: dict = dict(data.get("source_ledger_map") or {})
+        skipped_ledgers: list = list(data.get("skipped_ledgers") or [])
+        created_ledgers: list = list(data.get("created_ledgers") or [])
+        all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).all()
+        if stage == "ledger_map":
+            carry_unresolved = data.get("ledger_unresolved") or []
+            errors = _apply_ledger_answers(
+                db, uid, (state.get("text") or ""), carry_unresolved, statement,
+                source_ledger_map, skipped_ledgers, created_ledgers)
+            if errors and asked < 3:
+                # recompute what is STILL unresolved — an item answered in
+                # this round (e.g. 新建 succeeded) must not be re-listed
+                still = [(src, c) for src, c in _source_ledgers_with_counts(statement).items()
+                         if src not in source_ledger_map and src not in skipped_ledgers
+                         and _resolve_one_ledger(src, all_ledgers) is None]
+                if still:
+                    ask = _ask_ledgers_interrupt(still, all_ledgers, asked, {
+                        "parse_result": result, "account_map": account_map,
+                        "skipped_labels": skipped_labels, "created_labels": created_labels,
+                        "mapped_provenance": mapped_provenance, "category_map": category_map,
+                        "category_proposals": [],   # consumed: don't rebuild on resume
+                        "source_ledger_map": source_ledger_map,
+                        "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
+                        "source_note": source_note,
+                    })
+                    ask["pending_interrupt_reason"] += "\n❌ " + "；".join(errors)
+                    return ask
+        ledger_unresolved = []
+        for src, count in _source_ledgers_with_counts(statement).items():
+            if src in source_ledger_map or src in skipped_ledgers:
+                continue
+            hit = _resolve_one_ledger(src, all_ledgers)
+            if hit is not None:
+                source_ledger_map[src] = hit.id
+            else:
+                ledger_unresolved.append((src, count))
+        if ledger_unresolved and asked < 3:
+            return _ask_ledgers_interrupt(ledger_unresolved, all_ledgers, asked, {
+                "parse_result": result, "account_map": account_map,
+                "skipped_labels": skipped_labels, "created_labels": created_labels,
+                "mapped_provenance": mapped_provenance, "category_map": category_map,
+                "category_proposals": [],   # consumed: don't rebuild on resume
+                "source_ledger_map": source_ledger_map,
+                "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
+                "source_note": source_note,
+            })
+        # gave up / skipped → those entries fall back to currency resolution
+
+        # ── ledger per currency (fallback for entries without a mapped
+        # source ledger — reuses the PDF path's resolution + ask) ──
         ledgers: dict = dict(data.get("ledgers") or {})
-        currencies = sorted({e.currency for e in statement.entries if e.currency})
+        currencies = sorted({e.currency for e in statement.entries
+                             if e.currency and e.raw.get("ledger") not in source_ledger_map})
+        wechat_ask = (statement.doc_type == "wechat_bill" and currencies
+                      and stage != "ledger")
         if stage == "ledger":
             from sqlalchemy import func
             answered = db.query(Ledger).filter(
@@ -329,25 +420,41 @@ async def import_ledger_node(state: dict) -> dict:
                     carry["pending_currency"] = remaining[0]
                 carry["ledgers"] = ledgers
                 interrupt["asked_count"] = asked + 1
+                interrupt["preliminary_data"] = carry
                 return interrupt
         elif currencies:
-            resolved, ask = _resolve_statement_ledgers(db, uid, currencies)
-            ledgers.update(resolved)
+            # user rule: a WeChat bill always ASKS which ledger — even when
+            # only one same-currency ledger exists, the source file says
+            # nothing about ledger intent (still gives up past the threshold
+            # like every other ask round)
+            if wechat_ask and asked >= 3:
+                return {"reply": "还是没对上账本，请先整理账本后再重新上传文件。",
+                        "intent": "parse_statement"}
+            if wechat_ask:
+                ask = _ledger_ask_for(db, uid, currencies[:1])
+            else:
+                resolved, ask = _resolve_statement_ledgers(db, uid, currencies)
+                ledgers.update(resolved)
             if ask is not None:
-                pending_all = [c for c in currencies if c not in ledgers]
+                pending_all = [c for c in currencies if c not in ledgers] or [currencies[0]]
                 ask["asked_count"] = asked + 1
                 ask["preliminary_data"] = {
                     "stage": "ledger", "ledgers": ledgers,
                     "pending_currencies": pending_all, "pending_currency": pending_all[0],
                     "parse_result": result, "account_map": account_map,
                     "skipped_labels": skipped_labels, "created_labels": created_labels,
-                    "mapped_provenance": mapped_provenance, "source_note": source_note,
+                    "mapped_provenance": mapped_provenance, "category_map": category_map,
+                    "category_proposals": [],   # consumed: don't rebuild on resume
+                    "source_ledger_map": source_ledger_map,
+                    "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
+                    "source_note": source_note,
                 }
                 return ask
 
         return _report_and_park(
             db, uid, result, account_map, skipped_labels, created_labels,
-            mapped_provenance, ledgers, asked)
+            mapped_provenance, ledgers, asked, category_map,
+            source_ledger_map, skipped_ledgers, created_ledgers)
     finally:
         db.close()
 
@@ -383,12 +490,14 @@ def _recompute_unresolved(db, uid, label_counts, account_map, skipped_labels,
 # ── report + payload (design §9) ───────────────────────────────────────
 
 def _report_and_park(db, uid, result, account_map, skipped_labels, created_labels,
-                     mapped_provenance, ledgers, asked) -> dict:
+                     mapped_provenance, ledgers, asked, category_map,
+                     source_ledger_map, skipped_ledgers, created_ledgers) -> dict:
     from app.agent.graphs.nodes.statements import _letter_keys
 
     statement = result.statement
     labels_of = lambda e: e.raw.get("account_label")
     acc_by_id = {a.id: a for a in db.query(Account).filter(Account.user_id == uid).all()}
+    cat_by_id = {c.id: c for c in db.query(Category).filter(Category.user_id == uid).all()}
     mapped_ids = {aid for aid in account_map.values() if aid}
 
     match = match_statement(
@@ -411,8 +520,16 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             unaccounted.append((e, f"账户未映射（{label or '无账户列'}）"))
 
     ledgers_by_cur = {cur: db.get(Ledger, lid) for cur, lid in ledgers.items()}
-    ledger_for = lambda cur: ledgers_by_cur.get((cur or "").upper()) or \
-        db.get(Ledger, ledgers.get(cur))
+    lg_by_id = {l.id: l for l in db.query(Ledger).filter(Ledger.owner_id == uid).all()}
+
+    def _ledger_of(e):
+        """Source-ledger mapping first; currency resolution is the fallback."""
+        src = e.raw.get("ledger")
+        lg = lg_by_id.get(source_ledger_map.get(src)) if src else None
+        if lg is not None:
+            return lg
+        return ledgers_by_cur.get((e.currency or "").upper()) or \
+            db.get(Ledger, ledgers.get(e.currency))
 
     limit = agent_settings.import_detail_limit
     source_name = "微信账单" if statement.doc_type == "wechat_bill" else "账单文件"
@@ -439,6 +556,33 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
     if skipped_labels:
         lines.append("⏭️ 已跳过账户：" + "、".join(l or "（无账户列）" for l in skipped_labels)
                      + "（相关条目只列出不补记）")
+    if source_ledger_map:
+        lg_bits = []
+        for src, lid in source_ledger_map.items():
+            lg = lg_by_id.get(lid)
+            if lg is not None:
+                tag = ("新建" if src in created_ledgers else
+                       "映射" if src not in (lg.aliases or []) and src.lower() != lg.name.lower()
+                       else "")
+                lg_bits.append(f"{src}→{lg.name}({lg.currency})" + (f"（{tag}）" if tag else ""))
+        if lg_bits:
+            lines.append("📊 源账本映射：" + "、".join(lg_bits))
+    if skipped_ledgers:
+        lines.append("⏭️ 已跳过源账本：" + "、".join(skipped_ledgers) + "（相关条目按币种解析账本）")
+    if category_map:
+        same, mapped_bits = 0, []
+        for src, cid in category_map.items():
+            cat = cat_by_id.get(cid) if cid else None
+            if cat is None:
+                continue
+            if src.strip().lower() == cat.name.lower():
+                same += 1
+            else:
+                mapped_bits.append(f"{src}→{cat.name}")
+        bit = f"🏷 分类映射：{same} 类同名直通"
+        if mapped_bits:
+            bit += "、" + "、".join(mapped_bits)
+        lines.append(bit)
 
     # account-demotion un-do first: pairs whose entry label never mapped
     # must return to matched before the counts and the fixes list — else
@@ -497,13 +641,19 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
                 f"{k} {len(v)} 笔" for k, v in sorted(by_month.items()))
             lines.append(f"  …其余 {len(actionable_missing) - limit} 笔：{summary}（可「补YYYY-MM」按月补记）")
         for e in actionable_missing:
-            lg = ledger_for(e.currency)
+            lg = _ledger_of(e)
             payload_missing.append({
                 "type": e.type, "amount": str(e.amount), "currency": e.currency,
                 "date": e.date.isoformat() if e.date else None,
                 "txn_dt": e.raw.get("txn_dt"), "merchant": e.merchant,
                 "title": e.raw.get("title"), "notes": e.notes or "",
                 "ref": e.raw.get("ref"), "label": labels_of(e),
+                "category": e.raw.get("category"),
+                "category_target_name": (
+                    cat_by_id[category_map[e.raw.get("category")]].name
+                    if e.raw.get("category") in category_map
+                    and category_map[e.raw.get("category")] in cat_by_id else None),
+                "source_ledger": e.raw.get("ledger"),
                 "account_id": account_map.get(labels_of(e)),
                 "ledger_id": lg.id if lg else None,
                 "ledger_currency": lg.currency if lg else None,
@@ -540,6 +690,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         "period": [statement.period_start.isoformat() if statement.period_start else None,
                    statement.period_end.isoformat() if statement.period_end else None],
         "account_map": dict(account_map),
+        "category_map": dict(category_map),
         "ledgers": dict(ledgers),
         "missing": payload_missing, "fixes": fixes, "fills": fills,
     }
@@ -577,9 +728,10 @@ def _parse_month_actions(text: str, payload: dict) -> tuple[dict, list[str]]:
     return parsed
 
 
-def _record_missing(db, item: dict, uid: int) -> Transaction:
+def _record_missing(db, item: dict, uid: int, category_map: dict | None = None) -> Transaction:
     """One confirmed import entry — per-item account/ledger (design §9.3),
-    source time-of-day preserved, category stays NULL (P5 maps it)."""
+    source time-of-day preserved, category via the confirmed mapping
+    (design §6; unmapped sources stay NULL/未分类)."""
     amt = Decimal(str(item["amount"]))
     cur = (item.get("currency") or item.get("ledger_currency") or "CNY").upper()
     lg_cur = item.get("ledger_currency") or cur
@@ -590,11 +742,20 @@ def _record_missing(db, item: dict, uid: int) -> Transaction:
     notes = "导入对账补记"
     if item.get("notes"):
         notes += f"；{item['notes']}"
+    # provenance the mapping erased: a non-passthrough category mapping and
+    # the source app's own ledger name belong in notes for audit/回溯
+    source_cat = item.get("category")
+    target_name = item.get("category_target_name")
+    if source_cat and target_name and source_cat.strip() != target_name.strip():
+        notes += f"；原分类: {source_cat}"
+    if item.get("source_ledger"):
+        notes += f"；原账本: {item['source_ledger']}"
     ref = item.get("ref")
     if ref and len(ref) >= 8:
         notes += f"；单号尾{ref[-8:]}"
+    mapped_cat = (category_map or {}).get(item.get("category"))
     tx = Transaction(
-        type=item["type"], ledger_id=item.get("ledger_id"), category_id=None,
+        type=item["type"], ledger_id=item.get("ledger_id"), category_id=mapped_cat,
         user_id=uid, account_id=item.get("account_id"),
         original_amount=amt, currency=cur,
         exchange_rate=rate, base_amount=base, base_currency=lg_cur,
@@ -668,11 +829,21 @@ def _execute_actions(state: dict, payload: dict) -> dict:
                 if not item.get("account_id") or not item.get("ledger_id"):
                     errors.append(f"第 {idx} 笔缺少账户/账本，未补记")
                     continue
-                tx = _record_missing(db, item, uid)
+                tx = _record_missing(db, item, uid, payload.get("category_map"))
                 recorded.append(f"#{tx.id} {item.get('merchant') or item.get('title') or ''}")
                 done_missing.add(idx)
             if recorded:
-                lines.append(f"✅ 已补记 {len(recorded)} 笔（分类「未分类」，可稍后修改）："
+                cat_map = payload.get("category_map") or {}
+                mapped_n = sum(1 for idx in parsed["missing"]
+                               if idx in done_missing
+                               and cat_map.get(missing[idx - 1].get("category")))
+                if mapped_n == len(recorded):
+                    cat_note = "分类已按映射套用"
+                elif mapped_n == 0:
+                    cat_note = "分类「未分类」，可稍后修改"
+                else:
+                    cat_note = f"{mapped_n} 笔按映射分类、{len(recorded) - mapped_n} 笔未分类"
+                lines.append(f"✅ 已补记 {len(recorded)} 笔（{cat_note}）："
                              + "、".join(recorded))
         except Exception as e:
             db.rollback()
@@ -737,6 +908,7 @@ def _execute_actions(state: dict, payload: dict) -> dict:
             "stage": "import_actions", "source": payload.get("source"),
             "period": payload.get("period"),
             "account_map": payload.get("account_map"),
+            "category_map": payload.get("category_map"),
             "ledgers": payload.get("ledgers"),
             "missing": remaining_missing, "fixes": remaining_fixes, "fills": remaining_fills,
         },
@@ -746,3 +918,276 @@ def _execute_actions(state: dict, payload: dict) -> dict:
             {"label": "忽略", "value": "忽略"},
         ]},
     }
+
+
+# ── category mapping (design §6) ───────────────────────────────────────
+
+def _persist_category_alias(db, uid: int, source_name: str, target) -> bool:
+    """Store a confirmed mapping as the target category's alias. Refused
+    when another category already claims the name — an alias claimed twice
+    would poison resolution; the mapping still works this run, it just
+    doesn't persist (never silently re-bound)."""
+    source_name = (source_name or "").strip()
+    for other in db.query(Category).filter(Category.user_id == uid).all():
+        if other.id == target.id:
+            continue
+        if other.name.lower() == source_name.lower() or any(
+                source_name.lower() == str(x).lower() for x in (other.aliases or [])):
+            return False
+    existing = [str(x) for x in (target.aliases or [])]
+    if source_name.lower() not in (x.lower() for x in existing):
+        target.aliases = existing + [source_name]
+        db.commit()
+    return True
+
+
+async def _build_category_proposals(statement, categories, llm_fn):
+    """Exact CI name passthrough (type-agreeing) maps directly — no LLM,
+    no ask. The rest get ONE LLM proposal each, validated against the
+    user's real same-type categories; invalid targets read as None.
+    Returns (direct_map, proposals)."""
+    src: dict[str, dict] = {}
+    for e in statement.entries:
+        name = e.raw.get("category")
+        if not name:
+            continue
+        info = src.setdefault(name, {"count": 0, "expense": 0, "income": 0})
+        info["count"] += 1
+        info[e.type if e.type in ("expense", "income") else "expense"] += 1
+
+    by_name = {c.name.lower(): c for c in categories}
+    by_alias: dict[str, Category] = {}
+    for c in categories:
+        for alias in (c.aliases or []):
+            # first claimant wins; a double-claimed alias never persists
+            # (see _persist_category_alias), so collisions here are legacy data
+            by_alias.setdefault(str(alias).strip().lower(), c)
+    direct: dict[str, int] = {}
+    nonexact: list[tuple[str, int, str]] = []
+    for name, info in src.items():
+        hit = by_name.get(name.strip().lower()) or by_alias.get(name.strip().lower())
+        direction = "expense" if info["expense"] >= info["income"] else "income"
+        # type must agree: an expense source never maps onto an income category
+        if hit is not None and hit.type.value == direction:
+            direct[name] = hit.id
+        else:
+            nonexact.append((name, info["count"], direction))
+    if not nonexact:
+        return direct, []
+
+    from app.agent.graphs.prompts import CATEGORY_MAP_PROMPT
+    targets = "\n".join(f"- {c.name}:{c.type.value}" for c in categories)
+    sources = "\n".join(f"- {n}:{c}笔:{d}" for n, c, d in nonexact)
+    suggestion: dict[str, str | None] = {}
+    try:
+        resp = await llm_fn(temperature=0.0).ainvoke([
+            {"role": "system", "content": CATEGORY_MAP_PROMPT.format(
+                target_categories=targets, source_categories=sources)},
+        ])
+        suggestion = _safe_json(resp.content or "") if resp.content else {}
+        if not isinstance(suggestion, dict):
+            suggestion = {}
+    except Exception as exc:
+        logger.warning("category_map_llm_failed", error=str(exc))
+        suggestion = {}
+
+    valid_by_dir = {
+        d: {c.name.lower(): c.name for c in categories if c.type.value == d}
+        for d in ("expense", "income")
+    }
+    proposals = []
+    for name, count, direction in nonexact:
+        raw_target = suggestion.get(name)
+        target = valid_by_dir[direction].get(str(raw_target or "").strip().lower())
+        proposals.append({"source": name, "count": count,
+                          "suggestion": target})   # None = 建议不映射
+    return direct, proposals
+
+
+def _ask_categories_interrupt(proposals, asked: int, carry: dict) -> dict:
+    lines = ["建议的分类映射（仅影响本次导入的补记，不动你已有记录的分类）："]
+    for i, p in enumerate(proposals, 1):
+        suggestion = p.get("suggestion") or "不映射"
+        lines.append(f"{i}. {p['source']} → {suggestion}（{p['count']} 笔）")
+    lines.append("回复「确认」全部按建议；或逐条改：序号=你的分类名 / 序号=跳过。")
+    carry["stage"] = "category_map"
+    carry["category_proposals"] = proposals
+    return {
+        "intent": "parse_statement",
+        "asked_count": asked + 1,
+        "preliminary_data": carry,
+        "pending_interrupt_reason": "\n".join(lines),
+        "interrupt_payload": {"options": [
+            {"label": "确认", "value": "确认"},
+            {"label": "都不映射", "value": "都不映射"},
+        ]},
+    }
+
+
+def _apply_category_answers(db, uid: int, text: str, proposals, category_map) -> list[str]:
+    errors: list[str] = []
+    text = (text or "").strip()
+    categories = db.query(Category).filter(Category.user_id == uid).all()
+
+    def _target_for(name: str):
+        return next((c for c in categories if c.name.lower() == name.strip().lower()), None)
+
+    def _confirm(source: str, suggestion: str | None):
+        if suggestion:
+            target = _target_for(suggestion)
+            if target is not None:
+                category_map[source] = target.id
+                _persist_category_alias(db, uid, source, target)
+                return
+        category_map[source] = None   # unmapped → NULL on records
+
+    if text in ("确认", "都确认", "确认全部", "按建议", "ok", "好"):
+        for p in proposals:
+            _confirm(p["source"], p.get("suggestion"))
+        return []
+    if text in ("都不映射", "全部跳过", "都跳过"):
+        for p in proposals:
+            category_map[p["source"]] = None
+        return []
+
+    answers: dict[int, str] = {}
+    bad: list[str] = []
+    for tok in re.split(r"[\s,，、;；]+", text):
+        if not tok:
+            continue
+        m = _ACCOUNT_ANSWER_RE.match(tok)   # same N=answer shape
+        if m:
+            answers[int(m.group(1))] = m.group(2).strip()
+        else:
+            bad.append(tok)
+    if not answers:
+        return ["没看懂回复格式：请回复「确认」，或逐条「序号=分类名 / 序号=跳过」"]
+    for i, p in enumerate(proposals, 1):
+        ans = answers.get(i)
+        if ans is None:
+            continue
+        if ans in ("跳过", "不映射", "忽略"):
+            category_map[p["source"]] = None
+            continue
+        target = _target_for(ans)
+        if target is None:
+            errors.append(f"「{ans}」不是你的分类")
+            continue
+        _confirm(p["source"], target.name)
+    if bad:
+        errors.append("未理解：" + "、".join(bad))
+    return errors
+
+
+# ── source-ledger mapping (user-confirmed): the source app's own ledger
+# column is a STRONGER signal than entry currency — 团团's travel ledgers
+# (202512 关东…) would all collapse into the one JPY ledger otherwise ──
+
+def _resolve_one_ledger(label: str, ledgers: list):
+    hit = next((l for l in ledgers if l.name.lower() == label.strip().lower()), None)
+    if hit is None:
+        hit = next((l for l in ledgers if any(
+            label.strip().lower() == str(a).strip().lower()
+            for a in (l.aliases or []))), None)
+    return hit
+
+
+def _persist_ledger_alias(db, uid: int, source_name: str, target) -> bool:
+    """Same refusal rule as categories: a name claimed by another ledger
+    never silently re-binds."""
+    source_name = (source_name or "").strip()
+    for other in db.query(Ledger).filter(Ledger.owner_id == uid).all():
+        if other.id != target.id and (
+                other.name.lower() == source_name.lower() or any(
+                    source_name.lower() == str(a).strip().lower()
+                    for a in (other.aliases or []))):
+            return False
+    existing = [str(a) for a in (target.aliases or [])]
+    if source_name.lower() not in (a.lower() for a in existing):
+        target.aliases = existing + [source_name]
+        db.commit()
+    return True
+
+
+def _source_ledgers_with_counts(statement) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for e in statement.entries:
+        src = e.raw.get("ledger")
+        if src:
+            counts[src] = counts.get(src, 0) + 1
+    return counts
+
+
+def _ledger_currency_of_source(statement, source: str) -> str:
+    """Dominant entry currency under one source ledger — the currency a
+    新建 ledger gets."""
+    counts: dict[str, int] = {}
+    for e in statement.entries:
+        if e.raw.get("ledger") == source and e.currency:
+            counts[e.currency] = counts.get(e.currency, 0) + 1
+    return max(counts, key=counts.get) if counts else "CNY"
+
+
+def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict) -> dict:
+    lines = ["文件里有 " + str(len(unresolved)) + " 个源账本还没对上："]
+    options: list[dict] = []
+    for i, (src, count) in enumerate(unresolved, 1):
+        lines.append(f"{i}. {src} —— {count} 笔")
+        if len(options) < 3:
+            options.append({"label": f"{i}=新建", "value": f"{i}=新建"})
+    for l in ledgers[:6 - len(options)]:
+        options.append({"label": l.name, "value": l.name})
+    lines.append("回复：序号=本系统账本名（如 1=港币）、序号=新建、序号=跳过（按币种解析），可一次答多项。")
+    carry["stage"] = "ledger_map"
+    carry["ledger_unresolved"] = unresolved
+    return {
+        "intent": "parse_statement",
+        "asked_count": asked + 1,
+        "preliminary_data": carry,
+        "pending_interrupt_reason": "\n".join(lines),
+        "interrupt_payload": {"options": options},
+    }
+
+
+def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
+                          ledger_map: dict, skipped: list, created: list) -> list[str]:
+    errors: list[str] = []
+    ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).all()
+    answers: dict[int, str] = {}
+    bare: list[str] = []
+    for tok in re.split(r"[\s,，、;；]+", (text or "").strip()):
+        if not tok:
+            continue
+        m = _ACCOUNT_ANSWER_RE.match(tok)
+        if m:
+            answers[int(m.group(1))] = m.group(2).strip()
+        else:
+            bare.append(tok)
+    if not answers and len(unresolved) == 1 and bare:
+        answers[1] = " ".join(bare)
+
+    for i, (src, _count) in enumerate(unresolved, 1):
+        ans = answers.get(i)
+        if ans is None:
+            continue
+        if ans in ("跳过", "忽略", "skip"):
+            skipped.append(src)
+            continue
+        if ans.startswith("新建"):
+            currency = _ledger_currency_of_source(statement, src)
+            lg = Ledger(owner_id=uid, name=src, currency=currency, aliases=[src])
+            db.add(lg)
+            db.commit()
+            db.refresh(lg)
+            ledger_map[src] = lg.id
+            created.append(src)
+            continue
+        target = _resolve_one_ledger(ans, ledgers)
+        if target is None:
+            errors.append(f"「{ans}」不是你的账本")
+            continue
+        ledger_map[src] = target.id
+        _persist_ledger_alias(db, uid, src, target)
+    if not answers:
+        errors.append("没看懂回复格式，请用「序号=答案」")
+    return errors

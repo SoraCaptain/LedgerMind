@@ -74,6 +74,7 @@ IMPORT_SCHEMA_MAP_PROMPT = """你是一个表格账单/账本文件的列角色�
   "account_col": 4,           // 资金账户/支付方式/资产账户列（如有）
   "currency_col": 6,          // 币种列（如有；如"港币"、"CNY"）
   "category_col": 5,          // 分类列（如有）
+  "ledger_col": null,         // 账本/账户本列（如有，如另一应用的"账本"）
   "merchant_col": null,       // 交易对方/商户列（如有）
   "title_col": null,          // 摘要/商品/描述列（如有）
   "notes_col": 7,             // 备注列（如有）
@@ -85,3 +86,21 @@ IMPORT_SCHEMA_MAP_PROMPT = """你是一个表格账单/账本文件的列角色�
 - direction_map 覆盖样本里出现过的全部方向取值；出现不了方向含义的值不要硬猜，映射里省略它。
 - 金额列必须是纯数字（可含千分位/货币符号）；标题里没有金额语义的列不要选。
 严格JSON输出。"""
+
+
+# Ledger import — one-shot semantic category mapping. The LLM only proposes;
+# targets are validated against the user's real category list (same type)
+# before use, and the user confirms the whole table in one round.
+CATEGORY_MAP_PROMPT = """你是记账分类映射器。用户要从另一个记账应用导入交易，源应用的分类名与用户本系统的分类名不同。给你两边的清单，为每个源分类建议一个本系统分类。
+
+本系统分类清单（名字:类型）：
+{target_categories}
+
+源应用分类清单（名字:条目数:收支方向）：
+{source_categories}
+
+规则：
+- 只做语义从属归类：蔬菜、水果 → 餐饮/食材类；交通 → 交通；明显同义的直接映射（吃饭→餐饮）
+- 目标**必须是上面清单里的真实分类名**，且类型与源方向一致（支出→expense 类，收入→income 类）；清单里没有合适的就填 null，绝不编造
+- 拿不准的一律 null，宁缺毋滥
+严格 JSON 输出：{{"源分类名": "目标分类名或null", ...}}，覆盖全部源分类。"""
