@@ -702,6 +702,7 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         ledger_id = led["id"]
         if led["id"] != state.get("current_ledger_id"):
             ledger_label = led["name"]
+    order = (data.get("order") or "").strip()
     invoke_args = {
         "ledger_id": ledger_id,
         "tx_type": data.get("type"),
@@ -709,6 +710,7 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         "uncategorized": uncategorized,
         "account_id": account_id,
         "limit": data.get("limit", 10),
+        "order_by": order or None,
     }
     done = observe_query("query-transactions", invoke_args)
     r = json.loads(qt.invoke(invoke_args))
@@ -719,10 +721,14 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
     if not r:
         return {"reply": "没有匹配的交易记录。"}
     scope = f"账本 {ledger_label} " if ledger_label else ""
-    lines = [f"📋 {scope}最近 {len(r)} 笔交易："]
+    order_label = {"amount_desc": "金额最高", "amount_asc": "金额最低"}.get(order)
+    lines = [f"📋 {scope}{order_label or '最近'} {len(r)} 笔交易："]
     for tx in r:
         emoji = {"expense": "💸", "income": "💰", "transfer": "🔄"}.get(tx.get("type",""), "📝")
-        lines.append(f"{emoji} {tx.get('amount')}{tx.get('currency','')} {tx.get('title') or tx.get('merchant') or ''} #{tx.get('id')}")
+        # amount-ranked rows mix original currencies — disclose the comparable base value
+        approx = (f" (≈ {tx.get('base_amount')} {tx.get('base_currency')})"
+                  if order_label and tx.get("currency") and tx.get("currency") != tx.get("base_currency") else "")
+        lines.append(f"{emoji} {tx.get('amount')}{tx.get('currency','')} {tx.get('title') or tx.get('merchant') or ''} #{tx.get('id')}{approx}")
     return {"reply": "\n".join(lines)}
 
 

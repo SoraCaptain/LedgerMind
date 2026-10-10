@@ -354,6 +354,7 @@ class TestQueryProvenance:
             "uncategorized": False,
             "account_id": None,
             "limit": 10,
+            "order_by": None,
         }
         assert q[2] == {"returned": 0, "error": None}
 

@@ -260,12 +260,14 @@ _RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图�
 _QUERY_TX = """你是交易查询参数抽取模块。今天是 {today}。
 对话历史：{history}
 {resume_context}
-严格输出 JSON：{{"limit":10,"type":"expense|income|null","category":"","account":"","target_ledger":""}}
+严格输出 JSON：{{"limit":10,"type":"expense|income|null","category":"","account":"","target_ledger":"","order":""}}
 规则：
 - category：用户想看某分类的消费明细/某分类包括哪些时填分类名
 - account：用户点名某账户的明细/支出时填账户名，如「日本旅游账户的支出」→日本旅游；未提留空
 - target_ledger：用户点名另一本账本时填账本名；追问上一轮报告的分类明细时必须继承该报告的账本名；未点名且上文无报告账本则留空
-- limit 默认 10；「最近N笔/前N笔/再来N笔/再看N笔」→ limit=N
+- limit 默认 10；「最近N笔/前N笔/再来N笔/再看N笔/最X的N笔」→ limit=N（「哪笔/那一笔」→ 1）
+- order：按金额排序时填——「最高/最大/最多/最贵」→ amount_desc，「最低/最少/最小/最便宜」→ amount_asc；未提及留空
+- type：「消费/支出/花销」→ expense，「收入/进账」→ income；未提及填 null
 - 若为对追问的回答：合并此前字段与本条新信息"""
 
 _REPORT_SUMMARY = """你是当前时段汇总参数抽取模块。今天是 {today}。

@@ -189,10 +189,14 @@ def query_transactions(
     from_date: str | None = None,
     to_date: str | None = None,
     limit: int = 20,
+    order_by: str | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     """
     Query transactions with optional filters. Returns recent transactions sorted by date desc.
+    order_by="amount_desc"/"amount_asc" ranks by base_amount (ledger-currency value —
+    the only cross-currency comparable amount) instead of date: use it for
+    金额最高/最低 style questions about original amounts in mixed currencies.
 
     Use this tool when the user wants to see their transaction history, search for specific transactions,
     or filter by date range, account, category, or type. Date filters match the actual
@@ -219,11 +223,15 @@ def query_transactions(
         if to_date:
             q = q.filter(Transaction.txn_date <= datetime.fromisoformat(to_date))
 
-        txs = (
-            q.order_by(Transaction.txn_date.desc(), Transaction.id.desc())
-            .limit(min(limit, 50))
-            .all()
-        )
+        if order_by in ("amount_desc", "amount_asc"):
+            amount_col = (Transaction.base_amount.desc() if order_by == "amount_desc"
+                          else Transaction.base_amount.asc())
+            q = q.order_by(amount_col, Transaction.txn_date.desc(), Transaction.id.desc())
+        elif order_by is not None:
+            return json.dumps({"error": f"order_by must be amount_desc/amount_asc, got {order_by!r}"})
+        else:
+            q = q.order_by(Transaction.txn_date.desc(), Transaction.id.desc())
+        txs = q.limit(min(limit, 50)).all()
         result = [
             {
                 "id": t.id,

@@ -41,10 +41,10 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图路由模块。只从�
 {attachment_note}
 意图清单：
 record_transaction：记一笔账（支出/收入/转账/补记，无论信息全不全）
-query_transactions：看交易明细列表、某分类/某账户包括哪些
+query_transactions：看交易明细列表、某分类/某账户包括哪些；「最高/最低/最大/最少/最贵的N笔/哪笔」要列举具体交易的也是本意图
 report_summary：当前时段汇总（今天/本周/本月/今年花了多少、收支如何）；「换成X币统计/看看」属此意图
 report_period：过去或特定时段的报告（上个月的报告/9月账单/2025年/某起止区间）；「9月账单」是本意图不是对账
-analysis：需要对比/趋势/预测/找规律/组合计算的问题；单纯「本月花多少」不算；统计口径问题（是否包括X账户/X算进去了吗）也在此
+analysis：需要对比/趋势/预测/找规律/组合计算的问题；单纯「本月花多少」不算；统计口径问题（是否包括X账户/X算进去了吗）也在此；「最高的N笔」是列举明细不是分析，属 query_transactions
 update_or_delete_transaction：修改/删除某笔交易
 parse_receipt：用户发送了图片（小票/截图/拍照记账）
 parse_statement：用户发送月结单 PDF，或明确要求对账/核对账单/核对月结单
