@@ -198,6 +198,8 @@ CASES = [
     D(id="stmt-file-note", text="这是汇丰的月结单", intent="parse_statement",
        state=dict(file_path="/tmp/stmt.pdf"), fields=[]),
     D(id="stmt-explicit", text="帮我核对一下这个月的银行月结单", intent="parse_statement", fields=[]),
+    D(id="stmt-import-wechat", text="把微信账单导进来对一下账", intent="parse_statement", fields=[]),
+    D(id="stmt-import-csv", text="我想导入团团导出的 CSV 账本", intent="parse_statement", fields=[]),
     D(id="acc-create-hsbc", text="新建账户 汇丰银行 HKD 123-456789-001", intent="create_account",
        fields=[("name", lambda v: has(v, "汇丰")), ("currency", lambda v: cur_eq(v, "HKD")),
                ("number", lambda v: has(v, "456789"))]),

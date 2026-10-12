@@ -81,11 +81,13 @@
 测试：+8 例（粒度问+倒序+继续+停收尾汇总、无动作块自动跳过、范围直达正序、附言免粒度问、小文件范围过滤、导航跳转+无效月、批量汇率成功[1 次调用/月+精确 rate/base]与失败落未核对、TTL 重发幂等跳过）。
 验收：真实团团样本（4452 笔）附言「只对 2026-08 到 2026-09」→ 文件级映射轮 → 块报告 → 全部补记 82 笔（61 按映射分类/21 未分类三态文案）→ 停收尾。全量 874 passed。
 
-## P7 — 前门与收尾（1 天）
+## P7 — 前门与收尾 ✅（2026-10-12 完成）
 
-- [ ] INTENT_PROMPT parse_statement 描述 +「导入账单/账本文件（CSV/Excel）」→ `eval_classifier.py --models ds-flash --compare` 不回退才合入
-- [ ] 全量 `uv run pytest -q` + `RUN_INTEGRATION=1 tests_integration`；前端手测上传/发送/chip/删除
-- [ ] 文档：AGENTS.md 落点段落（入口/配置/样本命令）、设计稿标记已实现
+- [x] INTENT_PROMPT parse_statement 描述 +「账单/账本导出文件（CSV/Excel…）或导入账本」→ eval（ds-flash，89 case）：首轮 88/89（唯一 miss `qacc-types` 重跑复现 89/89，确系采样 flaky 非描述引起）；基线 85/85（85 case）→ 89/89（89 case，另一会话加了 case），无回退
+- [x] 全量 `uv run pytest -q`：**879 passed**；`RUN_INTEGRATION=1 tests_integration`：7 failed 均为既有失败（stash 对照验证：另一会话 transfer/tracing 领域，与本特性无关）；前端上传/chip/删除已有测试覆盖（P1）
+- [x] 文档：AGENTS.md 导入管线段落（入口/映射层/分块/微信必问/红包提现）+ 3 个 IMPORT_* 旋钮入 env 表；设计稿移入 `design_md/`（跟随另一会话的归档）并标记已实现
+
+## 特性完成 ✅ P0-P7 全部落地（2026-10-09 ~ 10-12）。
 
 ## 风险与对策
 
