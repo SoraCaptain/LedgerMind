@@ -63,7 +63,7 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
 export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error, onSave, onClose }: {
   tx: any;
   ledgers: { id: number; name: string; currency: string }[];
-  categories: { id: number; name: string }[];
+  categories: { id: number; name: string; type?: string }[];
   accounts: { id: number; name: string; default_currency?: string }[];
   saving: boolean;
   error: string | null;
@@ -267,6 +267,15 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     ? toRateN
     : (needsRate ? rateN : null);
 
+  // categories offered follow the txn type; the txn's current category stays
+  // selectable even when its type no longer matches (legacy rows)
+  const typeCategories = categories.filter(c => c.type === tx.type);
+  const currentCat = categories.find(c => String(c.id) === categoryId);
+  const categoryOptions = (currentCat && !typeCategories.some(c => c.id === currentCat.id)
+    ? [...typeCategories, currentCat]
+    : typeCategories
+  ).map(c => ({ value: String(c.id), label: c.name }));
+
   const save = () => onSave({
     title,
     original_amount: amount,
@@ -425,7 +434,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
             label="分类"
             value={categoryId}
             onChange={setCategoryId}
-            options={[{ value: '', label: '-- 无分类 --' }, ...categories.map(c => ({ value: String(c.id), label: c.name }))]}
+            options={[{ value: '', label: '-- 无分类 --' }, ...categoryOptions]}
           />
         )}
         <Select
@@ -512,7 +521,7 @@ export function AddTxDialog({
   saving, error, onSave, onClose,
 }: {
   accounts: { id: number; name: string }[];
-  categories: { id: number; name: string }[];
+  categories: { id: number; name: string; type?: string }[];
   ledgers: { id: number; name: string; currency: string }[];
   defaultAccountId?: string;
   defaultCurrency?: string;
@@ -558,12 +567,13 @@ export function AddTxDialog({
         <h3 className="font-bold">添加交易</h3>
       </div>
       <div className="grid grid-cols-2 gap-3">
-        <Select label="Type" value={form.type} onChange={(v) => set({ type: v })} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
+        {/* switching type drops the picked category — its id belongs to the old type */}
+        <Select label="Type" value={form.type} onChange={(v) => set({ type: v, category_id: '' })} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
         <Input label={`Amount (${form.currency})`} value={form.original_amount} onChange={(v) => set({ original_amount: v })} type="number" />
         <Select label="Ledger" value={form.ledger_id} onChange={onLedgerChange} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
         <Select label="Account" value={form.account_id} onChange={(v) => set({ account_id: v })} options={accounts.map(a => ({ value: String(a.id), label: a.name }))} />
         <Select label="Currency" value={form.currency} onChange={(v) => set({ currency: v })} options={currencyOpts} />
-        <Select label="Category" value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.map(c => ({ value: String(c.id), label: c.name }))]} />
+        <Select label="Category" value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.filter(c => c.type === form.type).map(c => ({ value: String(c.id), label: c.name }))]} />
         <Input label="Title" value={form.title} onChange={(v) => set({ title: v })} />
         <Input label="Merchant" value={form.merchant} onChange={(v) => set({ merchant: v })} />
         <Input label="Date" value={form.txn_date} onChange={(v) => set({ txn_date: v })} type="date" />

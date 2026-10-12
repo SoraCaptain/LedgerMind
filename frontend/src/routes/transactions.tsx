@@ -270,12 +270,12 @@ export function Transactions() {
       <details className="bg-surface-light border border-border rounded-lg p-4">
         <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-          <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
+          <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v, category_id: '' }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
           <Select label="Ledger" value={form.ledger_id} onChange={(v) => setForm(f => ({ ...f, ledger_id: v, currency: ledgerCurrencyById[v] ?? f.currency }))} options={ledgerOpts} />
           <Input label="Amount" value={form.original_amount} onChange={(v) => setForm(f => ({ ...f, original_amount: v }))} type="number" />
           <Select label="Currency" value={form.currency} onChange={(v) => setForm(f => ({ ...f, currency: v }))} options={currencyOpts} />
           <Select label="Account" value={form.account_id} onChange={(v) => setForm(f => ({ ...f, account_id: v }))} options={[{ value: '', label: '--' }, ...(accounts || []).map((a: any) => ({ value: String(a.id), label: a.name }))]} />
-          <Select label="Category" value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
+          <Select label="Category" value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).filter((c: any) => c.type === form.type).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
           <Input label="Title" value={form.title} onChange={(v) => setForm(f => ({ ...f, title: v }))} />
           <Input label="Merchant" value={form.merchant} onChange={(v) => setForm(f => ({ ...f, merchant: v }))} />
           <Input label="Date" value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />

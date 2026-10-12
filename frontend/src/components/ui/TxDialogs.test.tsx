@@ -1,7 +1,7 @@
 /// <reference types="vitest/globals" />
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
-import { EditTxDialog } from './TxDialogs';
+import { EditTxDialog, AddTxDialog } from './TxDialogs';
 
 /**
  * Regression tests for the EditTxDialog exchange-rate block (three input
@@ -247,5 +247,87 @@ describe('EditTxDialog transfer destination', () => {
     expect(toAmtInput().value).toBe('780');
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ to_amount: 780 }));
+  });
+});
+
+/**
+ * Category options follow the txn type: an expense edit offers expense
+ * categories only, a transfer edit offers transfer ones, and a legacy row
+ * whose category type mismatches keeps it selectable instead of silently
+ * dropping it from the list.
+ */
+
+const typedCats = [
+  { id: 11, name: '饮食', type: 'expense' },
+  { id: 12, name: '交通', type: 'expense' },
+  { id: 21, name: '工资', type: 'income' },
+  { id: 31, name: '转账', type: 'transfer' },
+];
+
+const catOptions = () => Array.from((screen.getByLabelText('分类') as HTMLSelectElement).options)
+  .map(o => ({ value: o.value, label: o.textContent }));
+
+describe('EditTxDialog category options follow the txn type', () => {
+  // flush the /currencies/ + attachments fetches' state updates
+  const flush = async () => { await act(async () => {}); };
+
+  it('offers only expense categories for an expense txn', async () => {
+    render(<EditTxDialog tx={tx} {...props} categories={typedCats} onSave={vi.fn()} />);
+    await flush();
+    expect(catOptions()).toEqual([
+      { value: '', label: '-- 无分类 --' },
+      { value: '11', label: '饮食' },
+      { value: '12', label: '交通' },
+    ]);
+  });
+
+  it('offers only transfer categories for a transfer txn', async () => {
+    render(<EditTxDialog tx={transferTx} {...transferProps} categories={typedCats} onSave={vi.fn()} />);
+    await flush();
+    expect(catOptions()).toEqual([
+      { value: '', label: '-- 无分类 --' },
+      { value: '31', label: '转账' },
+    ]);
+  });
+
+  it('keeps the txn current category selectable when its type mismatches (legacy row)', async () => {
+    render(<EditTxDialog tx={{ ...tx, category_id: 21 }} {...props} categories={typedCats} onSave={vi.fn()} />);
+    await flush();
+    const sel = screen.getByLabelText('分类') as HTMLSelectElement;
+    expect(catOptions().map(o => o.value)).toEqual(['', '11', '12', '21']);
+    expect(sel.value).toBe('21');
+  });
+});
+
+describe('AddTxDialog category options follow the picked type', () => {
+  const addProps = {
+    accounts: [{ id: 3, name: 'Cash' }],
+    categories: typedCats,
+    ledgers: [{ id: 2, name: 'Daily', currency: 'HKD' }],
+    saving: false,
+    error: null as string | null,
+    onClose: () => {},
+  };
+
+  it('filters to expense by default and resets the pick when the type switches', async () => {
+    const onSave = vi.fn();
+    render(<AddTxDialog {...addProps} onSave={onSave} />);
+    await act(async () => {}); // flush the /currencies/ fetch's state update
+    const catSel = () => screen.getByLabelText('Category') as HTMLSelectElement;
+    expect(Array.from(catSel().options).map(o => o.textContent)).toEqual(['--', '饮食', '交通']);
+
+    fireEvent.change(catSel(), { target: { value: '11' } });
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'income' } });
+    // switched to income: income categories only, and the expense pick is gone
+    expect(Array.from(catSel().options).map(o => o.textContent)).toEqual(['--', '工资']);
+    expect(catSel().value).toBe('');
+
+    // the stale expense pick must not leak into the submit payload
+    fireEvent.change(screen.getByLabelText('Amount (HKD)'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    const body = onSave.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.type).toBe('income');
+    expect(body.category_id).toBeUndefined();
   });
 });
