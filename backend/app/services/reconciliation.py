@@ -97,6 +97,25 @@ class NormalizedStatement:
     truncated_entries: bool = False
 
 
+# synthetic post-date suffix appended by normalize_statement_entries when
+# post ≠ trade — mechanical provenance, not label material
+_RE_POST_DATE_NOTE = re.compile(r"\s*入账 \d{4}-\d{2}-\d{2}$")
+
+
+def strip_post_date_note(notes: str) -> str:
+    return _RE_POST_DATE_NOTE.sub("", notes or "").strip()
+
+
+def entry_label(entry: StmtEntry, fallback: str) -> str:
+    """One-line report label: exports without a counterparty column carry
+    their only semantic content in notes."""
+    notes = strip_post_date_note(entry.notes)
+    if notes:
+        tag = notes[:40]
+        return f"{entry.merchant}〔{tag}〕" if entry.merchant else tag
+    return entry.merchant or fallback
+
+
 def parse_amount(raw: str | float | int) -> tuple[Decimal | None, str | None]:
     """Split a raw statement amount into (abs value, credit/debit flag).
 

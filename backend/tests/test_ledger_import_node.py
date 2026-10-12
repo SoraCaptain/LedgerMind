@@ -647,7 +647,8 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
     _mk_account("八达通 w", atype=AccountType.other)
     csv_text = (
         "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
-        "2026-09-25 20:30:46,17.1,支出,交通,八达通 w,人民币,人民币,\n"
+        "2026-09-25 20:30:46,17.1,支出,交通,八达通 w,人民币,人民币,JR 东日本周游券\n"
+        "2026-09-25 20:31:02,4.9,支出,交通,八达通 w,人民币,人民币,\n"
     )
     p = tmp_path / "tuan.csv"
     p.write_text(csv_text, encoding="utf-8")
@@ -657,20 +658,29 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
     assert "建议的分类映射" in r["pending_interrupt_reason"]
     r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
     r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
-    assert "疑似漏记 1 笔" in r["pending_interrupt_reason"]
+    assert "疑似漏记 2 笔" in r["pending_interrupt_reason"]
+    # notes surface in the missing list — no counterparty column in this export
+    assert "1. 09-25 JR 东日本周游券 17.1" in r["pending_interrupt_reason"]
+    assert "2. 09-25 (无商户) 4.9" in r["pending_interrupt_reason"]
     parked = r["preliminary_data"]
     item = parked["missing"][0]
     assert item["txn_dt"] == "2026-09-25T20:30:46"
     assert item["category"] == "交通"
+    assert item["notes"] == "JR 东日本周游券"
 
-    done = await import_ledger_node(_resume(str(p), parked, "1"))
+    done = await import_ledger_node(_resume(str(p), parked, "全部补记"))
     out = done.get("reply") or done["pending_interrupt_reason"]
-    assert "已补记 1 笔" in out
+    assert "已补记 2 笔" in out
     db = SessionLocal()
     try:
-        tx = db.query(Transaction).filter(
-            Transaction.user_id == UID, Transaction.notes.like("导入对账补记%")).one()
-        assert "原账本: 人民币" in tx.notes            # source-app ledger kept
+        txs = db.query(Transaction).filter(
+            Transaction.user_id == UID,
+            Transaction.notes.like("导入对账补记%")).all()
+        by_title = {t.title: t for t in txs}
+        # notes-only rows get the notes as title instead of the generic fallback
+        assert "JR 东日本周游券" in by_title and by_title["JR 东日本周游券"].merchant is None
+        assert "导入对账补记；JR 东日本周游券；原账本: 人民币" in by_title["JR 东日本周游券"].notes
+        assert "导入补记" in by_title            # no-notes row keeps the fallback title
     finally:
         db.close()
 

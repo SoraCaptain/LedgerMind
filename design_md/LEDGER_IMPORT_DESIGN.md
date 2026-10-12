@@ -221,7 +221,7 @@
 
 - account = §5 逐条映射；ledger = 按币种唯一账本/问（复用 `_resolve_statement_ledgers` 与 ledger stage）；
 - **category = §6 映射结果**（直通/确认映射/未映射→NULL）；
-- title = 商品/摘要（120 截断）；merchant = 交易对方/对方账户；
+- title = 商品/摘要，无则依次 fallback 交易对方、备注（无商户列的导出如团团，备注是其唯一语义内容；各 120 截断）；merchant = 交易对方/对方账户；报告明细行同样以备注兜底（`entry_label`：商户〔备注〕，展示截 40）；
 - notes = 「导入对账补记」+ 原备注 + **（非直通映射）`原分类: xxx`**（映射抹掉的源信息留档审计，直通不追加噪音）+ （源文件有账本列）`原账本: xxx` + （微信）交易单号后 8 位（同文件重发去重锚点）；schema 映射新增可选 `ledger_col` 角色承接源应用账本列；
 - txn_date = 源时间戳（含时分秒），按 `USER_TIMEZONE`（默认 Asia/Hong_Kong）转成 naive UTC 入库（前端补 Z 按本地时区渲染回墙钟；`to_storage_utc`）。
 - mismatch 修正/删除/填商户：复用现有 `_apply_fix`/`_apply_fill`/delete 通道。

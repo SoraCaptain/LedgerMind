@@ -40,8 +40,10 @@ from app.services.reconciliation import (
     MatchResult,
     NormalizedStatement,
     _days_apart,
+    entry_label,
     match_statement,
     normalize_statement_entries,
+    strip_post_date_note,
 )
 
 logger = structlog.get_logger()
@@ -390,7 +392,7 @@ def _resolve_statement_ledgers(
 
 def _entry_line(entry) -> str:
     date = entry.date.isoformat() if entry.date else "?"
-    return f"{date} {entry.merchant or '未知商户'} {entry.amount} {entry.currency or '?'}"
+    return f"{date} {entry_label(entry, '未知商户')} {entry.amount} {entry.currency or '?'}"
 
 
 def _letter_keys(count: int) -> list[str]:
@@ -881,7 +883,8 @@ def _record_missing(db, item: dict, uid: int, ledger_id, account_id, ledger_curr
         user_id=uid, account_id=account_id,
         original_amount=amt, currency=cur,
         exchange_rate=rate, base_amount=base, base_currency=ledger_currency,
-        title=(item.get("merchant") or "账单补记")[:120],
+        title=(item.get("merchant") or strip_post_date_note(item.get("notes") or "")
+               or "账单补记")[:120],
         merchant=(item.get("merchant") or "")[:120] or None,
         notes=notes, txn_date=txn_dt,
     )

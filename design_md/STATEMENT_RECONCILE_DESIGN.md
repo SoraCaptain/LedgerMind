@@ -176,9 +176,10 @@ PDF 文件
 
 **0. 断线找回（前置段，stage=file_recover）**：裸文本命中 parse_statement 且无附件时，查 `chat_messages`（role=user、`image_url` 非空、`FILE_RECOVER_WINDOW_H`（默认 24h）窗口内、id 倒序前 10 条），扩展名 ∈ {.pdf,.csv,.xlsx,.xls} 且文件仍在 UPLOAD_DIR → 发确认问「检测到你 N 分钟前上传过…要用它继续对账吗？」（按钮 用/不用）；仅明确肯定词（`_RECOVER_YES_WORDS`）才把该文件当重发重放（yes 词不落附言），其余任何回复回到常规"请发送文件"。收据图片永不触发；pending TTL 断掉后的续接靠持久状态（aliases/已补记块）自动跳过已完成部分，只有当轮"跳过"类决定需要重答。resume 时若用户已带新 file_path → 新文件优先，不劫持。**重放的 file_path 必须随中断结果返回并进 runtime 挂起状态**（节点局部注入无效：后续 HITL 轮 resume 看不到文件会整体掉回"请发送文件"，chat 2026-10-12 939→940 回归）。
 
+
 ## 7. 补记 / 修正 / enrichment
 
-- **补记**：type=规范化方向；account=resolved 账户；category 默认"其它"（复用 correction_hint 纠偏窗口）；title=merchant（无则"账单补记"）；txn_date=trade_date；notes="账单对账补记" + 入账日；金额/币种 = statement currency，`_compute_base` 折算。
+- **补记**：type=规范化方向；account=resolved 账户；category 默认"其它"（复用 correction_hint 纠偏窗口）；title=merchant（无则取备注，再无则"账单补记"，报告明细行同规则 `entry_label`；备注尾部的合成 `入账 日期` 后缀属机核溯源，展示/标题一律 `strip_post_date_note` 剔除）；txn_date=trade_date；notes="账单对账补记" + 入账日；金额/币种 = statement currency，`_compute_base` 折算。
 - **修正**：amount/type/currency/txn_date 单字段 update，复用 update_transaction 的重算逻辑（base_amount、exchange_rate 联动）；重复记录走 delete。
 - **enrichment（matched，列单确认后执行）**：txn.merchant 为空 → 填账单商户（**只填空，绝不覆盖**）；不一致 → notes 追加"账单商户: …"。与补记/修正同属确认制操作（`填<字母>`），报告里逐条列出改什么，确认才写。
 

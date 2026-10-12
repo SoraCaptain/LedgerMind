@@ -703,3 +703,26 @@ def test_group_direction_from_solo_balance_only():
     })
     assert [e.type for e in res.entries] == ["income", "income"]
     assert not any(e.dir_conflict for e in res.entries)
+
+
+def test_entry_label_notes_fallback():
+    from app.services.reconciliation import (
+    StmtEntry,
+    entry_label,
+    strip_post_date_note,
+)
+
+    def _e(merchant="", notes=""):
+        return StmtEntry(type="expense", amount=Decimal("10"), currency="HKD",
+                         trade_date=None, post_date=None, merchant=merchant,
+                         notes=notes, kind="purchase")
+
+    assert entry_label(_e(merchant="AMZN"), "(无)") == "AMZN"
+    assert entry_label(_e(notes="JR 东日本周游券"), "(无)") == "JR 东日本周游券"
+    assert entry_label(_e(merchant="招行", notes="差额"), "(无)") == "招行〔差额〕"
+    assert entry_label(_e(), "(无)") == "(无)"
+    assert len(entry_label(_e(notes="长" * 80), "(无)")) == 40   # display cap
+    # synthetic post-date suffix is provenance, not label material
+    assert entry_label(_e(merchant="AMZN", notes="入账 2026-10-01"), "(无)") == "AMZN"
+    assert entry_label(_e(notes="JR pass 入账 2026-10-01"), "(无)") == "JR pass"
+    assert strip_post_date_note("入账 2026-10-01") == ""

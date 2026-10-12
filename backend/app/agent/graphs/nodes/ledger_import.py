@@ -35,7 +35,9 @@ from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date, to_storage_utc
 from app.services.exchange_rate import get_rate_series
-from app.services.reconciliation import MatchPair, NormalizedStatement, match_statement
+from app.services.reconciliation import (
+    MatchPair, NormalizedStatement, entry_label, match_statement,
+)
 from app.services.tabular_import import (
     CURRENCY_WORDS,
     ImportChunk,
@@ -869,7 +871,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         shown = actionable_missing[:limit]
         for i, e in enumerate(shown, 1):
             acc = acc_by_id.get(account_map.get(labels_of(e)) or -1)
-            lines.append(f"  {i}. {e.date.strftime('%m-%d')} {e.merchant or '(无商户)'} "
+            lines.append(f"  {i}. {e.date.strftime('%m-%d')} {entry_label(e, '(无商户)')} "
                          f"{e.amount} {e.currency or '?'}"
                          + (f" → {acc.name}" if acc else ""))
         if len(actionable_missing) > limit:
@@ -1018,7 +1020,8 @@ def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
         user_id=uid, account_id=item.get("account_id"),
         original_amount=amt, currency=cur,
         exchange_rate=rate, base_amount=base, base_currency=lg_cur,
-        title=(item.get("title") or item.get("merchant") or "导入补记")[:120],
+        title=(item.get("title") or item.get("merchant") or item.get("notes")
+               or "导入补记")[:120],
         merchant=(item.get("merchant") or "")[:120] or None,
         notes=notes, txn_date=normalize_txn_date(txn_dt),
     )

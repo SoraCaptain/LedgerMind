@@ -402,6 +402,9 @@ async def test_actions_record_missing(monkeypatch, tmp_path, seeded_account):
          "date": _date(2026, 9, 28), "merchant": "WECHAT PAY", "notes": ""},
         {"type": "expense", "amount": 1234, "currency": "HKD",
          "date": _date(2026, 9, 30), "merchant": "AMZN MKTPLACE", "notes": "入账 2026-10-01"},
+        {"type": "expense", "amount": 88.43, "currency": "HKD",
+         "date": _date(2026, 9, 18), "merchant": "",
+         "notes": "YODO FEDEX 8843 入账 2026-09-19"},
     ], account_id=seeded_account.id)
     try:
         r = await parse_statement_node(_actions_state(payload, "1"))
@@ -414,11 +417,32 @@ async def test_actions_record_missing(monkeypatch, tmp_path, seeded_account):
         assert tx.txn_date.date() == _date(2026, 9, 28)
         assert tx.title == "WECHAT PAY" and "账单对账补记" in tx.notes
         assert f"#{tx.id}" in r["pending_interrupt_reason"]
-        # one entry remains → re-parked with the remaining payload
-        assert len(r["preliminary_data"]["missing"]) == 1
+        # two entries remain → re-parked with the remaining payload
+        assert len(r["preliminary_data"]["missing"]) == 2
         assert r["preliminary_data"]["missing"][0]["merchant"] == "AMZN MKTPLACE"
+
+        # notes-only entry (no merchant on the statement line): notes
+        # becomes the title instead of the generic 账单补记 fallback
+        await parse_statement_node(_actions_state(r["preliminary_data"], "2"))
+        db = SessionLocal()
+        try:
+            tx = db.query(Transaction).filter(
+                Transaction.user_id == UID,
+                Transaction.title == "YODO FEDEX 8843").one()
+            assert tx.merchant is None
+            assert "账单对账补记；YODO FEDEX 8843 入账 2026-09-19" in tx.notes
+        finally:
+            db.close()
     finally:
         _del_txns("WECHAT PAY")
+        db = SessionLocal()
+        try:
+            db.query(Transaction).filter(
+                Transaction.user_id == UID,
+                Transaction.title == "YODO FEDEX 8843").delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
 
 
 async def test_actions_record_all_and_close(monkeypatch, tmp_path, seeded_account):
