@@ -270,6 +270,123 @@ async def test_create_wallet_and_skip(clean_db, tmp_path):
     assert "已补记 1 笔" in final["reply"]
 
 
+def test_parse_indexed_answers_range_forms():
+    a, bad = li_mod._parse_indexed_answers("1=新建 2-6=跳过")
+    assert a == {1: "新建", **{i: "跳过" for i in range(2, 7)}}
+    assert bad == []
+    a, bad = li_mod._parse_indexed_answers("3～1=新建，7=招行")     # reversed + wave
+    assert a == {1: "新建", 2: "新建", 3: "新建", 7: "招行"}
+    assert bad == []
+    a, bad = li_mod._parse_indexed_answers("2至6=跳过")
+    assert a == {i: "跳过" for i in range(2, 7)}
+    a, bad = li_mod._parse_indexed_answers("1=WeChat-Pay")      # dash in value
+    assert a == {1: "WeChat-Pay"} and bad == []
+    a, bad = li_mod._parse_indexed_answers("1-5000=跳过 随便")    # absurd span
+    assert a == {} and bad == ["1-5000=跳过", "随便"]
+
+
+async def test_account_range_answer_creates_and_skips(clean_db, tmp_path):
+    """「1=新建 2-6=跳过」— the range must expand: the skipped tail used
+    to be silently dropped and re-asked (regression, chat 2026-10-12)."""
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+    assert "还没对上" in r["pending_interrupt_reason"]      # 7211 card + 零钱 + 零钱通
+
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], "1=新建 2-3=跳过")))
+    report = done["pending_interrupt_reason"]
+    assert "还没对上" not in report                # one round settles all three
+    assert "招商银行储蓄卡（新建）" in report
+    assert "已跳过账户" in report and "零钱、零钱通" in report
+
+    final = await import_ledger_node(_resume(path, done["preliminary_data"], "1"))
+    assert "已补记 1 笔" in final["reply"]         # only the card row is recordable
+
+
+def test_validated_norm_answers_filters():
+    assert li_mod._validated_norm_answers(
+        json.dumps({"0": "跳过", "4": "新建", "2": "跳过", "1": "  ", "3": 7}), 3
+    ) == {2: "跳过"}
+    assert li_mod._validated_norm_answers("不是 JSON", 3) == {}
+    assert li_mod._validated_norm_answers('["跳过"]', 3) == {}
+    assert li_mod._validated_norm_answers('{"1": "跳过"}', 3) == {1: "跳过"}
+
+
+async def test_account_free_text_llm_normalization(clean_db, tmp_path, monkeypatch):
+    """「除了1都跳过」— regex can't parse it; one LLM pass fills 2/3 and
+    the unanswered item survives as a narrowed re-ask."""
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+    assert "有 3 个支付账户还没对上" in r["pending_interrupt_reason"]
+
+    monkeypatch.setattr(li_mod, "get_text_llm", _norm_llm({"2": "跳过", "3": "跳过"}))
+    r2 = await import_ledger_node(_resume(path, r["preliminary_data"], "除了1都跳过"))
+    ask = r2["pending_interrupt_reason"]
+    assert "有 1 个支付账户还没对上" in ask       # only the card left
+    assert "招商银行储蓄卡(7211)" in ask
+    assert "未理解" not in ask and "❌" not in ask
+
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r2["preliminary_data"], "1=新建")))
+    report = done["pending_interrupt_reason"]
+    assert "招商银行储蓄卡（新建）" in report
+    assert "已跳过账户" in report and "零钱、零钱通" in report
+
+
+async def test_account_all_skip_shortcut_skips_llm(clean_db, tmp_path, monkeypatch):
+    """「都跳过」 resolves deterministically — the LLM must not even be
+    consulted (the factory raises if it is)."""
+    def _no_llm(temperature=0.0):
+        raise AssertionError("LLM must not be consulted for the all-skip shortcut")
+    monkeypatch.setattr(li_mod, "get_text_llm", _no_llm)
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], "都跳过")))
+    out = done.get("pending_interrupt_reason") or done.get("reply", "")
+    assert "已跳过账户" in out and "零钱通" in out
+    db = SessionLocal()
+    try:
+        assert db.query(Account).filter(Account.user_id == UID,
+                                         Account.name == "招商银行储蓄卡").count() == 0
+    finally:
+        db.close()
+
+
+async def test_account_llm_failure_falls_back(clean_db, tmp_path, monkeypatch):
+    """API down mid-round must not block the HITL: free text degrades to
+    the deterministic 没看懂 re-ask."""
+    class _DownLLM:
+        async def ainvoke(self, messages):
+            raise RuntimeError("api down")
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _DownLLM())
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+
+    r2 = await import_ledger_node(_resume(path, r["preliminary_data"], "随便处理一下吧"))
+    ask = r2["pending_interrupt_reason"]
+    assert "有 3 个支付账户还没对上" in ask
+    assert "没看懂" in ask
+
+
+async def test_account_llm_output_validated(clean_db, tmp_path, monkeypatch):
+    """Out-of-range ordinals / empty values in the normalizer JSON are
+    dropped; only the legal items apply."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _norm_llm(
+        {"0": "跳过", "9": "新建", "2": "跳过", "1": "  ", "3": "跳过"}))
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+
+    r2 = await import_ledger_node(_resume(path, r["preliminary_data"], "就按我说的办"))
+    assert "有 1 个支付账户还没对上" in r2["pending_interrupt_reason"]
+
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r2["preliminary_data"], "1=新建")))
+    report = done["pending_interrupt_reason"]
+    assert "已跳过账户" in report and "零钱、零钱通" in report
+
+
 async def test_card_create_stores_last4(clean_db, tmp_path):
     path = _wechat_file(tmp_path, [CARD])
     r = await _run(path)                       # account ask (7211 unmatched)
@@ -397,6 +514,16 @@ def _mock_llm(mapping: dict):
                 content = json.dumps(mapping, ensure_ascii=False)
             return _Resp()
     return lambda temperature=0.0: _FakeLLM()
+
+
+def _norm_llm(mapping: dict):
+    """Fake answer-normalizer LLM returning the given {序号: 答案} JSON."""
+    class _LLM:
+        async def ainvoke(self, messages):
+            class _Resp:
+                content = json.dumps(mapping, ensure_ascii=False)
+            return _Resp()
+    return lambda temperature=0.0: _LLM()
 
 
 GENERIC_MAP = {
@@ -682,6 +809,48 @@ async def test_category_answer_overrides_and_alias_clash(clean_db, tmp_path, mon
         db.close()
 
 
+async def test_category_range_answer_skips_all(clean_db, tmp_path, monkeypatch):
+    """「1-3=跳过」 clears every proposal in one round — no re-ask of the
+    leftovers."""
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _cat_llm())
+    _mk_category("餐饮")
+    _mk_account("八达通 w")
+    p = tmp_path / "c.csv"
+    p.write_text(CAT_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1-3=跳过"))
+    assert "建议的分类映射" not in (r.get("pending_interrupt_reason") or "")
+    parked = r["preliminary_data"]
+    assert parked["category_map"]["蔬菜"] is None
+    assert parked["category_map"]["水果"] is None
+    assert parked["category_map"]["借出"] is None
+    r = await import_ledger_node(_resume(str(p), parked, "1=TestLedger"))
+    assert "疑似漏记 4 笔" in r["pending_interrupt_reason"]
+
+
+async def test_category_free_text_llm_normalization(clean_db, tmp_path, monkeypatch):
+    """「除了1全跳过」— the LLM fills 2/3; unanswered 蔬菜 stays unmapped
+    (documented partial-answer semantic: no category re-ask)."""
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _cat_llm())
+    _mk_category("餐饮")
+    _mk_account("八达通 w")
+    p = tmp_path / "c.csv"
+    p.write_text(CAT_CSV, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    monkeypatch.setattr(li_mod, "get_text_llm", _norm_llm({"2": "跳过", "3": "跳过"}))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "除了1全跳过"))
+    parked = r["preliminary_data"]
+    assert parked["category_map"].get("水果") is None
+    assert parked["category_map"].get("借出") is None
+    assert "蔬菜" not in parked["category_map"]       # unanswered → unmapped
+    r = await import_ledger_node(_resume(str(p), parked, "1=TestLedger"))
+    assert "疑似漏记 4 笔" in r["pending_interrupt_reason"]
+
+
 async def test_category_over_threshold_unmapped_not_blocking(clean_db, tmp_path, monkeypatch):
     """Beyond the asked threshold the confirm round gives up: proposals all
     land unmapped and the reconcile proceeds."""
@@ -879,6 +1048,47 @@ async def test_source_ledger_named_wechat_asks_not_default(clean_db, tmp_path, m
     assert "源账本还没对上" in ask and "微信 —— 1 笔" in ask   # asks, no default
     done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=人民币日常"))
     assert "微信→人民币日常(CNY)" in done["pending_interrupt_reason"]
+
+
+async def test_source_ledger_range_answer_skips_all(clean_db, tmp_path, monkeypatch):
+    """「1-2=跳过」 resolves every unknown source ledger in one round;
+    entries fall back to currency resolution."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("八达通 w", atype=AccountType.other)
+    _mk_category("餐饮")
+    p = tmp_path / "two-ledgers.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,甲本,人民币,a\n"
+                 "2026-09-24 10:00:00,20.0,支出,餐饮,八达通 w,乙本,人民币,b\n",
+                 encoding="utf-8")
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "源账本还没对上" in ask and "甲本" in ask and "乙本" in ask
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1-2=跳过"))
+    report = done.get("pending_interrupt_reason") or done.get("reply", "")
+    assert "已跳过源账本：甲本、乙本" in report
+    assert "疑似漏记 2 笔" in report
+
+
+async def test_ledger_free_text_llm_normalization(clean_db, tmp_path, monkeypatch):
+    """「这些账本都不用了」— one LLM pass skips both unknown source ledgers."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("八达通 w", atype=AccountType.other)
+    _mk_category("餐饮")
+    p = tmp_path / "free.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,甲本,人民币,a\n"
+                 "2026-09-24 10:00:00,20.0,支出,餐饮,八达通 w,乙本,人民币,b\n",
+                 encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "源账本还没对上" in r["pending_interrupt_reason"]
+    monkeypatch.setattr(li_mod, "get_text_llm", _norm_llm({"1": "跳过", "2": "跳过"}))
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "这些账本都不用了"))
+    report = done.get("pending_interrupt_reason") or done.get("reply", "")
+    assert "已跳过源账本：甲本、乙本" in report
+    assert "疑似漏记 2 笔" in report
 
 
 async def test_wechat_ledger_wrong_then_right_answer_survives(clean_db, tmp_path):
@@ -1277,3 +1487,109 @@ async def test_unknown_category_no_refire_across_chunk_rounds(clean_db, tmp_path
     done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "全部补记"))
     assert "分类映射" not in done["pending_interrupt_reason"]   # nav round stays clean
     assert "2026-05" in done["pending_interrupt_reason"]        # next block offered
+
+
+async def test_ledger_round_rescan_picks_up_ui_created_ledger(clean_db, tmp_path, monkeypatch):
+    """Regression (chat 2026-10-12 946-948): user creates the missing-currency
+    ledger in the UI and replies 「已新建」— the round must rescan and accept
+    the unique same-currency ledger instead of burning its last retry."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("八达通 w", atype=AccountType.other)
+    _mk_category("餐饮")
+    p = tmp_path / "usd.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,,USD,a\n",
+                 encoding="utf-8")
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "USD" in ask and "记到哪个账本" in ask
+
+    db = SessionLocal()
+    try:
+        usd = Ledger(owner_id=UID, name="美元T", currency="USD")
+        db.add(usd)
+        db.commit()
+        db.refresh(usd)
+        usd_id = usd.id
+    finally:
+        db.close()
+
+    try:
+        done = await import_ledger_node(
+            _resume(str(p), r["preliminary_data"], "已新建", asked=3))
+        report = done.get("pending_interrupt_reason") or done.get("reply", "")
+        assert "还是没对上账本" not in report        # asked=3 would give up pre-fix
+        assert "疑似漏记 1 笔" in report
+        assert done["preliminary_data"]["ledgers"]["USD"] == usd_id
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Ledger).filter(Ledger.owner_id == UID,
+                                    Ledger.name == "美元T").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_chunk_walk_account_correction_moves_alias(clean_db, tmp_path, monkeypatch):
+    """Regression (chat 2026-10-12 954-956): a label auto-mapped through a
+    seeded alias (wechat→微信) must be correctable mid-walk —「wechat 对应的
+    是 WechatHK」remaps, MOVES the alias off the wrong claimer, and re-renders
+    the current block under the new mapping."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    monkeypatch.setattr(li_mod.agent_settings, "import_chunk_trigger_rows", 3)
+    _mk_account("微信", atype=AccountType.wechat, aliases=["wechat"])
+    wechathk_id = _mk_account("WechatHK", currency="HKD")
+    _mk_category("餐饮")
+    rows = ["2026-05-01 12:00:00,10,支出,餐饮,wechat,,人民币,a",
+            "2026-05-02 12:00:00,11,支出,餐饮,wechat,,人民币,b",
+            "2026-06-01 12:00:00,20,支出,餐饮,wechat,,人民币,c",
+            "2026-07-01 12:00:00,30,支出,餐饮,wechat,,人民币,d"]
+    p = tmp_path / "corr.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n" + "\n".join(rows) + "\n",
+                 encoding="utf-8")
+
+    try:
+        r = await _run(str(p))                                  # granularity ask
+        r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "按月"))
+        rep = r["pending_interrupt_reason"]
+        assert "wechat→微信（自动）" in rep                     # the wrong automap
+
+        fixed = await import_ledger_node(
+            _resume(str(p), r["preliminary_data"], "Wechat 对应的是 WechatHK"))
+        rep2 = fixed["pending_interrupt_reason"]
+        assert "已把「wechat」改映射到「WechatHK」" in rep2
+        assert "wechat→WechatHK（映射）" in rep2
+        assert "2026-07 块" in rep2                             # same block re-parked
+        parked_map = fixed["preliminary_data"]["account_map"]
+        assert parked_map["wechat"] == wechathk_id
+        assert "WeChat" not in parked_map   # cased reply must not fork a second key
+
+        db = SessionLocal()
+        try:
+            wx = db.query(Account).filter(Account.user_id == UID, Account.name == "微信").one()
+            hk = db.query(Account).filter(Account.user_id == UID, Account.name == "WechatHK").one()
+            assert "wechat" not in (wx.aliases or [])           # alias moved out
+            assert "wechat" in (hk.aliases or [])
+        finally:
+            db.close()
+
+        # unknown label → correction declines, normal 没看懂 still applies
+        miss = await import_ledger_node(
+            _resume(str(p), fixed["preliminary_data"], "foo 对应的是 bar"))
+        assert "没看懂这轮回复" in miss["pending_interrupt_reason"]
+
+        # known label + bad target → named error, mapping untouched
+        bad = await import_ledger_node(
+            _resume(str(p), fixed["preliminary_data"], "wechat 对应的是 不存在户"))
+        assert "不是你的账户" in bad["pending_interrupt_reason"]
+        assert bad["preliminary_data"]["account_map"]["wechat"] == wechathk_id
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID,
+                                     Account.name.in_(["微信", "WechatHK"])).delete()
+            db.commit()
+        finally:
+            db.close()

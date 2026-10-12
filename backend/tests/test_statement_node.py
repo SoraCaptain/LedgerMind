@@ -1359,3 +1359,179 @@ async def test_fx_pair_already_booked_consumes_legs(monkeypatch, tmp_path, dual_
         finally:
             db.close()
         _del_txns("FUND")
+
+
+# ── file recovery: a bare parse_statement re-offers the latest upload ───
+
+import os as _os
+import shutil as _shutil
+from datetime import datetime as _dt, timedelta as _td
+
+from app.models.chat_message import ChatMessage as _ChatMessage
+from tests.test_ledger_import_node import CARD as _WXCARD, _wechat_file as _wx_file
+
+
+@pytest.fixture()
+def recover_env(tmp_path, monkeypatch):
+    """One recent WeChat-bill upload on disk + its chat row; cleaned after."""
+    up = tmp_path / "uploads"
+    up.mkdir()
+    name = "a1b2c3d4e5f6.xlsx"
+    _shutil.copy(_wx_file(tmp_path, [_WXCARD]), up / name)
+    monkeypatch.setattr(stmt_mod, "UPLOAD_DIR", str(up))
+    url = f"/api/v1/upload/{name}"
+    db = SessionLocal()
+    try:
+        db.add(_ChatMessage(user_id=UID, role="user", content="[文件]",
+                            image_url=url, created_at=_dt.utcnow()))
+        db.commit()
+    finally:
+        db.close()
+    yield _os.path.realpath(str(up / name))
+    db = SessionLocal()
+    try:
+        db.query(_ChatMessage).filter(_ChatMessage.user_id == UID,
+                                      _ChatMessage.image_url == url).delete()
+        db.commit()
+    finally:
+        db.close()
+
+
+async def test_recent_upload_offered(recover_env):
+    r = await parse_statement_node({"user_id": UID})
+    reason = r.get("pending_interrupt_reason") or ""
+    assert "要用它继续对账吗" in reason and "a1b2c3d4" in reason
+    assert r["preliminary_data"]["stage"] == "file_recover"
+    assert r["preliminary_data"]["recover_candidate"] == recover_env
+    assert [o["value"] for o in r["interrupt_payload"]["options"]] == ["用", "不用"]
+
+
+async def test_recent_upload_yes_resumes_import(recover_env):
+    r = await parse_statement_node(
+        {"user_id": UID, "text": "用", "pending_question": "要用它继续对账吗？",
+         "hitl_data": {"stage": "file_recover", "recover_candidate": recover_env}})
+    reason = r.get("pending_interrupt_reason") or r.get("reply", "")
+    assert "还没对上" in reason            # the recovered file really ran through import
+
+
+async def test_recent_upload_declined(recover_env):
+    r = await parse_statement_node(
+        {"user_id": UID, "text": "不用", "pending_question": "要用它继续对账吗？",
+         "hitl_data": {"stage": "file_recover", "recover_candidate": recover_env}})
+    assert "月结单 PDF" in r["reply"]
+    assert "pending_interrupt_reason" not in r
+
+
+async def test_recent_upload_expired_or_image_only(tmp_path, monkeypatch):
+    up = tmp_path / "uploads"
+    up.mkdir()
+    monkeypatch.setattr(stmt_mod, "UPLOAD_DIR", str(up))
+    (up / "ff001.jpeg").write_bytes(b"x")            # receipt image → never offered
+    (up / "ff002.xlsx").write_bytes(b"x")            # on disk but 25h old
+    url_j, url_old = "/api/v1/upload/ff001.jpeg", "/api/v1/upload/ff002.xlsx"
+    db = SessionLocal()
+    try:
+        db.add(_ChatMessage(user_id=UID, role="user", content="x",
+                            image_url=url_j, created_at=_dt.utcnow()))
+        db.add(_ChatMessage(user_id=UID, role="user", content="x",
+                            image_url=url_old,
+                            created_at=_dt.utcnow() - _td(hours=25)))
+        db.commit()
+    finally:
+        db.close()
+    try:
+        r = await parse_statement_node({"user_id": UID})
+        assert "月结单 PDF" in r["reply"]            # no offer, plain ask
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(_ChatMessage).filter(
+                _ChatMessage.image_url.in_([url_j, url_old])).delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_recover_pending_new_file_wins(recover_env):
+    from pathlib import Path
+    fresh = _wx_file(Path(recover_env).parent, [_WXCARD], name="9999fresh.xlsx")
+    r = await parse_statement_node(
+        {"user_id": UID, "text": "", "file_path": fresh,
+         "hitl_data": {"stage": "file_recover", "recover_candidate": recover_env}})
+    reason = r.get("pending_interrupt_reason") or r.get("reply", "")
+    assert "还没对上" in reason                # new file processed, no recovery loop
+
+
+async def test_recovery_chain_survives_next_round(recover_env, monkeypatch):
+    """Regression (chat 2026-10-12, msgs 936-940): the file replayed by the
+    recovery round must ride the parked state — the NEXT resume used to see
+    file_path=None and fell back to 请发送文件, killing the import mid-flow."""
+    from app.agent.runtime import agent_runtime
+
+    class _FakeLLM:
+        async def ainvoke(self, messages):
+            class _Resp:
+                content = ('{"intent": "parse_statement", "confidence": 0.9, '
+                           '"data": {}, "detected_currency": null, '
+                           '"currency_mismatch": false}')
+            return _Resp()
+
+    monkeypatch.setattr("app.agent.graphs.classifier.get_text_llm",
+                        lambda temperature=0.0: _FakeLLM())
+    agent_runtime.memory_managers.pop(f"user:{UID}", None)
+    agent_runtime._pending.pop(str(UID), None)
+    if agent_runtime.app is None:
+        await agent_runtime.initialize()
+
+    db = SessionLocal()
+    try:
+        base_id = db.query(_ChatMessage.id).filter(
+            _ChatMessage.user_id == UID).order_by(_ChatMessage.id.desc()).first()
+        base_id = base_id[0] if base_id else 0
+    finally:
+        db.close()
+
+    try:
+        r1 = await agent_runtime.chat(text="确认", user_id=UID)      # fresh → offer
+        assert "要用它继续对账吗" in r1["reply"]
+        r2 = await agent_runtime.chat(text="用", user_id=UID)        # resume → replay
+        assert "还没对上" in r2["reply"]                              # account ask ran
+        r3 = await agent_runtime.chat(text="1=跳过 2=跳过", user_id=UID)
+        assert "请发送银行" not in r3["reply"]                        # THE regression
+        # past the account round into the ledger round (ask or its give-up)
+        assert "记到哪个账本" in r3["reply"] or "还是没对上账本" in r3["reply"]
+    finally:
+        agent_runtime._pending.pop(str(UID), None)
+        agent_runtime.memory_managers.pop(f"user:{UID}", None)
+        db = SessionLocal()
+        try:
+            db.query(_ChatMessage).filter(_ChatMessage.user_id == UID,
+                                          _ChatMessage.id > base_id).delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_ledger_answer_or_rescan_paths(seeded_ledgers):
+    """Name match wins; a name miss rescans a unique same-currency ledger
+    (created after the ask); ambiguous stays None."""
+    from app.models.ledger import Ledger
+
+    db = SessionLocal()
+    try:
+        u1 = Ledger(owner_id=UID, name="美元U1", currency="USD")
+        db.add(u1)
+        db.commit()
+        db.refresh(u1)
+        assert stmt_mod._ledger_answer_or_rescan(db, UID, "美元U1", None).id == u1.id
+        assert stmt_mod._ledger_answer_or_rescan(db, UID, "已新建", "USD").id == u1.id
+        assert stmt_mod._ledger_answer_or_rescan(db, UID, "已新建", None) is None
+
+        db.add(Ledger(owner_id=UID, name="美元U2", currency="USD"))
+        db.commit()
+        assert stmt_mod._ledger_answer_or_rescan(db, UID, "已新建", "USD") is None
+    finally:
+        db.query(Ledger).filter(Ledger.owner_id == UID,
+                                Ledger.name.in_(["美元U1", "美元U2"])).delete()
+        db.commit()
+        db.close()

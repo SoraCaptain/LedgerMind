@@ -187,6 +187,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |
 | `LANGFUSE_HOST` | (empty) | Langfuse server 地址；空 = https://cloud.langfuse.com |
 | `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
+| `FILE_RECOVER_WINDOW_H` | 24 | 裸 parse_statement（无附件）可重提最近上传账单文件的窗口期；确认后才继续 |
 | `RECONCILE_DATE_BUFFER_DAYS` | 2 | 对账匹配日期窗口（有交易日的条目） |
 | `RECONCILE_POST_DATE_BUFFER_DAYS` | 5 | 仅过账日条目的宽窗口（过账滞后容差） |
 | `RECONCILE_MAX_ENTRIES` | 100 | 单份月结单条目上限 |

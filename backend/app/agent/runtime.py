@@ -283,7 +283,9 @@ class LedgerGraphRuntime:
                         # keep the receipt image alive across HITL rounds —
                         # the final record step binds it to the txn
                         "image_path": saved.get("image_path"),
-                        "file_path": saved.get("file_path"),
+                        # a node-attached file (recovery replay) must keep the
+                        # chain alive for every later HITL round
+                        "file_path": saved.get("file_path") or result.get("file_path"),
                         "tz_offset": saved.get("tz_offset"),
                     }
                     reply = result.get("pending_interrupt_reason", "请提供更多信息。")

@@ -53,7 +53,114 @@ TABULAR_IMPORT_EXTS = frozenset({".csv", ".xlsx", ".xls"})
 _WALLET_LABELS = frozenset({"零钱", "零钱通", "微信零钱", "微信钱包", "WeChat Pay HK"})
 _CARD_RE = re.compile(r"^(.+)[（(](\d{4})[)）]\s*$")
 _ACCOUNT_ANSWER_RE = re.compile(r"^(\d+)\s*[=＝:：]\s*(.+)$")
+_ANSWER_RANGE_RE = re.compile(
+    r"^(\d+)\s*[-－–—~～〜至到]\s*(\d+)\s*[=＝:：]\s*(.+)$")
+_ANSWER_RANGE_MAX_SPAN = 200
 _MONTH_ACTION_RE = re.compile(r"^补(\d{4})-(\d{2})$")
+
+# mid-walk account remap:「wechat 对应的是 WechatHK」「wechat=WechatHK」「把X记到Y」
+_ACCOUNT_CORRECT_RE = re.compile(
+    r"^(?:把\s*)?(.+?)\s*(?:对应的是|对应|应该是|记到|记入|归到|归入|改成|改为|换成|用|是|→|=|＝)\s*(.+)$")
+
+_ALL_SKIP_WORDS = frozenset({"全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射"})
+
+_ANSWER_NORM_PROMPT = """你是对账助手的追问答案归一化器。用户面对一个编号清单用自由文本回复，
+把回复翻译成严格的 JSON 对象（形如 {"1": "新建", "2": "跳过"}），只输出 JSON。
+规则：
+1. 按清单 kind 决定合法答案；名称保持用户原话（含简称），不要改写、翻译或补全。
+2. 区间（2-4、2至4、2~4）与并列列举都展开成每个序号一条。
+3. 「全部/都/其余/剩下的/除了N」这类指代按清单展开到具体序号。
+4. 用户没有表达任何意图的序号不要出现在结果里；整体看不懂就返回 {}。"""
+
+_ANSWER_KIND_HINTS = {
+    "account": "本清单合法答案：「跳过」「新建」或系统账户名原话（如 招行）。",
+    "category": "本清单合法答案：「跳过」或用户自己的分类名原话；没有「新建」选项。",
+    "ledger": "本清单合法答案：「跳过」「新建」或账本名原话（如 港币本）。",
+}
+
+
+def _parse_indexed_answers(text: str) -> tuple[dict[int, str], list[str]]:
+    """Split a multi-item HITL reply into {序号: 答案} + unmatched tokens.
+
+    Accepts `N=答案` and the range form `N-M=答案`（「1=新建 2-6=跳过」）;
+    reversed ranges are swapped, spans beyond _ANSWER_RANGE_MAX_SPAN land
+    in the bad list instead of fanning out a huge dict.
+    """
+    answers: dict[int, str] = {}
+    bad: list[str] = []
+    for tok in re.split(r"[\s,，、;；]+", (text or "").strip()):
+        if not tok:
+            continue
+        m = _ANSWER_RANGE_RE.match(tok)
+        if m is not None:
+            a, b = int(m.group(1)), int(m.group(2))
+            if a > b:
+                a, b = b, a
+            if b - a > _ANSWER_RANGE_MAX_SPAN:
+                bad.append(tok)
+            else:
+                for i in range(a, b + 1):
+                    answers[i] = m.group(3).strip()
+            continue
+        m = _ACCOUNT_ANSWER_RE.match(tok)
+        if m is not None:
+            answers[int(m.group(1))] = m.group(2).strip()
+        else:
+            bad.append(tok)
+    return answers, bad
+
+
+def _validated_norm_answers(raw: str, n: int) -> dict[int, str]:
+    """Fail-closed filter over the normalizer JSON: ordinal must be within
+    the asked list, answer a non-empty string (capped at accounts.name's
+    varchar(120)); everything else is dropped, never guessed."""
+    obj = _safe_json(raw or "")
+    if not isinstance(obj, dict):
+        return {}
+    out: dict[int, str] = {}
+    for k, v in obj.items():
+        if not (isinstance(k, str) and k.isdigit() and isinstance(v, str)):
+            continue
+        i = int(k)
+        if 1 <= i <= n and v.strip():
+            out[i] = v.strip()[:120]
+    return out
+
+
+async def _normalize_answers_llm(text: str, items: list[str], kind: str) -> dict[int, str]:
+    """ONE validated flash call translating a free-text reply into the
+    same {序号: 答案} the regex layer produces. Never raises — an API
+    failure degrades to the regex result instead of blocking the HITL round."""
+    listing = "\n".join(f"{i}. {label}" for i, label in enumerate(items, 1))
+    try:
+        resp = await get_text_llm(temperature=0.0).ainvoke([
+            {"role": "system", "content":
+                _ANSWER_NORM_PROMPT + "\n" + _ANSWER_KIND_HINTS[kind]},
+            {"role": "user", "content": f"清单：\n{listing}\n\n用户回复：{text}"},
+        ])
+        return _validated_norm_answers(resp.content, len(items))
+    except Exception:
+        logger.warning("answer_norm_llm_failed", kind=kind)
+        return {}
+
+
+async def _parse_answers(text: str, items: list[str], kind: str,
+                         bare_degrade: bool = False) -> tuple[dict[int, str], list[str], bool]:
+    """Two-layer answer parsing: regex first (zero cost), then ONE LLM
+    normalization pass when tokens remain unmatched or nothing parsed.
+    Regex answers win conflicts; returns (answers, bad tokens, llm_used)."""
+    answers, bad = _parse_indexed_answers(text)
+    if not answers and bad and bare_degrade and len(items) == 1:
+        return {1: " ".join(bad)}, [], False      # single question, free answer
+    if bad or not answers:
+        if not (text or "").strip():
+            return answers, bad, False          # empty reply: nothing to normalize
+        llm_ans = await _normalize_answers_llm(text, items, kind)
+        if llm_ans:
+            merged = dict(llm_ans)
+            merged.update(answers)
+            return merged, bad, True
+    return answers, bad, False
 
 
 def _num_key(s: str | None) -> str:
@@ -153,7 +260,7 @@ def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
     for a in accounts[:6 - len(options)]:
         options.append({"label": a.name, "value": a.name})
     lines.append("回复：序号=系统账户名（如 1=招行）、序号=新建、序号=跳过，可一次答多项"
-                 "（如「1=招行 2=新建」）。")
+                 "（如「1=招行 2-6=跳过」）。")
     carry["stage"] = "account_map"
     carry["unresolved_labels"] = unresolved
     return {
@@ -165,27 +272,20 @@ def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
     }
 
 
-def _apply_account_answers(db, uid: int, text: str, unresolved, currency: str,
-                           account_map: dict, skipped: list, created: list) -> list[str]:
-    """Parse `N=答案` tokens against the numbered unresolved labels.
+async def _apply_account_answers(db, uid: int, text: str, unresolved, currency: str,
+                                 account_map: dict, skipped: list, created: list) -> list[str]:
+    """Parse answer tokens against the numbered unresolved labels — regex
+    `N=答案`/`N-M=答案` first, one LLM normalization pass for free text.
 
     Returns error strings; mutates account_map/skipped/created. A single
     unresolved item also accepts the bare answer (button clicks land here).
     """
     errors: list[str] = []
-    answers: dict[int, str] = {}
-    bare: list[str] = []
-    for tok in re.split(r"[\s,，、;；]+", (text or "").strip()):
-        if not tok:
-            continue
-        m = _ACCOUNT_ANSWER_RE.match(tok)
-        if m:
-            answers[int(m.group(1))] = m.group(2).strip()
-        else:
-            bare.append(tok)
-
-    if not answers and len(unresolved) == 1 and bare:
-        answers[1] = " ".join(bare)          # degrade: one question, free answer
+    if (text or "").strip() in _ALL_SKIP_WORDS:
+        skipped.extend(label for label, _c, _r in unresolved)
+        return []
+    labels = [label or "（无账户列）" for label, _c, _r in unresolved]
+    answers, bare, llm_used = await _parse_answers(text, labels, "account", bare_degrade=True)
 
     for i, (label, _count, _reason) in enumerate(unresolved, 1):
         ans = answers.get(i)
@@ -207,7 +307,9 @@ def _apply_account_answers(db, uid: int, text: str, unresolved, currency: str,
         if label:
             _persist_alias(db, acc, label)
     if not answers:
-        errors.append("没看懂回复格式，请用「序号=答案」")
+        errors.append("没看懂回复格式，请用「序号=答案」或直接说明哪些新建/跳过/映射到哪")
+    elif bare and not llm_used:
+        errors.append("未理解：" + "、".join(bare))
     return errors
 
 
@@ -215,13 +317,13 @@ def _apply_account_answers(db, uid: int, text: str, unresolved, currency: str,
 
 async def import_ledger_node(state: dict) -> dict:
     from app.agent.graphs.nodes.statements import (   # lazy: statements imports us
-        _ledger_ask_for, _resolve_statement_ledgers,
+        _ledger_answer_or_rescan, _ledger_ask_for, _resolve_statement_ledgers,
     )
 
     data = merge_resume_fields(state)
     stage = data.get("stage")
     if stage == "import_actions":
-        return _execute_actions(state, data)
+        return await _execute_actions(state, data)
 
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
@@ -273,7 +375,7 @@ async def import_ledger_node(state: dict) -> dict:
 
         if stage == "account_map":
             carry_unresolved = data.get("unresolved_labels") or []
-            errors = _apply_account_answers(
+            errors = await _apply_account_answers(
                 db, uid, (state.get("text") or ""), carry_unresolved,
                 _dominant_currency(statement), account_map, skipped_labels, created_labels)
             for label in created_labels:
@@ -316,7 +418,7 @@ async def import_ledger_node(state: dict) -> dict:
         category_map: dict = dict(data.get("category_map") or {})
         proposals = data.get("category_proposals")
         if stage == "category_map":
-            errors = _apply_category_answers(
+            errors = await _apply_category_answers(
                 db, uid, (state.get("text") or ""),
                 data.get("category_proposals") or [], category_map)
             proposals = None      # consumed this round
@@ -355,7 +457,7 @@ async def import_ledger_node(state: dict) -> dict:
         all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).all()
         if stage == "ledger_map":
             carry_unresolved = data.get("ledger_unresolved") or []
-            errors = _apply_ledger_answers(
+            errors = await _apply_ledger_answers(
                 db, uid, (state.get("text") or ""), carry_unresolved, statement,
                 source_ledger_map, skipped_ledgers, created_ledgers)
             if errors and asked < 3:
@@ -407,12 +509,9 @@ async def import_ledger_node(state: dict) -> dict:
         wechat_ask = (statement.doc_type == "wechat_bill" and currencies
                       and stage != "ledger")
         if stage == "ledger":
-            from sqlalchemy import func
-            answered = db.query(Ledger).filter(
-                Ledger.owner_id == uid,
-                func.lower(Ledger.name) == (state.get("text") or "").strip().lower(),
-            ).first()
             pending = data.get("pending_currency")
+            answered = _ledger_answer_or_rescan(
+                db, uid, (state.get("text") or "").strip(), pending)
             if answered is not None and pending:
                 ledgers[pending] = answered.id
             remaining = [c for c in (data.get("pending_currencies") or []) if c not in ledgers]
@@ -873,11 +972,79 @@ def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
     return tx
 
 
-def _execute_actions(state: dict, payload: dict) -> dict:
+async def _try_account_correction(state: dict, payload: dict) -> dict | None:
+    """Mid-walk account remap (「wechat 对应的是 WechatHK」) — only fires when
+    the left side names a label this import already mapped/skipped and the
+    right side resolves to a real account; anything else falls through to
+    the normal action parser. Applies the remap, MOVES the alias off any
+    other claimer (a seeded bilingual alias is usually what mis-mapped it),
+    then re-runs the flow so the current block re-reconciles under the new
+    mapping."""
+    m = _ACCOUNT_CORRECT_RE.match((state.get("text") or "").strip())
+    if m is None:
+        return None
+    label = m.group(1).strip()
+    target = m.group(2).strip().rstrip("。，！!？?")
+    account_map = payload.get("account_map") or {}
+    all_labels = list(account_map) + list(payload.get("skipped_labels") or [])
+    known = {str(l).lower() for l in all_labels if l}
+    if label.lower() not in known:
+        return None                       # not about a label of this import
+    # the user's casing must never fork a second key — write under the
+    # file's canonical label or the old mapping survives the redo
+    label = next(str(l) for l in all_labels if l and str(l).lower() == label.lower())
+    uid = state.get("user_id")
+    asked = state.get("asked_count", 0)
+    db = _get_session()
+    try:
+        acc = _resolve_account(db, target, uid)[0]
+        if acc is None:
+            return {
+                "intent": "parse_statement", "asked_count": asked + 1,
+                "preliminary_data": payload,
+                "pending_interrupt_reason": (
+                    f"❌ 「{target}」不是你的账户，映射没有改。"
+                    "回复正确账户名重试，或继续本轮操作。"),
+            }
+        for other in db.query(Account).filter(Account.user_id == uid).all():
+            if other.id == acc.id or not other.aliases:
+                continue
+            kept = [str(a) for a in other.aliases
+                    if str(a).strip().lower() != label.lower()]
+            if len(kept) != len(other.aliases):
+                other.aliases = kept
+        db.commit()   # the moves must persist even when _persist_alias no-ops
+        _persist_alias(db, acc, label)
+        account_map[label] = acc.id
+        payload["skipped_labels"] = [s for s in (payload.get("skipped_labels") or [])
+                                     if (s or "").lower() != label.lower()]
+        provenance = dict(payload.get("mapped_provenance") or {})
+        provenance[label] = "mapped"
+        payload["mapped_provenance"] = provenance
+    finally:
+        db.close()
+
+    carry = dict(payload)
+    carry["stage"] = None
+    redo = await import_ledger_node(
+        {**state, "text": "", "hitl_data": carry, "preliminary_data": None})
+    head = (f"✅ 已把「{label}」改映射到「{acc.name}」，别名已转移，之后导入自动识别。"
+            "已按新映射重新核对：\n")
+    if redo.get("pending_interrupt_reason"):
+        redo["pending_interrupt_reason"] = head + redo["pending_interrupt_reason"]
+    elif redo.get("reply"):
+        redo["reply"] = head + redo["reply"]
+    return redo
+
+
+async def _execute_actions(state: dict, payload: dict) -> dict:
     from app.agent.graphs.nodes.statements import _apply_fill, _apply_fix
 
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
+    correction = await _try_account_correction(state, payload)
+    if correction is not None:
+        return correction
     missing = payload.get("missing") or []
     fixes = {f["key"]: f for f in payload.get("fixes") or []}
     fills = {f["key"]: f for f in payload.get("fills") or []}
@@ -1177,7 +1344,7 @@ def _ask_categories_interrupt(proposals, asked: int, carry: dict) -> dict:
     for i, p in enumerate(proposals, 1):
         suggestion = p.get("suggestion") or "不映射"
         lines.append(f"{i}. {p['source']} → {suggestion}（{p['count']} 笔）")
-    lines.append("回复「确认」全部按建议；或逐条改：序号=你的分类名 / 序号=跳过。")
+    lines.append("回复「确认」全部按建议；或逐条改：序号=你的分类名 / 序号=跳过（区间如 2-5=跳过）。")
     carry["stage"] = "category_map"
     carry["category_proposals"] = proposals
     return {
@@ -1192,7 +1359,7 @@ def _ask_categories_interrupt(proposals, asked: int, carry: dict) -> dict:
     }
 
 
-def _apply_category_answers(db, uid: int, text: str, proposals, category_map) -> list[str]:
+async def _apply_category_answers(db, uid: int, text: str, proposals, category_map) -> list[str]:
     errors: list[str] = []
     text = (text or "").strip()
     categories = db.query(Category).filter(Category.user_id == uid).all()
@@ -1213,21 +1380,13 @@ def _apply_category_answers(db, uid: int, text: str, proposals, category_map) ->
         for p in proposals:
             _confirm(p["source"], p.get("suggestion"))
         return []
-    if text in ("都不映射", "全部跳过", "都跳过"):
+    if (text or "").strip() in _ALL_SKIP_WORDS:
         for p in proposals:
             category_map[p["source"]] = None
         return []
 
-    answers: dict[int, str] = {}
-    bad: list[str] = []
-    for tok in re.split(r"[\s,，、;；]+", text):
-        if not tok:
-            continue
-        m = _ACCOUNT_ANSWER_RE.match(tok)   # same N=answer shape
-        if m:
-            answers[int(m.group(1))] = m.group(2).strip()
-        else:
-            bad.append(tok)
+    answers, bad, llm_used = await _parse_answers(
+        text, [p["source"] for p in proposals], "category")
     if not answers:
         return ["没看懂回复格式：请回复「确认」，或逐条「序号=分类名 / 序号=跳过」"]
     for i, p in enumerate(proposals, 1):
@@ -1242,7 +1401,7 @@ def _apply_category_answers(db, uid: int, text: str, proposals, category_map) ->
             errors.append(f"「{ans}」不是你的分类")
             continue
         _confirm(p["source"], target.name)
-    if bad:
+    if bad and not llm_used:
         errors.append("未理解：" + "、".join(bad))
     return errors
 
@@ -1305,7 +1464,8 @@ def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict) -> dict
             options.append({"label": f"{i}=新建", "value": f"{i}=新建"})
     for l in ledgers[:6 - len(options)]:
         options.append({"label": l.name, "value": l.name})
-    lines.append("回复：序号=本系统账本名（如 1=港币）、序号=新建、序号=跳过（按币种解析），可一次答多项。")
+    lines.append("回复：序号=本系统账本名（如 1=港币）、序号=新建、序号=跳过（按币种解析），"
+                 "可一次答多项（如「1=港币 2-4=跳过」）。")
     carry["stage"] = "ledger_map"
     carry["ledger_unresolved"] = unresolved
     return {
@@ -1317,22 +1477,15 @@ def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict) -> dict
     }
 
 
-def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
+async def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
                           ledger_map: dict, skipped: list, created: list) -> list[str]:
     errors: list[str] = []
+    if (text or "").strip() in _ALL_SKIP_WORDS:
+        skipped.extend(src for src, _c in unresolved)
+        return []
     ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).all()
-    answers: dict[int, str] = {}
-    bare: list[str] = []
-    for tok in re.split(r"[\s,，、;；]+", (text or "").strip()):
-        if not tok:
-            continue
-        m = _ACCOUNT_ANSWER_RE.match(tok)
-        if m:
-            answers[int(m.group(1))] = m.group(2).strip()
-        else:
-            bare.append(tok)
-    if not answers and len(unresolved) == 1 and bare:
-        answers[1] = " ".join(bare)
+    answers, bare, llm_used = await _parse_answers(
+        text, [src for src, _c in unresolved], "ledger", bare_degrade=True)
 
     for i, (src, _count) in enumerate(unresolved, 1):
         ans = answers.get(i)
@@ -1357,7 +1510,9 @@ def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
         ledger_map[src] = target.id
         _persist_ledger_alias(db, uid, src, target)
     if not answers:
-        errors.append("没看懂回复格式，请用「序号=答案」")
+        errors.append("没看懂回复格式，请用「序号=答案」或直接说明哪些新建/跳过/映射到哪")
+    elif bare and not llm_used:
+        errors.append("未理解：" + "、".join(bare))
     return errors
 
 

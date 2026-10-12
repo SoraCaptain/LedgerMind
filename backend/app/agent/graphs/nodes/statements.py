@@ -30,6 +30,7 @@ from app.agent.tools.transactions_tools import (
 )
 from app.agent.tools.vision_tools import _ocr_via_vllm
 from app.models.account import Account
+from app.models.chat_message import ChatMessage
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.routers.upload import UPLOAD_DIR
@@ -93,6 +94,51 @@ def _validate_upload_path(file_path: str) -> str | None:
     root = os.path.realpath(UPLOAD_DIR)
     if real.startswith(root + os.sep) and os.path.isfile(real):
         return real
+    return None
+
+
+_ASK_FOR_FILE = "请发送银行/信用卡的月结单 PDF 或账单/账本文件（CSV/Excel），我来帮你对账。"
+_RECOVERABLE_EXTS = frozenset({".pdf", ".csv", ".xlsx", ".xls"})
+_RECOVER_YES_WORDS = frozenset(
+    {"用", "用它", "用它继续", "继续", "是", "是的", "对", "好", "好的", "可以", "嗯", "yes", "y"})
+
+
+def _ago_text(then: datetime) -> str:
+    mins = max(0, int((datetime.utcnow() - then).total_seconds() // 60))
+    return f"{mins} 分钟前" if mins < 60 else f"{mins // 60} 小时前"
+
+
+def _recent_file_offer(uid) -> tuple[str, str] | None:
+    """Latest still-on-disk bill/statement upload inside the recovery
+    window as (offer text, real path); None when nothing qualifies.
+    Receipts (images) never qualify — the offer is confirm-gated, the file
+    is never silently re-attached."""
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return None
+    cutoff = datetime.utcnow() - timedelta(hours=agent_settings.file_recover_window_h)
+    db = _get_session()
+    try:
+        rows = (db.query(ChatMessage)
+                .filter(ChatMessage.user_id == uid, ChatMessage.role == "user",
+                        ChatMessage.image_url.isnot(None),
+                        ChatMessage.created_at >= cutoff)
+                .order_by(ChatMessage.id.desc()).limit(10).all())
+    finally:
+        db.close()
+    for row in rows:
+        name = os.path.basename(row.image_url)
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in _RECOVERABLE_EXTS:
+            continue
+        real = _validate_upload_path(os.path.join(UPLOAD_DIR, name))
+        if real is None:
+            continue
+        short = name[:8] + "…" + ext
+        kind = "月结单 PDF" if ext == ".pdf" else "账单/账本文件"
+        return (f"检测到你 {_ago_text(row.created_at)}上传过一份{kind}（{short}），"
+                f"要用它继续对账吗？回复「用」继续，或重新发一份新的。", real)
     return None
 
 
@@ -187,6 +233,21 @@ _FX_DEPOSIT_LABELS = frozenset({"DEPOSIT", "存款", "存入", "CASH DEPOSIT"})
 def func_lower_name(text: str):
     from sqlalchemy import func
     return func.lower(Ledger.name) == (text or "").strip().lower()
+
+
+def _ledger_answer_or_rescan(db, uid: int, note: str, pending: str | None):
+    """Ledger named by the reply; on a name miss, a unique same-currency
+    ledger created AFTER the ask (「已新建」 via the UI) — name matching
+    alone can never discover it. Ambiguous (several same-currency) stays
+    None and keeps asking."""
+    answered = db.query(Ledger).filter(Ledger.owner_id == uid,
+                                       func_lower_name(note)).first()
+    if answered is None and pending:
+        same = [lg for lg in db.query(Ledger).filter(Ledger.owner_id == uid).all()
+                if (lg.currency or "").upper() == (pending or "").upper()]
+        if len(same) == 1:
+            answered = same[0]
+    return answered
 
 
 def _ledger_ask_for(db, uid: int, currencies: list[str]):
@@ -497,7 +558,34 @@ async def parse_statement_node(state: dict) -> dict:
 
     file_path = state.get("file_path")
     if not file_path:
-        return {"reply": "请发送银行/信用卡的月结单 PDF 或账单/账本文件（CSV/Excel），我来帮你对账。", "intent": "parse_statement"}
+        if stage == "file_recover":
+            cand = data.get("recover_candidate") or ""
+            text = (state.get("text") or "").strip()
+            real = _validate_upload_path(cand) if text in _RECOVER_YES_WORDS and cand else None
+            if real is not None:
+                # replay the recovered upload as if freshly sent; the yes-word
+                # itself must not leak in as a file note
+                inner = await parse_statement_node(
+                    {**state, "file_path": real, "text": "",
+                     "hitl_data": None, "preliminary_data": None})
+                # the file must ride the returned interrupt into the parked
+                # state — later HITL rounds resume from that state, not here
+                return {**inner, "file_path": real}
+            return {"reply": _ASK_FOR_FILE, "intent": "parse_statement"}
+        offer = _recent_file_offer(state.get("user_id")) if stage is None else None
+        if offer is not None:
+            reason, cand = offer
+            return {
+                "intent": "parse_statement",
+                "preliminary_data": {"stage": "file_recover",
+                                     "recover_candidate": cand},
+                "pending_interrupt_reason": reason,
+                "interrupt_payload": {"options": [
+                    {"label": "用它继续", "value": "用"},
+                    {"label": "不用，重发", "value": "不用"},
+                ]},
+            }
+        return {"reply": _ASK_FOR_FILE, "intent": "parse_statement"}
 
     real = _validate_upload_path(file_path)
     if real is None:
@@ -646,14 +734,10 @@ async def parse_statement_node(state: dict) -> dict:
         # ambiguous/missing currencies ask before the report
         stage_carry = data if stage == "ledger" else {}
         if stage == "ledger":
-            answered = (
-                db.query(Ledger)
-                .filter(Ledger.owner_id == state.get("user_id"),
-                        func_lower_name(user_note))
-                .first()
-            )
-            ledgers = dict(stage_carry.get("ledgers") or {})
             pending = stage_carry.get("pending_currency")
+            answered = _ledger_answer_or_rescan(
+                db, state.get("user_id"), user_note, pending)
+            ledgers = dict(stage_carry.get("ledgers") or {})
             if answered is not None and pending:
                 ledgers[pending] = answered.id
             remaining = [c for c in (stage_carry.get("pending_currencies") or []) if c not in ledgers]

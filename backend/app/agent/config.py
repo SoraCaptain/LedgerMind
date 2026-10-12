@@ -59,6 +59,7 @@ class AgentSettings(BaseSettings):
 
     # Graph
     pending_interrupt_ttl_min: int = 10
+    file_recover_window_h: int = 24      # bare parse_statement may re-offer the latest upload inside this window
 
     # Analyst tool loop
     analyst_max_tool_rounds: int = Field(8, gt=0)
