@@ -21,7 +21,12 @@ from app.agent.config import settings as agent_settings
 from app.agent.graphs.prompts import STATEMENT_EXTRACTION_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import _safe_json, merge_resume_fields
-from app.agent.graphs.nodes.ledger_import import TABULAR_IMPORT_EXTS, import_ledger_node
+from app.agent.graphs.nodes.ledger_import import (
+    TABULAR_IMPORT_EXTS,
+    _action_ops_to_parsed,
+    _normalize_action_ops,
+    import_ledger_node,
+)
 from app.agent.tools.transactions_tools import (
     _compute_base,
     _get_session,
@@ -1015,6 +1020,12 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     fixes = {f["key"]: f for f in payload.get("fixes") or []}
     fills = {f["key"]: f for f in payload.get("fills") or []}
     parsed = _parse_actions(state.get("text") or "", payload)
+    if not any((parsed["missing"], parsed["fixes"], parsed["fills"])) and not parsed["ignore"]:
+        # L2 op fallback for free-text replies (no remap here — labels stay
+        # empty and the validator drops the op)
+        ops = await _normalize_action_ops(state.get("text") or "", payload)
+        if ops:
+            parsed = _action_ops_to_parsed(ops)
 
     lines: list[str] = []
     errors: list[str] = list(parsed["bad"])

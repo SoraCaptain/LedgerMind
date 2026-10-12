@@ -68,19 +68,47 @@ _ACCOUNT_CORRECT_RE = re.compile(
 _ALL_SKIP_WORDS = frozenset({"全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射"})
 
 _ANSWER_NORM_PROMPT = """你是对账助手的追问答案归一化器。用户面对一个编号清单用自由文本回复，
-把回复翻译成严格的 JSON 对象（形如 {"1": "新建", "2": "跳过"}），只输出 JSON。
+把回复翻译成严格的 JSON 操作列表，只输出 JSON，形如：
+{"ops": [{"op": "map", "index": 3, "value": "招行"},
+         {"op": "skip", "index": 2, "to": 4},
+         {"op": "create", "index": 1, "value": "新建:USD"}]}
+操作含义：map=映射到 value 所指的系统名；skip=跳过（区间用 index+to，
+单序号可省 to）；create=新建（value 可省，带修饰时原样保留如 新建:USD）。
 规则：
-1. 按清单 kind 决定合法答案；名称保持用户原话（含简称），不要改写、翻译或补全。
-2. 区间（2-4、2至4、2~4）与并列列举都展开成每个序号一条。
-3. 「全部/都/其余/剩下的/除了N」这类指代按清单展开到具体序号。
-4. 用户没有表达任何意图的序号不要出现在结果里；整体看不懂就返回 {}。"""
+1. 按清单 kind 决定合法操作；名称保持用户原话（含简称），不要改写、翻译或补全。
+2. 区间（2-4、2至4）用 index+to 表达；「全部/都/其余/剩下的/除了N」等指代展开成具体序号。
+3. 用户没有表达意图的序号不要出现；整体看不懂返回 {"ops": []}。"""
 
 _ANSWER_KIND_HINTS = {
-    "account": "本清单合法答案：「跳过」「新建」或系统账户名原话（如 招行）。"
-    "「新建」可带币种后缀（如 新建:USD、新建(港币)），原样保留不要删改。",
-    "category": "本清单合法答案：「跳过」或用户自己的分类名原话；没有「新建」选项。",
-    "ledger": "本清单合法答案：「跳过」「新建」或账本名原话（如 港币本）。",
+    "account": "本清单合法操作：map（系统账户名原话，如 招行）、"
+    "create（可带币种后缀如 新建:USD，原样保留）、skip。",
+    "category": "本清单合法操作：map（用户自己的分类名原话）、skip；没有 create。",
+    "ledger": "本清单合法操作：map（账本名原话，如 港币本）、create、skip。",
 }
+
+_OPS_BY_KIND = {
+    "account": frozenset({"map", "create", "skip"}),
+    "category": frozenset({"map", "skip"}),
+    "ledger": frozenset({"map", "create", "skip"}),
+}
+
+_ACTION_OP_PROMPT = """你是对账助手的操作回复归一化器。用户在对账报告的操作轮用自由文本回复，
+把回复翻译成严格的 JSON 操作列表，只输出 JSON，形如：
+{"ops": [{"op": "record", "index": 1, "to": 3},
+         {"op": "fix", "key": "A", "verb": "改"},
+         {"op": "fill", "key": "C"},
+         {"op": "ignore"},
+         {"op": "remap", "label": "wechat", "value": "WechatHK"}]}
+操作含义：record=补记序号 index..to 的漏记（单条可省 to）；fix=处理报告里的
+字母建议项（verb=改|删|转，可省略由系统按建议定）；fill=按字母补商户；
+ignore=忽略本轮全部（不能与其他操作混用）；remap=改支付账户映射
+（label=账单里的源标签名，value=系统账户名）。
+规则：
+1. 「全部/都补/1到3笔/前两笔/除了N」等指代展开成具体序号。
+2. 用户没提到的序号/字母不要出现；整体看不懂返回 {"ops": []}。
+3. 名称保持用户原话，不要改写。"""
+
+_ACTION_FIX_VERBS = frozenset({"改", "删", "转"})
 
 
 def _parse_indexed_answers(text: str) -> tuple[dict[int, str], list[str]]:
@@ -131,6 +159,179 @@ def _validated_norm_answers(raw: str, n: int) -> dict[int, str]:
     return out
 
 
+def _validated_norm_ops(raw: str, kind: str, n: int) -> tuple[dict[int, str], list[str]]:
+    """Fail-closed filter over the normalizer's op list (or the legacy flat
+    {序号: 答案} object): op must be in the round's menu, ordinals within
+    the asked list, values non-empty (capped at 120). Returns the same
+    {序号: 答案} the regex layer produces plus notes on dropped entries —
+    skipped ops are named, never guessed."""
+    obj = _safe_json(raw or "")
+    if not isinstance(obj, dict):
+        return {}, ["输出不是 JSON 对象"]
+    if not isinstance(obj.get("ops"), list):
+        return _validated_norm_answers(raw, n), []      # legacy flat schema
+    legal = _OPS_BY_KIND.get(kind)
+    if legal is None:
+        return {}, [f"未知清单类型 {kind}"]
+    answers: dict[int, str] = {}
+    dropped: list[str] = []
+    for entry in obj["ops"]:
+        if not isinstance(entry, dict):
+            dropped.append("非对象条目")
+            continue
+        op = entry.get("op")
+        idx, to = entry.get("index"), entry.get("to", entry.get("index"))
+        value = entry.get("value")
+        if op not in legal or not _is_int(idx) or not _is_int(to):
+            dropped.append(f"{op}@{idx}")
+            continue
+        if to < idx:
+            idx, to = to, idx
+        if not (1 <= idx <= n) or to - idx > _ANSWER_RANGE_MAX_SPAN:
+            dropped.append(f"{op}@{idx}-{to}")
+            continue
+        if op == "map" and not (isinstance(value, str) and value.strip()):
+            dropped.append(f"map@{idx} 缺名称")
+            continue
+        for i in range(idx, min(to, n) + 1):
+            if op == "skip":
+                answers[i] = "跳过"
+            elif op == "create":
+                answers[i] = (value.strip()[:120]
+                              if isinstance(value, str) and value.strip() else "新建")
+            else:
+                answers[i] = value.strip()[:120]
+    return answers, dropped
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _action_ops_context(payload: dict) -> tuple[str, dict]:
+    """L2 context for an actions round: the numbered missing list, the
+    fix/fill letter keys and the payment labels (remap targets) — plus the
+    kwargs `_validated_action_ops` needs."""
+    missing = payload.get("missing") or []
+    fixes = payload.get("fixes") or []
+    fills = payload.get("fills") or []
+    labels = [str(l) for l in list((payload.get("account_map") or {}))
+              + list(payload.get("skipped_labels") or []) if l]
+    lines: list[str] = []
+    if missing:
+        lines.append("漏记清单：")
+        for i, item in enumerate(missing, 1):
+            lines.append(f"{i}. {item.get('date') or ''} "
+                         f"{item.get('merchant') or item.get('title') or '?'} "
+                         f"{item.get('amount')} {item.get('currency') or ''}")
+    if fixes:
+        lines.append("建议修正：" + "、".join(
+            f"{f['key']}={f.get('detail') or f.get('kind') or ''}" for f in fixes))
+    if fills:
+        lines.append("可补商户：" + "、".join(str(f.get("key")) for f in fills))
+    if labels:
+        lines.append("支付账户标签：" + "、".join(labels[:20]))
+    return "\n".join(lines), dict(
+        n_missing=len(missing),
+        fix_keys={f["key"] for f in fixes},
+        fill_keys={f.get("key") for f in fills},
+        labels=labels)
+
+
+def _validated_action_ops(raw: str, *, n_missing: int, fix_keys: set,
+                          fill_keys: set, labels=()) -> tuple[list[dict], list[str]]:
+    """Fail-closed filter over the action-round op list: ordinals within
+    the missing list (to clamped), letter keys must exist in the report,
+    remap labels canonicalize CI onto the file's own label. Returns
+    (validated ops, notes on dropped entries)."""
+    obj = _safe_json(raw or "")
+    if not isinstance(obj, dict) or not isinstance(obj.get("ops"), list):
+        return [], ["输出不是 ops 列表"]
+    label_lut = {str(l).lower(): str(l) for l in labels if l}
+    out: list[dict] = []
+    dropped: list[str] = []
+    for e in obj["ops"]:
+        if not isinstance(e, dict):
+            dropped.append("非对象条目")
+            continue
+        op = e.get("op")
+        if op == "ignore":
+            out.append({"op": "ignore"})
+        elif op == "record":
+            idx, to = e.get("index"), e.get("to", e.get("index"))
+            if not _is_int(idx) or not _is_int(to) or not (1 <= idx <= n_missing):
+                dropped.append(f"record@{idx}")
+            else:
+                if to < idx:
+                    idx, to = to, idx
+                out.append({"op": "record", "index": idx, "to": min(to, n_missing)})
+        elif op == "fix":
+            key, verb = e.get("key"), e.get("verb")
+            if key not in fix_keys or verb not in (None, "", *_ACTION_FIX_VERBS):
+                dropped.append(f"fix@{key}")
+            else:
+                entry = {"op": "fix", "key": key}
+                if verb:
+                    entry["verb"] = verb
+                out.append(entry)
+        elif op == "fill":
+            if e.get("key") not in fill_keys:
+                dropped.append(f"fill@{e.get('key')}")
+            else:
+                out.append({"op": "fill", "key": e["key"]})
+        elif op == "remap":
+            label, value = e.get("label"), e.get("value")
+            canon = label_lut.get(str(label or "").strip().lower())
+            if canon is None or not (isinstance(value, str) and value.strip()):
+                dropped.append(f"remap@{label}")
+            else:
+                out.append({"op": "remap", "label": canon, "value": value.strip()[:120]})
+        else:
+            dropped.append(str(op))
+    return out, dropped
+
+
+def _action_ops_to_parsed(ops: list[dict]) -> dict:
+    """Translate validated L2 ops into the deterministic action parser's
+    shape — the executors stay untouched. An ignore mixed with real ops is
+    dropped (actions win), mirroring the 「忽略」不能混用 guard."""
+    parsed = {"missing": set(), "fixes": {}, "fills": set(), "ignore": False, "bad": []}
+    has_action = False
+    for o in ops:
+        if o["op"] == "record":
+            parsed["missing"].update(range(o["index"], o["to"] + 1))
+            has_action = True
+        elif o["op"] == "fix":
+            parsed["fixes"][o["key"]] = o.get("verb", "")
+            has_action = True
+        elif o["op"] == "fill":
+            parsed["fills"].add(o["key"])
+            has_action = True
+    if not has_action and any(o["op"] == "ignore" for o in ops):
+        parsed["ignore"] = True
+    return parsed
+
+
+async def _normalize_action_ops(text: str, payload: dict) -> list[dict]:
+    """ONE validated flash call translating a free-text action reply into
+    ops. Never raises — failure degrades to the deterministic result."""
+    if not (text or "").strip():
+        return []
+    ctx, kw = _action_ops_context(payload)
+    try:
+        resp = await get_text_llm(temperature=0.0).ainvoke([
+            {"role": "system", "content": _ACTION_OP_PROMPT},
+            {"role": "user", "content": f"{ctx}\n\n用户回复：{text}"},
+        ])
+        ops, dropped = _validated_action_ops(resp.content, **kw)
+        if dropped:
+            logger.warning("action_norm_ops_dropped", dropped=dropped)
+        return ops
+    except Exception:
+        logger.warning("action_norm_llm_failed")
+        return []
+
+
 async def _normalize_answers_llm(text: str, items: list[str], kind: str) -> dict[int, str]:
     """ONE validated flash call translating a free-text reply into the
     same {序号: 答案} the regex layer produces. Never raises — an API
@@ -142,7 +343,10 @@ async def _normalize_answers_llm(text: str, items: list[str], kind: str) -> dict
                 _ANSWER_NORM_PROMPT + "\n" + _ANSWER_KIND_HINTS[kind]},
             {"role": "user", "content": f"清单：\n{listing}\n\n用户回复：{text}"},
         ])
-        return _validated_norm_answers(resp.content, len(items))
+        answers, dropped = _validated_norm_ops(resp.content, kind, len(items))
+        if dropped:
+            logger.warning("answer_norm_ops_dropped", kind=kind, dropped=dropped)
+        return answers
     except Exception:
         logger.warning("answer_norm_llm_failed", kind=kind)
         return {}
@@ -940,6 +1144,16 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         "category_map": dict(category_map),
         "ledgers": dict(ledgers),
         "missing": payload_missing, "fixes": fixes, "fills": fills,
+        # the redo path (mid-walk remap → flow re-run) resumes from this
+        # payload — without parse_result and the mapping state a non-chunked
+        # redo would re-parse the file and re-ask settled questions
+        "parse_result": result,
+        "skipped_labels": list(skipped_labels),
+        "created_labels": list(created_labels),
+        "mapped_provenance": dict(mapped_provenance),
+        "source_ledger_map": dict(source_ledger_map),
+        "skipped_ledgers": list(skipped_ledgers),
+        "created_ledgers": list(created_ledgers),
     }
     if chunk_ctx:
         # chunk walk state rides along: parse_result for re-splitting on
@@ -1031,27 +1245,12 @@ def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
     return tx
 
 
-async def _try_account_correction(state: dict, payload: dict) -> dict | None:
-    """Mid-walk account remap (「wechat 对应的是 WechatHK」) — only fires when
-    the left side names a label this import already mapped/skipped and the
-    right side resolves to a real account; anything else falls through to
-    the normal action parser. Applies the remap, MOVES the alias off any
-    other claimer (a seeded bilingual alias is usually what mis-mapped it),
-    then re-runs the flow so the current block re-reconciles under the new
-    mapping."""
-    m = _ACCOUNT_CORRECT_RE.match((state.get("text") or "").strip())
-    if m is None:
-        return None
-    label = m.group(1).strip()
-    target = m.group(2).strip().rstrip("。，！!？?")
+async def _remap_account_label(state: dict, payload: dict, label: str, target: str) -> dict:
+    """Apply one mid-walk account remap (label is the file's canonical
+    label): resolve the target, MOVE the alias off any other claimer (a
+    seeded bilingual alias is usually what mis-mapped it), then re-run the
+    flow so the current block re-reconciles under the new mapping."""
     account_map = payload.get("account_map") or {}
-    all_labels = list(account_map) + list(payload.get("skipped_labels") or [])
-    known = {str(l).lower() for l in all_labels if l}
-    if label.lower() not in known:
-        return None                       # not about a label of this import
-    # the user's casing must never fork a second key — write under the
-    # file's canonical label or the old mapping survives the redo
-    label = next(str(l) for l in all_labels if l and str(l).lower() == label.lower())
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
     db = _get_session()
@@ -1096,6 +1295,26 @@ async def _try_account_correction(state: dict, payload: dict) -> dict | None:
     return redo
 
 
+async def _try_account_correction(state: dict, payload: dict) -> dict | None:
+    """Regex fast path for mid-walk remaps (「wechat 对应的是 WechatHK」) —
+    only fires when the left side names a label this import already
+    mapped/skipped and a separator is present; anything else falls through
+    to the normal action parser (the L2 op layer catches the remaining
+    phrasings with a `remap` op)."""
+    m = _ACCOUNT_CORRECT_RE.match((state.get("text") or "").strip())
+    if m is None:
+        return None
+    label = m.group(1).strip()
+    target = m.group(2).strip().rstrip("。，！!？?")
+    all_labels = list((payload.get("account_map") or {})) + list(payload.get("skipped_labels") or [])
+    if label.lower() not in {str(l).lower() for l in all_labels if l}:
+        return None                       # not about a label of this import
+    # the user's casing must never fork a second key — write under the
+    # file's canonical label or the old mapping survives the redo
+    label = next(str(l) for l in all_labels if l and str(l).lower() == label.lower())
+    return await _remap_account_label(state, payload, label, target)
+
+
 async def _execute_actions(state: dict, payload: dict) -> dict:
     from app.agent.graphs.nodes.statements import _apply_fill, _apply_fix
 
@@ -1108,6 +1327,15 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     fixes = {f["key"]: f for f in payload.get("fixes") or []}
     fills = {f["key"]: f for f in payload.get("fills") or []}
     parsed = _parse_month_actions(state.get("text") or "", payload)
+    if not any((parsed["missing"], parsed["fixes"], parsed["fills"])) and not parsed["ignore"]:
+        # L2 op fallback for free-text replies（「把1到3笔都记上」「wechat 弄成 WechatHK」）
+        ops = await _normalize_action_ops(state.get("text") or "", payload)
+        remap = next((o for o in ops if o["op"] == "remap"), None)
+        if remap is not None:
+            return await _remap_account_label(state, payload,
+                                              remap["label"], remap["value"])
+        if ops:
+            parsed = _action_ops_to_parsed(ops)
 
     lines: list[str] = []
     errors: list[str] = list(parsed["bad"])

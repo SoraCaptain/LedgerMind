@@ -1711,3 +1711,175 @@ async def test_chunk_walk_account_correction_moves_alias(clean_db, tmp_path, mon
             db.commit()
         finally:
             db.close()
+
+
+def test_validated_norm_ops_forms():
+    ok, dropped = li_mod._validated_norm_ops(json.dumps({"ops": [
+        {"op": "skip", "index": 2, "to": 4},
+        {"op": "map", "index": 1, "value": "招行"},
+        {"op": "create", "index": 5, "value": "新建:USD"},
+    ]}), "account", 5)
+    assert ok == {2: "跳过", 3: "跳过", 4: "跳过", 1: "招行", 5: "新建:USD"}
+    assert dropped == []
+
+    ok, dropped = li_mod._validated_norm_ops(json.dumps({"ops": [
+        {"op": "create", "index": 1},                     # category menu has no create
+        {"op": "map", "index": 9, "value": "x"},          # out of the asked list
+        {"op": "map", "index": 2},                        # map without a name
+        {"op": "remap", "index": 3, "value": "y"},        # not in any mapping menu
+        "nonsense",                                       # not an object
+    ]}), "category", 3)
+    assert ok == {} and len(dropped) == 5
+
+    # legacy flat schema stays accepted (old mocks / model habits)
+    ok, dropped = li_mod._validated_norm_ops('{"1": "跳过", "2": "招行"}', "account", 3)
+    assert ok == {1: "跳过", 2: "招行"} and dropped == []
+
+
+def test_validated_norm_ops_garbage_and_clamp():
+    # garbage parses to an empty flat object — fails closed to nothing
+    ok, _ = li_mod._validated_norm_ops("不是json", "account", 3)
+    assert ok == {}
+    ok, dropped = li_mod._validated_norm_ops('["跳过"]', "account", 3)
+    assert ok == {} and dropped
+    # to beyond the list clamps instead of dropping the whole op
+    ok, _ = li_mod._validated_norm_ops(
+        json.dumps({"ops": [{"op": "skip", "index": 2, "to": 99}]}), "ledger", 3)
+    assert ok == {2: "跳过", 3: "跳过"}
+    # reversed range swaps
+    ok, _ = li_mod._validated_norm_ops(
+        json.dumps({"ops": [{"op": "skip", "index": 3, "to": 2}]}), "ledger", 3)
+    assert ok == {2: "跳过", 3: "跳过"}
+
+
+async def test_account_llm_ops_schema_applied(clean_db, tmp_path, monkeypatch):
+    """L2 speaking the ops contract ({ops:[...]}) lands the same as the
+    legacy {序号:答案} — the validator translates down to the appliers."""
+    class _OpsLLM:
+        async def ainvoke(self, messages):
+            class _Resp:
+                content = json.dumps({"ops": [
+                    {"op": "skip", "index": 2, "to": 3},
+                    {"op": "create", "index": 1, "value": "新建"},
+                ]}, ensure_ascii=False)
+            return _Resp()
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _OpsLLM())
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r["preliminary_data"], "就按我说的办")))
+    report = done["pending_interrupt_reason"]
+    assert "招商银行储蓄卡（新建" in report
+    assert "已跳过账户" in report and "零钱、零钱通" in report
+
+
+def test_validated_action_ops_matrix():
+    ops, dropped = li_mod._validated_action_ops(json.dumps({"ops": [
+        {"op": "record", "index": 2, "to": 4},
+        {"op": "fix", "key": "A", "verb": "改"},
+        {"op": "fix", "key": "B"},                       # verb optional
+        {"op": "fill", "key": "C"},
+        {"op": "remap", "label": "WeChat", "value": "WechatHK"},   # CI → canonical
+    ]}), n_missing=5, fix_keys={"A", "B"}, fill_keys={"C"},
+        labels=["wechat", "零钱"])
+    assert ops == [
+        {"op": "record", "index": 2, "to": 4},
+        {"op": "fix", "key": "A", "verb": "改"},
+        {"op": "fix", "key": "B"},
+        {"op": "fill", "key": "C"},
+        {"op": "remap", "label": "wechat", "value": "WechatHK"},
+    ]
+    assert dropped == []
+
+    ops, dropped = li_mod._validated_action_ops(json.dumps({"ops": [
+        {"op": "record", "index": 0},                    # below the list
+        {"op": "record", "index": 9},                    # above the list
+        {"op": "fix", "key": "Z", "verb": "改"},         # key not in report
+        {"op": "fix", "key": "A", "verb": "搞"},         # verb not whitelisted
+        {"op": "fill", "key": "X"},                      # key not in report
+        {"op": "remap", "label": "未知标签", "value": "招行"},   # label unknown
+        {"op": "remap", "label": "wechat"},              # no target
+        {"op": "teleport", "index": 1},                  # not in the menu
+    ]}), n_missing=3, fix_keys={"A"}, fill_keys={"C"}, labels=["wechat"])
+    assert ops == [] and len(dropped) == 8
+
+    # to beyond the list clamps; reversed swaps
+    ops, _ = li_mod._validated_action_ops(
+        json.dumps({"ops": [{"op": "record", "index": 2, "to": 99}]}),
+        n_missing=3, fix_keys=set(), fill_keys=set())
+    assert ops == [{"op": "record", "index": 2, "to": 3}]
+    ops, _ = li_mod._validated_action_ops(
+        json.dumps({"ops": [{"op": "record", "index": 3, "to": 2}]}),
+        n_missing=3, fix_keys=set(), fill_keys=set())
+    assert ops == [{"op": "record", "index": 2, "to": 3}]
+
+    # ignore mixed with actions loses; alone it survives
+    parsed = li_mod._action_ops_to_parsed([
+        {"op": "record", "index": 1, "to": 1}, {"op": "ignore"}])
+    assert parsed["missing"] == {1} and parsed["ignore"] is False
+    parsed = li_mod._action_ops_to_parsed([{"op": "ignore"}])
+    assert parsed["ignore"] is True and not parsed["missing"]
+
+    # non-ops JSON fails closed
+    ops, dropped = li_mod._validated_action_ops("不是json", n_missing=2,
+                                                fix_keys=set(), fill_keys=set())
+    assert ops == [] and dropped
+
+
+async def test_free_text_actions_via_llm_ops(clean_db, tmp_path, monkeypatch):
+    """「把那几笔都记上」— regex grammar misses it, the L2 op fallback
+    lands record ops through the untouched deterministic executor."""
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME])
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "1=新建 2=跳过"))
+    r = await _settle_ledger(path, r)                     # report parked
+    assert "疑似漏记 1 笔" in r["pending_interrupt_reason"]
+
+    class _OpsLLM:
+        async def ainvoke(self, messages):
+            class _Resp:
+                content = json.dumps({"ops": [
+                    {"op": "record", "index": 1},
+                ]}, ensure_ascii=False)
+            return _Resp()
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _OpsLLM())
+    done = await import_ledger_node(_resume(path, r["preliminary_data"], "把那笔记上"))
+    out = done.get("reply") or done.get("pending_interrupt_reason", "")
+    assert "已补记 1 笔" in out
+
+
+async def test_free_text_remap_via_llm_ops(clean_db, tmp_path, monkeypatch):
+    """「wechat 那个弄成 WechatHK」— outside the correction regex's
+    separators; the L2 remap op reaches the same alias-move redo."""
+    _mk_account("微信", atype=AccountType.wechat, aliases=["wechat"])
+    wechathk_id = _mk_account("WechatHK", currency="HKD")
+    _mk_category("餐饮")
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    p = tmp_path / "freeremap.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,wechat,,人民币,a\n",
+                 encoding="utf-8")
+    r = await _run(str(p))                                # wechat auto→微信
+    assert "wechat→微信（自动）" in r["pending_interrupt_reason"]
+
+    class _OpsLLM:
+        async def ainvoke(self, messages):
+            class _Resp:
+                content = json.dumps({"ops": [
+                    {"op": "remap", "label": "wechat", "value": "WechatHK"},
+                ]}, ensure_ascii=False)
+            return _Resp()
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _OpsLLM())
+    fixed = await import_ledger_node(
+        _resume(str(p), r["preliminary_data"], "wechat 那个弄成 WechatHK"))
+    rep = fixed.get("pending_interrupt_reason") or fixed.get("reply", "")
+    assert "已把「wechat」改映射到「WechatHK」" in rep
+    assert fixed["preliminary_data"]["account_map"]["wechat"] == wechathk_id
+    db = SessionLocal()
+    try:
+        db.query(Account).filter(Account.user_id == UID,
+                                 Account.name.in_(["微信", "WechatHK"])).delete()
+        db.commit()
+    finally:
+        db.close()

@@ -1,0 +1,309 @@
+{
+ "model": "ds-flash",
+ "cases": [
+  {
+   "id": "acc-grammar",
+   "kind": "account",
+   "ms": 0.3,
+   "ok": true,
+   "got": {
+    "1": "新建",
+    "2": "跳过",
+    "3": "跳过",
+    "4": "跳过",
+    "5": "跳过",
+    "6": "跳过"
+   },
+   "expect": {
+    "1": "新建",
+    "2": "跳过",
+    "3": "跳过",
+    "4": "跳过",
+    "5": "跳过",
+    "6": "跳过"
+   }
+  },
+  {
+   "id": "acc-free-except",
+   "kind": "account",
+   "ms": 1440.6,
+   "ok": true,
+   "got": {
+    "2": "跳过",
+    "3": "跳过",
+    "4": "跳过"
+   },
+   "expect": {
+    "2": "跳过",
+    "3": "跳过",
+    "4": "跳过"
+   }
+  },
+  {
+   "id": "acc-free-all",
+   "kind": "account",
+   "ms": 1404.3,
+   "ok": true,
+   "got": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "跳过",
+    "4": "跳过"
+   },
+   "expect": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "跳过",
+    "4": "跳过"
+   }
+  },
+  {
+   "id": "acc-free-rest",
+   "kind": "account",
+   "ms": 5335.7,
+   "ok": true,
+   "got": {
+    "3": "fusion美元",
+    "1": "跳过",
+    "2": "跳过",
+    "4": "跳过"
+   },
+   "expect": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "fusion美元",
+    "4": "跳过"
+   }
+  },
+  {
+   "id": "acc-free-ordinal-words",
+   "kind": "account",
+   "ms": 1418.9,
+   "ok": true,
+   "got": {
+    "2": "微信钱包",
+    "1": "恒生银行"
+   },
+   "expect": {
+    "1": "恒生银行",
+    "2": "微信钱包"
+   }
+  },
+  {
+   "id": "cat-grammar",
+   "kind": "category",
+   "ms": 0.1,
+   "ok": true,
+   "got": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "跳过"
+   },
+   "expect": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "跳过"
+   }
+  },
+  {
+   "id": "cat-free-except",
+   "kind": "category",
+   "ms": 1213.4,
+   "ok": true,
+   "got": {
+    "2": "跳过",
+    "3": "跳过"
+   },
+   "expect": {
+    "2": "跳过",
+    "3": "跳过"
+   }
+  },
+  {
+   "id": "cat-free-named",
+   "kind": "category",
+   "ms": 1344.0,
+   "ok": true,
+   "got": {
+    "1": "餐饮",
+    "2": "跳过",
+    "3": "跳过"
+   },
+   "expect": {
+    "1": "餐饮",
+    "2": "跳过",
+    "3": "跳过"
+   }
+  },
+  {
+   "id": "led-grammar",
+   "kind": "ledger",
+   "ms": 0.1,
+   "ok": true,
+   "got": {
+    "1": "港币本",
+    "2": "跳过",
+    "3": "跳过"
+   },
+   "expect": {
+    "1": "港币本",
+    "2": "跳过",
+    "3": "跳过"
+   }
+  },
+  {
+   "id": "led-free-none",
+   "kind": "ledger",
+   "ms": 1215.9,
+   "ok": true,
+   "got": {
+    "1": "跳过",
+    "2": "跳过"
+   },
+   "expect": {
+    "1": "跳过",
+    "2": "跳过"
+   }
+  },
+  {
+   "id": "led-free-ordinal",
+   "kind": "ledger",
+   "ms": 860.8,
+   "ok": true,
+   "got": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "港币本"
+   },
+   "expect": {
+    "1": "跳过",
+    "2": "跳过",
+    "3": "港币本"
+   }
+  },
+  {
+   "id": "act-free-record",
+   "kind": "action",
+   "ms": 940.1,
+   "ok": true,
+   "got": {
+    "missing": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expect": {
+    "missing": [
+     1,
+     2,
+     3
+    ]
+   }
+  },
+  {
+   "id": "act-free-fix",
+   "kind": "action",
+   "ms": 1090.6,
+   "ok": true,
+   "got": {
+    "fixes": {
+     "A": "改"
+    }
+   },
+   "expect": {
+    "fixes": {
+     "A": "改"
+    }
+   }
+  },
+  {
+   "id": "act-free-mixed",
+   "kind": "action",
+   "ms": 1859.5,
+   "ok": true,
+   "got": {
+    "missing": [
+     1,
+     2
+    ],
+    "fills": [
+     "C"
+    ]
+   },
+   "expect": {
+    "missing": [
+     1,
+     2
+    ],
+    "fills": [
+     "C"
+    ]
+   }
+  },
+  {
+   "id": "act-free-remap",
+   "kind": "action",
+   "ms": 1232.6,
+   "ok": true,
+   "got": {
+    "remaps": [
+     [
+      "wechat",
+      "WechatHK"
+     ]
+    ]
+   },
+   "expect": {
+    "remaps": [
+     [
+      "wechat",
+      "WechatHK"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "act-free-ignore",
+   "kind": "action",
+   "ms": 1105.8,
+   "ok": true,
+   "got": {
+    "ignore": true
+   },
+   "expect": {
+    "ignore": true
+   }
+  },
+  {
+   "id": "act-free-garbage",
+   "kind": "action",
+   "ms": 979.3,
+   "ok": true,
+   "got": {},
+   "expect": {}
+  }
+ ],
+ "summary": {
+  "total": 17,
+  "passed": 17,
+  "by_kind": {
+   "account": {
+    "total": 5,
+    "passed": 5
+   },
+   "action": {
+    "total": 6,
+    "passed": 6
+   },
+   "category": {
+    "total": 3,
+    "passed": 3
+   },
+   "ledger": {
+    "total": 3,
+    "passed": 3
+   }
+  }
+ }
+}

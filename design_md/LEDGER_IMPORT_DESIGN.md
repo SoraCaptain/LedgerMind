@@ -108,10 +108,12 @@
 
 - 答案解析（两层，账户/分类/源账本三处共用 `_parse_answers`）：
   - **L1 正则**：`_parse_indexed_answers` 接受 `N=答案` 与区间形 `N-M=答案`（分隔符 `-－–—~～〜至到`，倒序自动交换，跨度 >200 按坏 token 处理）；语法内回复零成本零延迟。识别不了的 token 回显「未理解：…」而不是静默丢弃。
-  - **L2 LLM 归一化兑底**：L1 留下坏 token 或零答案时，一次 flash 调用（`_normalize_answers_llm`）把自由文本（「除了1都跳过」「2-4 6-7=跳过」「剩下的不用管」）翻译成同一 `{序号: 答案}`；LLM 只翻译不决策——建户/映射/alias 持久化仍走确定性 applier。输出逐项校验（序号在清单内、答案非空，截 120），非法项丢弃；合并时正则赢冲突；LLM 生效时抑制「未理解」回显（未答项由下一轮重问兜底可见）；API 挂/超时退回 L1 行为不阻塞。
+  - **L2 LLM 归一化兜底**：L1 留下坏 token 或零答案时，一次 flash 调用（`_normalize_answers_llm`）把自由文本（「除了1都跳过」「2-4 6-7=跳过」「剩下的不用管」）翻译成声明式 **op 列表** `{ops:[{op,index,to,value}]}`（P1a，菜单 map/create/skip 按轮次子集，category 无 create；remap 属动作轮 P1b）；`_validated_norm_ops` 逐项校验（op∈菜单、序号在清单内、跨度≤200、to 超界截断、map 必须有非空名，截 120），非法项丢弃并 logger.warning；旧 flat `{序号:答案}` schema 兼容；op→answers 翻译后喂给确定性 applier，合并时正则赢冲突，LLM 生效时抑制「未理解」回显（未答项由下一轮重问兜底可见）。LLM 只翻译不决策——建户/映射/alias 持久化仍走确定性 applier。API 挂/超时退回 L1 行为不阻塞。改 prompt/菜单必跑 `scripts/eval_phrasing.py --compare`（基线 phrasing-ds-flash-20261012-2050.json，17/17）。
   - **整句捷径**（零成本，优先于两层）：`全部跳过/都跳过/全部忽略/都忽略/都不映射` 三处追问通用；单问裸答退化（accounts/ledgers）优先于 L2，按钮点击不产生 LLM 调用。
 - **走查中纠正（任意 import_actions 报告轮，分块或单份）**：「标签 对应的是 账户名」（`=`／`→`／记到／用…同义）→ 改映射 + **别名搬家**（从错占账户移除、加到新账户——种子别名错配的根因修复，chat 2026-10-12 954-956 回归）+ 携带原 carry 重跑流程，当前块按新映射重新核对渲染；左侧不是本次导入的标签 → 原样落回动作解析，目标不是真实账户 → 具名报错不消费。
 - 解析失败（不符合语法且 LLM 也归一化不出）→ 退化为一次只问一个（复用现有账户追问体验），asked_count≥3 放弃，未映射条目全部落"未核对（账户未映射）"。
+- **动作轮两层（P1b）**：正则动作语法（序号/区间/改A/删B/填C/补YYYY-MM/忽略）全空时，一次 flash 归一化成 **op 列表**（`_ACTION_OP_PROMPT`，菜单 record{index,to}/fix{key,verb}/fill{key}/ignore/remap{label,value}）；`_validated_action_ops` 逐项校验（序号界内/to 截断、字母键必须存在于报告、verb ∈ 改删转、remap label CI 规范化到文件原标签），翻译进现有 parsed 形状后走**原封不动的确定性执行器**；ignore 与其他操作混出时动作赢（镜像「忽略不能混用」守卫）。remap op 优先交给 `_remap_account_label`（正则纠正快路径与之共用；regex 外措辞如「弄成」由 L2 接住）。statements PDF 动作轮同一 fallback（无 remap——labels 空，校验器自然丢弃）。改 prompt 必跑 `scripts/eval_phrasing.py --compare`（语料含动作轮 6 例）。
+- **报告 payload 自包含（P1b 修复）**：非分块报告的 preliminary_data 此前不带 parse_result/映射状态，remap redo 会整轮重解析（通用 CSV 直接撞 schema 失败）；现在与分块 chunk_ctx 一致携带 parse_result/skipped_labels/created_labels/mapped_provenance/source_ledger_map/skipped_ledgers/created_ledgers。
 - **用户映射 → 持久化 aliases**：指认 `1=招行` 时把源标签原文（含后四位）append 进 `accounts.aliases`——下次导入同标签直接 tier-4 命中，免再问（映射信息只有用户知道，指认即确认）。
 - **新建默认值**：`零钱/零钱通/WeChat Pay HK` → type=wechat、alias=源标签；`xx储蓄卡(7211)` → type=savings_card（信用卡→credit_card）、`number` 存**后四位**（字段本就为对账匹配而设，40 字符足够）；团团具名 → type=other、名=源标签。**币种 = 该源账户自身条目的众数币种**（多币种文件里整份文件的众数币种对单个账户毫无意义，八达通在人民币为主的文件里就该建为 HKD），无币种信息的 label 回退文件众数。新建也走确认制（语法里的"新建"即确认）：追问清单每行回显建议币种（`（新建币种：HKD）`），用户可当场改——`N=新建:USD` / `N=新建(港币)`（可与 `(不计入)` 混用；带分隔符的币种词认不出 → 具名报错重问，不猜；裸后缀只认币词表内的词）；报告执行摘要的新建 tag 回显币种（`八达通 w→八达通 w（新建 HKD）`）。
 

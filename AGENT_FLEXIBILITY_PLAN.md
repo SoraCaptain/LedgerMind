@@ -46,6 +46,10 @@
 
 ## 2. P1（系统杠杆）：声明式动作路由
 
+**进度：P1a ✅ P1b ✅（2026-10-12，待 commit）——动作轮（import + statements）已并入 op 契约（record/fix/fill/ignore/remap），纠正正则退化为 remap 快路径；非分块报告 payload 自包含修复（remap redo 不再整轮重解析）；eval_phrasing 扩到 17 例（含动作轮 6 例），ds-flash 基线 17/17。1c 未动** —— L2 契约已升级为 op 列表
+（`_OPS_BY_KIND` 菜单 + `_validated_norm_ops` 校验 + 旧 schema 兼容，
+applier 零改动零风险），`scripts/eval_phrasing.py` 语料门禁落地。
+
 **目标**：所有导入 HITL 轮共用一个「轮次描述符」：问题原文 + 编号清单 +
 **op 菜单**。确定性解析器（正则/捷径/纠正）产出 op 列表为快路径；全部失手时
 一次 flash 调用把自由文本翻成 op 列表，逐项校验后分发。
