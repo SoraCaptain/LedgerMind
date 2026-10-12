@@ -1,6 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -21,6 +22,26 @@ def normalize_txn_date(dt: Optional[datetime]) -> Optional[datetime]:
         now = datetime.utcnow().replace(microsecond=0)
         return dt.replace(hour=now.hour, minute=now.minute, second=now.second)
     return dt
+
+
+def to_storage_utc(dt: Optional[datetime], tz_name: str) -> Optional[datetime]:
+    """Re-base a naive wall-clock datetime from tz_name to naive UTC.
+
+    Source bills (CSV/Excel/statement extracts) carry the recording device's
+    local time; txn_date is stored naive-UTC (frontend renders with a Z).
+    An aware input keeps its own stated offset (converted, not discarded).
+    Date-only values (exactly midnight) pass through unchanged — the time
+    component is unknown and normalize_txn_date fills it from the recording
+    clock instead.
+    """
+    if dt is None:
+        return dt
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    if (dt.hour, dt.minute, dt.second, dt.microsecond) == (0, 0, 0, 0):
+        return dt
+    offset = dt.replace(tzinfo=ZoneInfo(tz_name)).utcoffset()
+    return dt - offset if offset else dt
 
 
 class ItemLine(BaseModel):

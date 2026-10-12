@@ -1,6 +1,8 @@
 """Agent configuration via environment variables, with sensible defaults."""
 
-from pydantic import Field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,6 +58,18 @@ class AgentSettings(BaseSettings):
     import_detail_limit: int = 50         # report missing detail cap
     import_chunk_trigger_rows: int = 500  # above → chunked walk (P6)
     merchant_fuzzy_threshold: float = 0.6
+    # wall-clock timezone of imported bills / statements (source app's device
+    # tz); ingest converts to naive UTC per the txn_date storage convention
+    user_timezone: str = "Asia/Hong_Kong"
+
+    @field_validator("user_timezone")
+    @classmethod
+    def _valid_tz(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError) as e:
+            raise ValueError(f"Unknown USER_TIMEZONE: {v!r}") from e
+        return v
 
     # Graph
     pending_interrupt_ttl_min: int = 10

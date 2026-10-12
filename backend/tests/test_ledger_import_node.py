@@ -180,7 +180,7 @@ async def test_wechat_full_flow_record_and_report(clean_db, tmp_path):
         assert card_tx.account_id == acc_card
         assert card_tx.ledger_id == 1                      # TestLedger (CNY, unique)
         assert card_tx.category_id is None                 # P5 maps categories
-        assert card_tx.txn_date == datetime(2026, 10, 5, 12, 0)   # time preserved
+        assert card_tx.txn_date == datetime(2026, 10, 5, 4, 0)    # HK 12:00 wall clock as naive UTC
         assert card_tx.title == "CHANEL"
         assert "单号尾02610017" in card_tx.notes
         assert card_tx.original_amount == Decimal("906.96")
@@ -212,6 +212,33 @@ async def test_month_action_records_only_that_month(clean_db, tmp_path):
         assert rec.txn_date.date() == date(2026, 8, 3)
         assert db.query(Transaction).filter(
             Transaction.user_id == UID, Transaction.merchant == "株式会社ＮＡＡ").count() == 0
+    finally:
+        db.close()
+
+
+async def test_record_missing_stores_wall_clock_as_naive_utc(clean_db):
+    """Regression: source bills carry the device's local wall clock; storing
+    it verbatim made the frontend (naive-UTC + local render) show evening
+    entries on the next day."""
+    from app.schemas.transaction import to_storage_utc
+    assert to_storage_utc(datetime(2026, 9, 25, 20, 30, 46), "Asia/Hong_Kong") \
+        == datetime(2026, 9, 25, 12, 30, 46)
+    assert to_storage_utc(datetime(2026, 9, 25, 0, 30), "Asia/Hong_Kong") \
+        == datetime(2026, 9, 24, 16, 30)
+    assert to_storage_utc(datetime(2026, 9, 25), "Asia/Hong_Kong") \
+        == datetime(2026, 9, 25)     # date-only passes through
+    assert to_storage_utc(None, "Asia/Hong_Kong") is None
+    aware = datetime.fromisoformat("2026-09-25T20:30:46+08:00")
+    assert to_storage_utc(aware, "UTC") == datetime(2026, 9, 25, 12, 30, 46)
+
+    acc = _mk_account("八达通 w")
+    item = {"amount": "17.1", "type": "expense", "currency": "HKD",
+            "ledger_currency": "HKD", "txn_dt": "2026-09-25T20:30:46",
+            "merchant": "八达通", "account_id": acc, "ledger_id": 1}
+    db = SessionLocal()
+    try:
+        tx = li_mod._record_missing(db, item, UID)
+        assert tx.txn_date == datetime(2026, 9, 25, 12, 30, 46)
     finally:
         db.close()
 

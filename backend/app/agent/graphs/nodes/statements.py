@@ -34,7 +34,7 @@ from app.models.chat_message import ChatMessage
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.routers.upload import UPLOAD_DIR
-from app.schemas.transaction import normalize_txn_date
+from app.schemas.transaction import normalize_txn_date, to_storage_utc
 from app.services.pdf_extract import extract_pdf_text
 from app.services.reconciliation import (
     MatchResult,
@@ -954,7 +954,9 @@ def _record_fx_transfer(fix: dict, uid: int, ledger_for) -> tuple[bool, int]:
     amt = Decimal(str(fix["from_amount"]))
     to_amt = Decimal(str(fix["to_amount"]))
     raw_date = fix.get("txn_date")
-    txn_dt = datetime.fromisoformat(raw_date) if isinstance(raw_date, str) else raw_date
+    txn_dt = to_storage_utc(
+        datetime.fromisoformat(raw_date) if isinstance(raw_date, str) else raw_date,
+        agent_settings.user_timezone)
     on_date = txn_dt.date().isoformat() if txn_dt and txn_dt.date() < datetime.utcnow().date() else None
     rate, base = _compute_base(amt, from_cur, ledger_currency, None, on_date)
     db = _get_session()

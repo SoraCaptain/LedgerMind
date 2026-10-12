@@ -33,7 +33,7 @@ from app.models.account import Account, AccountType
 from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
-from app.schemas.transaction import normalize_txn_date
+from app.schemas.transaction import normalize_txn_date, to_storage_utc
 from app.services.exchange_rate import get_rate_series
 from app.services.reconciliation import MatchPair, NormalizedStatement, match_statement
 from app.services.tabular_import import (
@@ -982,14 +982,17 @@ def _parse_month_actions(text: str, payload: dict) -> tuple[dict, list[str]]:
 def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
                     rate: Decimal | None = None) -> Transaction:
     """One confirmed import entry — per-item account/ledger (design §9.3),
-    source time-of-day preserved, category via the confirmed mapping
+    source time-of-day preserved as naive UTC (frontend renders wall
+    clock), category via the confirmed mapping
     (design §6; unmapped sources stay NULL/未分类). A pre-fetched
     timeseries rate overrides _compute_base for cross-currency entries."""
     amt = Decimal(str(item["amount"]))
     cur = (item.get("currency") or item.get("ledger_currency") or "CNY").upper()
     lg_cur = item.get("ledger_currency") or cur
     raw_dt = item.get("txn_dt")
-    txn_dt = datetime.fromisoformat(raw_dt) if isinstance(raw_dt, str) else None
+    txn_dt = to_storage_utc(
+        datetime.fromisoformat(raw_dt) if isinstance(raw_dt, str) else None,
+        agent_settings.user_timezone)
     on_date = txn_dt.date().isoformat() if txn_dt and txn_dt.date() < datetime.utcnow().date() else None
     if rate is not None:
         base = amt * rate
