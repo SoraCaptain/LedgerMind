@@ -24,6 +24,9 @@ from app.services.user_profile import get_profile_summary, is_stale, maybe_refre
 
 logger = structlog.get_logger()
 
+# how long a parked flow survives while a side request owns the conversation
+SUSPEND_TTL_SEC = 2 * 60 * 60
+
 
 class LedgerGraphRuntime:
     """Runtime that wires the agent graph with memory, tools, and pending HITL state."""
@@ -33,6 +36,9 @@ class LedgerGraphRuntime:
         self.memory_managers: dict[str, MemoryManager] = {}
         self.tool_registry: ToolRegistry | None = None
         self._pending: dict[str, dict] = {}  # user_id_str → saved graph state (interrupt)
+        # walk/HITL parked while a side request owns the conversation (P2a);
+        # single slot per user, own TTL — see _suspend_pending
+        self._suspended: dict[str, dict] = {}
 
     async def initialize(self):
         self.tool_registry = ToolRegistry()
@@ -71,6 +77,10 @@ class LedgerGraphRuntime:
             db.close()
 
     def _set_pending(self, uid: str, state: dict, step: str, question: str):
+        # a NEW import pending supersedes any parked walk — resurrecting the
+        # old one later would replay chunks the new import already recorded
+        if step == "parse_statement":
+            self._suspended.pop(uid, None)
         self._pending[uid] = {
             "state": state, "step": step, "question": question,
             "ts": time.monotonic(),
@@ -86,6 +96,40 @@ class LedgerGraphRuntime:
             if age > agent_settings.pending_interrupt_ttl_min * 60:
                 return None
         return pending
+
+    def _walk_desc(self, state: dict) -> str:
+        """One-line description of a parked flow for suspend/restore notes —
+        the current chunk when a walk is mid-flight, else a generic label."""
+        data = (state.get("preliminary_data") or state.get("hitl_data") or {})
+        keys = data.get("chunk_keys") or []
+        idx = data.get("chunk_index")
+        if keys and isinstance(idx, int) and 0 <= idx < len(keys):
+            return f"{keys[idx]} 块（{idx + 1}/{len(keys)}）"
+        return "之前的追问"
+
+    def _suspend_pending(self, uid: str, pending: dict) -> None:
+        """Park a live pending while a side request's own HITL owns the
+        conversation (SUSPEND_TTL_SEC bounds the parking). Single slot: a
+        second park keeps the first."""
+        if uid in self._suspended:
+            return
+        self._suspended[uid] = {
+            "state": pending.get("state") or {},
+            "step": pending.get("step", ""),
+            "question": pending.get("question", ""),
+            "ts": time.monotonic(),
+            "desc": self._walk_desc(pending.get("state") or {}),
+        }
+
+    def _restore_suspended(self, uid: str) -> Optional[dict]:
+        """Take the parked flow back out; None when nothing was parked or the
+        parking outlived SUSPEND_TTL_SEC (the caller then offers recovery)."""
+        entry = self._suspended.pop(uid, None)
+        if entry is None:
+            return None
+        if time.monotonic() - entry.get("ts", 0.0) > SUSPEND_TTL_SEC:
+            return None
+        return entry
 
     def _maybe_set_correction_pending(self, uid: str, result: dict) -> None:
         """Open a one-shot category-correction window after a record whose
@@ -265,6 +309,18 @@ class LedgerGraphRuntime:
             try:
                 result = await self._invoke(saved, user_id, sender)
                 if result.get("pending_interrupt_reason"):
+                    # Side detour with its own HITL (P2a): the gate judged this
+                    # message unrelated to the pending question and it routed
+                    # elsewhere — park the pending instead of losing it, then
+                    # let the side flow's question own the conversation.
+                    suspend_note = ""
+                    if (result.get("answers_pending") is False
+                            and result.get("intent") not in ("parse_statement", "clarify")
+                            and pending.get("step") == "parse_statement"
+                            and uid not in self._suspended):
+                        self._suspend_pending(uid, pending)
+                        suspend_note = (f"⏸️ 对账先挂起（{self._suspended[uid]['desc']}），"
+                                        "办完自动回到这里。\n\n")
                     saved_state = {
                         "text": text,
                         "intent": result.get("intent"),
@@ -288,13 +344,41 @@ class LedgerGraphRuntime:
                         "file_path": saved.get("file_path") or result.get("file_path"),
                         "tz_offset": saved.get("tz_offset"),
                     }
-                    reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                    reply = suspend_note + result.get("pending_interrupt_reason", "请提供更多信息。")
                     options = (result.get("interrupt_payload") or {}).get("options")
                     self._set_pending(uid, saved_state, result.get("intent", "clarify"), reply)
                 else:
                     reply = result.get("reply", "完成。")
-                    mem.add_assistant_message(reply)
+                    # the correction window and the walk re-arm both want the
+                    # pending slot; the walk wins — the window is ephemeral,
+                    # the walk is long progress (recovery paths exist)
                     self._maybe_set_correction_pending(uid, result)
+                    if (result.get("answers_pending") is False
+                            and result.get("intent") not in ("parse_statement", "clarify")
+                            and pending.get("step") == "parse_statement"):
+                        # one-shot side detour (a query answered in this very
+                        # call): the walk never left — re-arm it and say so.
+                        # Non-walk pendings keep today's drop semantics (an
+                        # abandoned clarify must not resurface on its own).
+                        self._set_pending(uid, pending["state"],
+                                          pending.get("step", "parse_statement"),
+                                          pending.get("question", ""))
+                        reply += (f"\n\n⏳ 对账还在进行（{self._walk_desc(pending['state'])}）"
+                                  "——回「继续」接着走。")
+                    else:
+                        # a multi-turn side flow just completed — bring the
+                        # parked flow back (or report its expiry)
+                        parked = uid in self._suspended
+                        restored = self._restore_suspended(uid)
+                        if restored is not None:
+                            self._set_pending(uid, restored["state"],
+                                              restored.get("step", "parse_statement"),
+                                              restored.get("question", ""))
+                            reply += (f"\n\n✅ 已回到对账（{restored['desc']}），"
+                                      "回「继续」接着走。")
+                        elif parked:
+                            reply += "\n\n⏸️ 之前挂起的对账已超时——重发文件或回复「对账」可找回。"
+                    mem.add_assistant_message(reply)   # after the notes — history must match what was persisted
                 _persist("assistant", reply, intent=result.get("intent"))
                 return {"reply": reply, "intent": result.get("intent"), "ledger_id": result.get("current_ledger_id") or saved.get("current_ledger_id"), "options": options, "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
             except Exception as e:
@@ -420,12 +504,24 @@ class LedgerGraphRuntime:
                 self._set_pending(uid, saved_state, result.get("intent", "clarify"), reply)
             else:
                 reply = result.get("reply", "完成。")
-                mem.add_assistant_message(reply)
+                self._maybe_set_correction_pending(uid, result)
+                # a parked flow whose side pending expired unnoticed — bring
+                # it back here rather than leaking the slot until TTL
+                parked = uid in self._suspended
+                restored = self._restore_suspended(uid)
+                if restored is not None:
+                    self._set_pending(uid, restored["state"],
+                                      restored.get("step", "parse_statement"),
+                                      restored.get("question", ""))
+                    reply += (f"\n\n✅ 已回到对账（{restored['desc']}），"
+                              "回「继续」接着走。")
+                elif parked:
+                    reply += "\n\n⏸️ 之前挂起的对账已超时——重发文件或回复「对账」可找回。"
+                mem.add_assistant_message(reply)   # after the notes — history must match what was persisted
                 # store AFTER appending the reply so SessionMemory's age
                 # counter counts the follow-up, not the report reply itself
                 if result.get("report_ledger"):
                     mem.set_last_report_ledger(result["report_ledger"])
-                self._maybe_set_correction_pending(uid, result)
 
             _persist("assistant", reply, intent=result.get("intent"))
             return {"reply": reply, "intent": result.get("intent"),

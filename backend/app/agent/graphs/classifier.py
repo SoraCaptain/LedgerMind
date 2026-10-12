@@ -5,6 +5,7 @@ per-intent extractor prompt; the router prompt carries no slot rules for them.
 """
 
 import json
+import re
 from datetime import datetime
 
 from app.agent.graphs.extractors import (
@@ -34,6 +35,33 @@ _MENU_ANSWERS = {
     "1", "2", "3", "4", "①", "②", "③", "④",
     "yes", "y", "no", "n", "是", "否", "好", "确认", "取消", "算了", "ok",
 }
+
+# whole-word answers to import rounds (navigation, confirmations, shortcuts)
+_STATEMENT_ANSWER_WORDS = frozenset({
+    "继续", "停", "停止", "到此为止", "结束", "忽略", "忽略本次", "全部补记",
+    "全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射", "跳过", "按月",
+    "按季度", "用", "不用", "新建",
+})
+# token shapes the import rounds parse deterministically: 序号/区间/N=答案/
+# 改A/删B/填C/补YYYY-MM/bare latin-or-digit words (passwords, card numbers,
+# English account names)
+_STATEMENT_ANSWER_TOKEN_RE = re.compile(
+    r"^(?:\d+(?:[-－–—~～〜至到]\d+)?(?:[=＝:：].+)?"
+    r"|[改删转][A-Z]+|填[A-Z]+|补\d{4}-\d{2}"
+    r"|[A-Za-z][A-Za-z0-9_-]*|\d+)$")
+
+
+def _statement_answer_shaped(text: str) -> bool:
+    """Every token matches the import grammar or its whole-word answers —
+    the zero-LLM resume bypass may fire. Any prose token fails and the
+    message goes to the pending gate instead."""
+    toks = [t for t in re.split(r"[\s,，、;；]+", (text or "").strip()) if t]
+    if not toks:
+        return False
+    if len(toks) > 1 and all(re.fullmatch(r"[A-Za-z]+", t) for t in toks):
+        return False   # multi-word latin prose — let the gate judge
+    return all(t in _MENU_ANSWERS or t in _STATEMENT_ANSWER_WORDS
+               or _STATEMENT_ANSWER_TOKEN_RE.match(t) for t in toks)
 
 INTENT_PROMPT = """你是 LedgerMind 记账助手的意图路由模块。只从下列意图中选一个；不抽取任何字段，data 恒为 {{}}。
 今天是 {today}（今天为星期{weekday_cn}），账本 {ledger_name} ({ledger_currency})，对话历史 {history}
@@ -112,11 +140,15 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     if state.get("file_path") and not (state.get("text") or "").strip():
         return {"intent": "parse_statement", "intent_confidence": 1.0, "preliminary_data": {}}
 
-    # Statement-flow answers (序号/改A/填C/密码/账户名/全部/忽略) carry no
-    # classifiable meaning — a password is opaque, an account name would
-    # re-route to query_accounts. Always hand them back to the asking node;
-    # the node rejects unparseable answers instead of hijacking new topics.
-    if (state.get("pending_question") or "").strip() and state.get("intent") == "parse_statement":
+    # Statement-flow answers shaped like the grammar (序号/区间/N=答案/改A/
+    # 填C/补YYYY-MM/继续/停/确认…) carry no classifiable meaning — always
+    # hand them back to the asking node; the node rejects unparseable
+    # answers instead of hijacking new topics. Prose does NOT match the
+    # grammar: it falls through to the pending gate so side requests
+    # (「把八达通w合并到八达通」) detour with the walk parked (P2a), and
+    # free-text answers (「除了1都跳过」) resume via the gate's merge path.
+    if (state.get("pending_question") or "").strip() and state.get("intent") == "parse_statement" \
+            and _statement_answer_shaped(state.get("text") or ""):
         return {
             "intent": "parse_statement",
             "intent_confidence": 1.0,

@@ -95,7 +95,19 @@ op 词表（per-round 子集，≤8 个/轮）：
 
 **目标**：对账途中插入的账户管理/查询/闲聊不再没看懂，也不丢走查进度。
 
-- **2a 显式仲裁（先做，~0.5 天）**：P1 路由器识别出 `side_request` 且
+- **2a ✅（2026-10-12 实施，比计划的 ask-first 少一轮且保证相同）**：信号 =
+  resume 调用后 `answers_pending=False` 且 intent ∉ {parse_statement, clarify}
+  （真实 classifier 在 pending 窗口走 fresh 分类恒置 False）。一问一答旁路
+  （查询类）→ walk 当场重挂 + 「⏳ 对账还在进行（desc）」尾注；旁路自带
+  HITL（合并确认等）→ `_suspended`（单槽，SUSPEND_TTL_SEC=2h）挂起 walk +
+  「⏸️ 对账先挂起（desc）」前注，旁路以 plain reply 收尾那轮自动恢复 +
+  「✅ 已回到对账」；超时丢弃 + 找回提示；fresh 路径 plain reply 也尝试恢复。
+  **前置修复（分类层根因）**：parse_statement pending 的零 LLM 确定性旁路
+  原本吞掉一切消息（965 死因）——收窄为 `_statement_answer_shaped`（纯语法
+  token/全词答案才直通），散文走 gate；旁路重挂仅限 step=parse_statement
+  （record clarify 保持旧的丢弃语义，tests/test_pending_relevance 裁定）。
+  runtime e2e：tests/test_side_detour.py 5 例；eval ds-flash 94/94 intent。
+- 原 ask-first 设计（已废弃）：P1 路由器识别出 `side_request` 且
   walk pending 存活时，回复不打断：
   > 现在在对账中途（2026-09 块 1/26）。你的请求我记下了：合并账户。
   > 回「现在处理」挂起对账先办它，办完自动回来；回「稍后」继续对账。
