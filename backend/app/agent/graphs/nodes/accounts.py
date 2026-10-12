@@ -8,6 +8,7 @@ from sqlalchemy import func
 from app.agent.graphs.resolvers import (
     _account_clarify_text,
     _resolve_account,
+    _resolve_category,
     _resolve_ledger,
     _suggest_entities,
 )
@@ -22,7 +23,11 @@ from app.agent.tools.accounts_tools import (
     get_account_types_tool,
     list_accounts_tool,
 )
-from app.agent.tools.categories_tools import create_category_tool, list_categories_tool
+from app.agent.tools.categories_tools import (
+    create_category_tool,
+    list_categories_tool,
+    update_category_tool,
+)
 from app.agent.tools.currencies_tools import add_currency_tool
 from app.agent.tools.ledgers_tools import list_ledgers_tool, switch_ledger_tool
 from app.agent.tools.transactions_tools import _get_session
@@ -340,6 +345,18 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
         db.close()
 
 
+_CATEGORY_TYPE_WORDS = {
+    "income": "income", "expense": "expense", "transfer": "transfer",
+    "adjustment": "adjustment", "收入": "income", "支出": "expense",
+    "转账": "transfer", "调整": "adjustment",
+}
+
+
+def _category_listing(user_id: int | None) -> str:
+    cats = json.loads(list_categories_tool.invoke({"user_id": user_id}))
+    return "\n".join(["📂 分类列表："] + [f"  [{c['type']}] {c['name']}" for c in cats])
+
+
 async def tool_node(state: LedgerGraphState) -> dict:
     intent = state.get("intent", "")
     data = state.get("preliminary_data") or {}
@@ -392,8 +409,49 @@ async def tool_node(state: LedgerGraphState) -> dict:
         if data.get("action") == "create":
             r = json.loads(create_category_tool.invoke({"name": data.get("name",""), "cat_type": data.get("type","expense"), "user_id": state.get("user_id")}))
             return {"reply": f"✅ 分类 '{data.get('name')}' 已创建" if r.get("ok") else f"失败: {r.get('error')}"}
-        cats = json.loads(list_categories_tool.invoke({"user_id": state.get("user_id")}))
-        return {"reply": "\n".join(["📂 分类列表："] + [f"  [{c['type']}] {c['name']}" for c in cats])}
+        if data.get("action") == "update":
+            name = (data.get("name") or "").strip()
+            new_name = (data.get("new_name") or "").strip()
+            new_type = (data.get("type") or "").strip()
+            # 「改成income」mis-dispatched as a rename: a bare type word in the
+            # name slot means a type change, never a category named "income"
+            if new_name and not new_type:
+                normalized = _CATEGORY_TYPE_WORDS.get(new_name.lower()) or _CATEGORY_TYPE_WORDS.get(new_name)
+                if normalized:
+                    new_type, new_name = normalized, ""
+            # normalize the type slot the same way (「改成收入」→ income)
+            new_type = _CATEGORY_TYPE_WORDS.get(new_type) or _CATEGORY_TYPE_WORDS.get(new_type.lower()) or new_type
+            if not name:
+                return {"reply": "要修改哪个分类？例如「分类 报销 改成 income」或「分类 餐饮 改名为 吃饭」。\n" + _category_listing(state.get("user_id"))}
+            if not new_name and not new_type:
+                return {"reply": f"要把分类「{name}」改成什么？改名（如「分类 {name} 改名为 吃饭」）或改类型（如「分类 {name} 改成 income」）。"}
+            # Resolve conversationally (exact → contains → typo tolerant) then
+            # hand the canonical id to the tool; cat stays a detached pre-update
+            # snapshot so the reply can render old→new.
+            db = _get_session()
+            try:
+                cat = _resolve_category(db, name, state.get("user_id"))
+            finally:
+                db.close()
+            if cat is None:
+                return {"reply": f"未找到分类「{name}」。\n" + _category_listing(state.get("user_id"))}
+            if (not new_name or new_name == cat.name) and (not new_type or new_type == cat.type):
+                return {"reply": f"分类「{cat.name}」[{cat.type}] 已是目标状态，无需更改。"}
+            r = json.loads(update_category_tool.invoke({
+                "category_id": cat.id,
+                "name": new_name or None,
+                "cat_type": new_type or None,
+                "user_id": state.get("user_id"),
+            }))
+            if r.get("ok"):
+                changes = []
+                if new_name:
+                    changes.append(f"名称 {cat.name}→{new_name}")
+                if new_type:
+                    changes.append(f"类型 {cat.type}→{new_type}")
+                return {"reply": f"✅ 分类已更新：{'，'.join(changes)}"}
+            return {"reply": f"更新失败: {r.get('error')}"}
+        return {"reply": _category_listing(state.get("user_id"))}
     if intent == "exchange_rate_query":
         rate = get_rate(data.get("from_currency",""), data.get("to_currency",""))
         return {"reply": f"💱 {data.get('from_currency')}→{data.get('to_currency')}: {rate}" if rate else "无法获取汇率"}

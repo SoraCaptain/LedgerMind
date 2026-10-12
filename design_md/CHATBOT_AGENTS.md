@@ -29,7 +29,7 @@
    │   ├─ dispatch_family("manage") → 13 成员 + 瘦槽位（一次调用）
    │   │   ├─ 账本：create / update / delete / switch / query_ledger_currency
    │   │   ├─ 账户：create / update(含表外) / delete / query_accounts(列表·类型·余额)
-   │   │   ├─ 分类：manage_categories（建/列）
+   │   │   ├─ 分类：manage_categories（建/列/改）
    │   │   ├─ 货币：add_currency · exchange_rate_query
    │   │   └─ 余额：adjust_balance（set/add，负号语义）
    │   └─ dispatch_family("budget") → 3 成员 + 槽位
@@ -103,7 +103,7 @@ LedgerMind Agent
        │       ├── manage 家族（13 成员）
        │       │   ├── 账本 create / update / delete / switch / query_currency
        │       │   ├── 账户 create / update(含表外) / delete / query(列表·类型·余额)
-       │       │   ├── 分类 manage_categories（建/列）
+       │       │   ├── 分类 manage_categories（建/列/改）
        │       │   ├── 货币 add_currency · exchange_rate_query
        │       │   └── 余额 adjust_balance（set/add，负号语义）
        │       └── budget 家族（3 成员）

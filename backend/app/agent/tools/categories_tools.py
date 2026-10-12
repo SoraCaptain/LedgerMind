@@ -7,7 +7,7 @@ from langchain_core.tools import tool
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models.category import Category
+from app.models.category import Category, CategoryType
 
 
 def _sess() -> Session:
@@ -48,18 +48,28 @@ def list_categories_tool(user_id: int = 1, config: RunnableConfig | None = None)
 
 @tool
 def update_category_tool(category_id: int, name: str | None = None, cat_type: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
-    """Update a category's name or type. Only categories owned by user_id can be updated."""
+    """Update a category's name or type. Only categories owned by user_id can
+    be updated. Error JSON for: unknown id, invalid cat_type (must be
+    expense/income/transfer/adjustment), or a name another category holds."""
     db = _sess()
     try:
         cat = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()
         if not cat:
             return json.dumps({"error": "Category not found"})
-        if name:
-            cat.name = name
         if cat_type:
+            if cat_type not in CategoryType._value2member_map_:
+                return json.dumps({"error": f"Invalid type '{cat_type}'. Must be one of expense/income/transfer/adjustment"})
             cat.type = cat_type
+        if name:
+            dup = db.query(Category).filter(
+                Category.name == name, Category.user_id == user_id, Category.id != category_id
+            ).first()
+            if dup:
+                return json.dumps({"error": f"Category '{name}' already exists"})
+            cat.name = name
         db.commit()
-        return json.dumps({"ok": True})
+        db.refresh(cat)
+        return json.dumps({"ok": True, "name": cat.name, "type": cat.type}, ensure_ascii=False)
     except Exception as e:
         db.rollback()
         return json.dumps({"error": str(e)})

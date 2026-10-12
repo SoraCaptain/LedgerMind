@@ -270,7 +270,7 @@ THIN_SLOT_TEMPLATES = {
     "update_account": '18 {{"name":"","updates":{{"currency":"","name":"","type":"","number":"","off_book":true或false}}}}（off_book 说法：表外/非个人账户/公司的钱/公账/代付/报销账户；说个人账户/我自己的则 false）',
     "delete_account": '19 {{"name":"账户名"}}',
     "query_accounts": '20 {{"action":"list|types|balance","account":"","type":"","name_contains":"","min_balance":null,"max_balance":null}}（balance=查某账户余额；list 可按 type 过滤：银行bank 信用卡credit_card 支付宝alipay 微信wechat 现金cash 投资investment）',
-    "manage_categories": '21 {{"action":"create|list","name":"","type":"expense|income|transfer"}}',
+    "manage_categories": '21 {{"action":"create|list|update","name":"要改的分类名","new_name":"新名称，仅明确说改名/改名为/叫X时填","type":"expense|income|transfer"}}',
     "add_currency": '22 {{"code":"3位货币码","name":""}}',
     "exchange_rate_query": '23 {{"from_currency":"","to_currency":""}}',
     "adjust_balance": '24 {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因，用户没提就不要编"}}（说改成/设为→set；加/调高→amount正数；减/少了/调低→amount负数）',
@@ -298,6 +298,7 @@ _MANAGE_DISPATCH_PROMPT = """你是管理操作分发模块。用户消息属于
 - switch_ledger=换到/切到【已有】账本；create_ledger=新建账本
 - query_accounts 的 action=balance 是【查】余额；adjust_balance 是【改/调】余额（「余额改成X」mode=set；「加/调高」amount 正数；「减/少了/调低」负数）
 - query_ledger_currency 问账本用什么货币；add_currency 添加货币支持；exchange_rate_query 查汇率
+- manage_categories 的 action=update 是【改】已有分类：「改成/改为+类型词」（income/expense/transfer/收入/支出/转账）是改 type，绝不把类型词填进 new_name；只有明确说「改名/改名为/换名/改叫X」才填 new_name；看分类列表 action=list；新建 action=create
 严格输出 JSON：{{"intent":"<操作名>","data":{{...}}}}"""
 
 _BUDGET_DISPATCH_PROMPT = """你是预算操作分发模块。选出具体预算操作并抽取字段。

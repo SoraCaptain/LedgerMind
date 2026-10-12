@@ -353,7 +353,7 @@ entry → intent_classifier
 | `update_account` | update_account_node |
 | `create_account` / `adjust_balance` / `manage_categories` / `add_currency` / `exchange_rate_query` / `switch_ledger` / `help` | tool_node |
 
-**相对初版设计的差异**：`budget_alert` → `budget_status`；新增 `create_ledger` / `adjust_balance` / `update_account`；`manage_categories` 仅 `create|list`（无 update/delete 意图）；无 `needs_image` / `transfer_currency_concern` 字段；"needs_image → parse_receipt 强制重判"规则不存在（图片只在 `parse_receipt_node` 内处理）。
+**相对初版设计的差异**：`budget_alert` → `budget_status`；新增 `create_ledger` / `adjust_balance` / `update_account`；`manage_categories` 支持 `create|list|update`（改类型/改名；无 delete 意图）；无 `needs_image` / `transfer_currency_concern` 字段；"needs_image → parse_receipt 强制重判"规则不存在（图片只在 `parse_receipt_node` 内处理）。
 
 ---
 
