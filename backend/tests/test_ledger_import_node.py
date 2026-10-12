@@ -35,7 +35,7 @@ NEUTRAL = [46300.49, "转入零钱通-来自零钱", "/", "/", "/", 1207.67,
 MATCHED = [46268.5, "商户消费", "永辉超市", "买菜", "支出", 68.12,
            "零钱", "支付成功", "4200003225202610099", "/", "/"]
 
-_ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "现金钱包", "招商银行储蓄卡", "不计入账户", "八达通 w", "日元现金"]
+_ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "现金钱包", "现金包", "招商银行储蓄卡", "不计入账户", "八达通 w", "日元现金"]
 _LEDGERS_MADE = ["第二人民币本", "旅行", "人民币日常", "人民币贷款", "港币本", "日常"]
 
 
@@ -252,7 +252,7 @@ async def test_create_wallet_and_skip(clean_db, tmp_path):
     done = await _settle_ledger(path, await import_ledger_node(
         _resume(path, r["preliminary_data"], "1=新建 2=跳过")))
     report = done["pending_interrupt_reason"]
-    assert "零钱→零钱（新建）" in report
+    assert "零钱→零钱（新建 CNY）" in report
     assert "已跳过账户" in report
 
     db = SessionLocal()
@@ -296,11 +296,92 @@ async def test_account_range_answer_creates_and_skips(clean_db, tmp_path):
         _resume(path, r["preliminary_data"], "1=新建 2-3=跳过")))
     report = done["pending_interrupt_reason"]
     assert "还没对上" not in report                # one round settles all three
-    assert "招商银行储蓄卡（新建）" in report
+    assert "招商银行储蓄卡（新建 CNY）" in report
     assert "已跳过账户" in report and "零钱、零钱通" in report
 
     final = await import_ledger_node(_resume(path, done["preliminary_data"], "1"))
     assert "已补记 1 笔" in final["reply"]         # only the card row is recordable
+
+
+def test_create_currency_from_answer():
+    f = li_mod._create_currency_from_answer
+    assert f("新建", "CNY") == ("CNY", None)
+    assert f("新建(不计入)", "HKD") == ("HKD", None)
+    assert f("新建:USD", "CNY") == ("USD", None)
+    assert f("新建：usd", "CNY") == ("USD", None)
+    assert f("新建(港币)", "CNY") == ("HKD", None)
+    assert f("新建:HK$", "CNY") == ("HKD", None)
+    assert f("新建:USD(不计入)", "CNY") == ("USD", None)
+    assert f("新建(不计入):日元", "CNY") == ("JPY", None)
+    assert f("新建美元", "CNY") == ("USD", None)      # bare word-list hit honored
+    assert f("新建账户", "CNY") == ("CNY", None)      # bare junk → suggested default
+    cur, err = f("新建:火星币", "CNY")
+    assert cur is None and "火星币" in err            # explicit word must resolve
+    cur, err = f("新建:火星币(不计入)", "CNY")      # trailing flag must not mask
+    assert cur is None and "火星币" in err            # the separator form
+
+
+async def test_create_account_currency_per_label_mode(clean_db, tmp_path, monkeypatch):
+    """Regression: 新建 used to take the FILE's dominant currency — in a
+    multi-currency export 八达通 w (all-HKD rows) got created as CNY. The
+    suggestion is now the label's own mode, shown in the ask for confirming."""
+    _mk_category("餐饮")   # passthrough: no category round
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    csv_text = (
+        "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+        "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,,港币,午饭\n"
+        "2026-09-26 08:00:00,12.5,支出,餐饮,现金包,,人民币,早饭\n"
+        "2026-09-26 12:00:00,30.0,支出,餐饮,现金包,,人民币,午饭\n"
+    )
+    p = tmp_path / "multi.csv"
+    p.write_text(csv_text, encoding="utf-8")
+
+    r = await _run(str(p))
+    ask = r["pending_interrupt_reason"]
+    assert "八达通 w —— 1 笔（没有同名账户；新建币种：HKD）" in ask   # label mode, not file mode
+    assert "现金包 —— 2 笔（没有同名账户；新建币种：CNY）" in ask
+
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=新建 2=跳过"))
+    if "记到哪个账本" in (r.get("pending_interrupt_reason") or ""):
+        r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "TestLedger"))
+    report = r.get("pending_interrupt_reason") or r.get("reply", "")
+    assert "八达通 w→八达通 w（新建 HKD）" in report
+    db = SessionLocal()
+    try:
+        acc = db.query(Account).filter(Account.user_id == UID,
+                                       Account.name == "八达通 w").one()
+        assert acc.default_currency == "HKD"
+    finally:
+        db.close()
+
+
+async def test_create_account_currency_override_and_bad_word(clean_db, tmp_path):
+    path = _wechat_file(tmp_path, [CARD])
+    r = await _run(path)
+    assert "招商银行储蓄卡(7211) —— 1 笔（没有尾号匹配的账户；新建币种：CNY）" \
+        in r["pending_interrupt_reason"]
+
+    # explicit but unrecognized currency → named error, re-ask, nothing created
+    r2 = await import_ledger_node(_resume(path, r["preliminary_data"], "1=新建:火星币"))
+    assert "❌" in r2["pending_interrupt_reason"] and "火星币" in r2["pending_interrupt_reason"]
+    db = SessionLocal()
+    try:
+        assert db.query(Account).filter(Account.user_id == UID,
+                                        Account.name == "招商银行储蓄卡").count() == 0
+    finally:
+        db.close()
+
+    # override syntax lands on the account
+    done = await _settle_ledger(path, await import_ledger_node(
+        _resume(path, r2["preliminary_data"], "1=新建:USD")))
+    assert "招商银行储蓄卡（新建 USD）" in done["pending_interrupt_reason"]
+    db = SessionLocal()
+    try:
+        acc = db.query(Account).filter(Account.user_id == UID,
+                                       Account.name == "招商银行储蓄卡").one()
+        assert acc.default_currency == "USD"
+    finally:
+        db.close()
 
 
 def test_validated_norm_answers_filters():
@@ -329,7 +410,7 @@ async def test_account_free_text_llm_normalization(clean_db, tmp_path, monkeypat
     done = await _settle_ledger(path, await import_ledger_node(
         _resume(path, r2["preliminary_data"], "1=新建")))
     report = done["pending_interrupt_reason"]
-    assert "招商银行储蓄卡（新建）" in report
+    assert "招商银行储蓄卡（新建 CNY）" in report
     assert "已跳过账户" in report and "零钱、零钱通" in report
 
 

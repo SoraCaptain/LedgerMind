@@ -37,6 +37,7 @@ from app.schemas.transaction import normalize_txn_date
 from app.services.exchange_rate import get_rate_series
 from app.services.reconciliation import MatchPair, NormalizedStatement, match_statement
 from app.services.tabular_import import (
+    CURRENCY_WORDS,
     ImportChunk,
     TabularImportError,
     parse_month_range,
@@ -73,7 +74,8 @@ _ANSWER_NORM_PROMPT = """你是对账助手的追问答案归一化器。用户�
 4. 用户没有表达任何意图的序号不要出现在结果里；整体看不懂就返回 {}。"""
 
 _ANSWER_KIND_HINTS = {
-    "account": "本清单合法答案：「跳过」「新建」或系统账户名原话（如 招行）。",
+    "account": "本清单合法答案：「跳过」「新建」或系统账户名原话（如 招行）。"
+    "「新建」可带币种后缀（如 新建:USD、新建(港币)），原样保留不要删改。",
     "category": "本清单合法答案：「跳过」或用户自己的分类名原话；没有「新建」选项。",
     "ledger": "本清单合法答案：「跳过」「新建」或账本名原话（如 港币本）。",
 }
@@ -202,6 +204,38 @@ def _resolve_one_label(db, label: str, uid: int, accounts: list[Account]):
     return None, "没有同名账户"
 
 
+def _label_currencies(statement) -> dict[str | None, str]:
+    """Mode currency per account label (§5.2). In a multi-currency export the
+    file-wide mode says nothing about a label whose rows are all HKD — a
+    新建 account takes its own label's mode, never the file's."""
+    counts: dict[str | None, dict[str, int]] = {}
+    for e in (*statement.entries, *statement.excluded):
+        if e.currency:
+            per = counts.setdefault(e.raw.get("account_label"), {})
+            per[e.currency] = per.get(e.currency, 0) + 1
+    return {label: max(per, key=per.get) for label, per in counts.items()}
+
+
+def _create_currency_from_answer(ans: str, default: str) -> tuple[str, str | None]:
+    """Optional currency on a 新建 answer: `新建:USD` / `新建(港币)`, freely
+    combinable with (不计入). With a separator the word must resolve (any
+    3-letter ISO code or a known 币词) — an explicit currency we can't parse
+    errors instead of guessing. A bare suffix is honored only when it is a
+    known 币词 (新建美元 → USD); anything else keeps the suggested default."""
+    rest = ans[len("新建"):].replace("不计入", "").strip().rstrip("()（）")
+    m = re.search(r"[（(:：]\s*([^（()）：：]+?)\s*[）)]?\s*$", rest)
+    if m is None:
+        bare = rest.strip("（）()：:，,、 ")
+        return CURRENCY_WORDS.get(bare) or CURRENCY_WORDS.get(bare.upper()) or default, None
+    word = m.group(1).strip()
+    resolved = CURRENCY_WORDS.get(word) or CURRENCY_WORDS.get(word.upper())
+    if resolved is None and re.fullmatch(r"[A-Za-z]{3}", word):
+        resolved = word.upper()
+    if resolved is None:
+        return None, f"没认出「{ans}」里的币种「{word}」，请用 3 字母代码（如 USD）或常用币词（如 港币）"
+    return resolved, None
+
+
 def _create_account_for_label(db, uid: int, label: str, currency: str,
                               off_book: bool = False) -> Account:
     """Suggested defaults for 新建 answers (design §5.2) — wallets become
@@ -248,19 +282,25 @@ def _labels_with_counts(result) -> dict[str | None, int]:
 
 
 def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
-                            accounts: list[Account], asked: int, carry: dict) -> dict:
+                            accounts: list[Account], asked: int, carry: dict,
+                            label_currencies: dict[str | None, str],
+                            fallback_currency: str) -> dict:
     lines = ["这份账单里有 " + str(len(unresolved)) + " 个支付账户还没对上："]
     options: list[dict] = []
     for i, (label, count, reason) in enumerate(unresolved, 1):
         shown = label if label else "（文件里没有账户列）"
-        suffix = f"（{reason}）" if reason else ""
+        bits = [reason] if reason else []
+        if label:
+            # the currency a 新建 would get — confirmed here, overrideable inline
+            bits.append(f"新建币种：{label_currencies.get(label) or fallback_currency}")
+        suffix = f"（{'；'.join(bits)}）" if bits else ""
         lines.append(f"{i}. {shown} —— {count} 笔{suffix}")
         if len(options) < 3 and label:
             options.append({"label": f"{i}=新建", "value": f"{i}=新建"})
     for a in accounts[:6 - len(options)]:
         options.append({"label": a.name, "value": a.name})
-    lines.append("回复：序号=系统账户名（如 1=招行）、序号=新建、序号=跳过，可一次答多项"
-                 "（如「1=招行 2-6=跳过」）。")
+    lines.append("回复：序号=系统账户名（如 1=招行）、序号=新建（币种不对可带改，如 2=新建:USD）、"
+                 "序号=跳过，可一次答多项（如「1=招行 2-6=跳过」）。")
     carry["stage"] = "account_map"
     carry["unresolved_labels"] = unresolved
     return {
@@ -272,7 +312,9 @@ def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
     }
 
 
-async def _apply_account_answers(db, uid: int, text: str, unresolved, currency: str,
+async def _apply_account_answers(db, uid: int, text: str, unresolved,
+                                 label_currencies: dict[str | None, str],
+                                 fallback_currency: str,
                                  account_map: dict, skipped: list, created: list) -> list[str]:
     """Parse answer tokens against the numbered unresolved labels — regex
     `N=答案`/`N-M=答案` first, one LLM normalization pass for free text.
@@ -295,8 +337,13 @@ async def _apply_account_answers(db, uid: int, text: str, unresolved, currency: 
             skipped.append(label)
             continue
         if ans.startswith("新建"):
+            cur, cur_err = _create_currency_from_answer(
+                ans, label_currencies.get(label) or fallback_currency)
+            if cur_err:
+                errors.append(cur_err)
+                continue
             account_map[label] = _create_account_for_label(
-                db, uid, label, currency, off_book="不计入" in ans).id
+                db, uid, label, cur, off_book="不计入" in ans).id
             created.append(label)
             continue
         acc = _resolve_account(db, ans, uid)[0]
@@ -372,12 +419,15 @@ async def import_ledger_node(state: dict) -> dict:
         skipped_labels: list = list(data.get("skipped_labels") or [])
         created_labels: list = list(data.get("created_labels") or [])
         mapped_provenance: dict = dict(data.get("mapped_provenance") or {})
+        file_currency = _dominant_currency(statement)
+        label_currencies = _label_currencies(statement)
 
         if stage == "account_map":
             carry_unresolved = data.get("unresolved_labels") or []
             errors = await _apply_account_answers(
                 db, uid, (state.get("text") or ""), carry_unresolved,
-                _dominant_currency(statement), account_map, skipped_labels, created_labels)
+                label_currencies, file_currency,
+                account_map, skipped_labels, created_labels)
             for label in created_labels:
                 mapped_provenance[label] = "created"
             for label in account_map:
@@ -395,7 +445,7 @@ async def import_ledger_node(state: dict) -> dict:
                             "created_labels": created_labels,
                             "mapped_provenance": mapped_provenance,
                             "source_note": source_note,
-                        })
+                        }, label_currencies, file_currency)
                     reason = interrupt["pending_interrupt_reason"]
                     interrupt["pending_interrupt_reason"] = reason + "\n❌ " + "；".join(errors)
                     return interrupt
@@ -410,7 +460,7 @@ async def import_ledger_node(state: dict) -> dict:
                 "created_labels": created_labels,
                 "mapped_provenance": mapped_provenance,
                 "source_note": source_note,
-            })
+            }, label_currencies, file_currency)
         # unresolved remains (gave up) → those labels' entries surface as 未核对
 
         # ── category mapping (design §6): exact name passthrough → one LLM
@@ -736,7 +786,10 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         acc = acc_by_id.get(aid)
         if acc is not None:
             prov = mapped_provenance.get(label)
-            tag = "新建" if prov == "created" else ("映射" if prov == "mapped" else "自动")
+            if prov == "created":
+                tag = f"新建 {acc.default_currency}"
+            else:
+                tag = "映射" if prov == "mapped" else "自动"
             map_bits.append(f"{label or '（无账户列）'}→{acc.name}（{tag}）")
     if map_bits:
         lines.append("💳 支付账户：" + "、".join(map_bits))
