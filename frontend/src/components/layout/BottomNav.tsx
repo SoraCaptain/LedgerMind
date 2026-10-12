@@ -9,6 +9,7 @@ import {
   BarChart3,
   BookOpen,
   PiggyBank,
+  Tags,
   X,
 } from 'lucide-react';
 import { LedgerSwitcher } from '../ledger/LedgerSwitcher';
@@ -23,6 +24,7 @@ const tabs = [
 const moreLinks = [
   { to: '/reports', label: 'Reports 报表', icon: BarChart3 },
   { to: '/ledgers', label: 'Ledgers 账本', icon: BookOpen },
+  { to: '/categories', label: 'Categories 分类', icon: Tags },
   { to: '/budgets', label: 'Budgets 预算', icon: PiggyBank },
 ];
 

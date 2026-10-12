@@ -6,6 +6,7 @@ import {
   BarChart3,
   BookOpen,
   PiggyBank,
+  Tags,
   Bot,
 } from 'lucide-react';
 
@@ -15,6 +16,7 @@ const links = [
   { to: '/accounts', label: 'Accounts', icon: Wallet },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
   { to: '/ledgers', label: 'Ledgers', icon: BookOpen },
+  { to: '/categories', label: 'Categories', icon: Tags },
   { to: '/budgets', label: 'Budgets', icon: PiggyBank },
   { to: '/chat', label: 'AI Chat', icon: Bot },
 ];

@@ -10,6 +10,7 @@ import { Accounts } from '../../routes/accounts';
 import { Reports } from '../../routes/reports';
 import { Ledgers } from '../../routes/ledgers';
 import { Budgets } from '../../routes/budgets';
+import { Categories } from '../../routes/categories';
 import { Chat } from '../../routes/chat';
 
 /** Nav destinations whose state stays alive across page switches (path → page). */
@@ -20,6 +21,7 @@ const KEEP_ALIVE_PAGES: Partial<Record<string, () => JSX.Element>> = {
   '/reports': Reports,
   '/ledgers': Ledgers,
   '/budgets': Budgets,
+  '/categories': Categories,
   '/chat': Chat,
 };
 

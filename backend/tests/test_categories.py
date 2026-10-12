@@ -68,6 +68,44 @@ class TestCategoryCRUD:
         assert resp.status_code == 200
         assert resp.json()["type"] == "income"
 
+    def test_update_category_rename_to_existing_name_returns_409(self, client):
+        """UNIQUE(user_id, name) must surface as 409, not a raw IntegrityError."""
+        _make_category(client, name="RenameTaken")
+        cat = _make_category(client, name="RenameFree")
+        resp = client.put(f"/api/v1/categories/{cat['id']}", json={"name": "RenameTaken"})
+        assert resp.status_code == 409
+        # no-op rename (same name) stays legal
+        resp2 = client.put(f"/api/v1/categories/{cat['id']}", json={"name": "RenameFree"})
+        assert resp2.status_code == 200
+
+    def test_delete_category_in_use_returns_409(self, client):
+        """A category referenced by transactions must not be deletable —
+        the FK would raise a raw IntegrityError (500 on PostgreSQL)."""
+        cat = _make_category(client, name="InUseCat")
+        acc = client.post(
+            "/api/v1/accounts/",
+            json={"name": "InUseCat_acc", "type": "cash", "default_currency": "CNY"},
+        )
+        assert acc.status_code == 201, acc.text
+        tx = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "ledger_id": 1,
+                "account_id": acc.json()["id"],
+                "category_id": cat["id"],
+                "original_amount": "10",
+                "currency": "CNY",
+            },
+        )
+        assert tx.status_code == 201, tx.text
+
+        resp = client.delete(f"/api/v1/categories/{cat['id']}")
+        assert resp.status_code == 409
+        assert "1" in resp.json()["detail"]
+        # still there
+        assert client.get(f"/api/v1/categories/{cat['id']}").status_code == 200
+
     def test_delete_category(self, client):
         cat = _make_category(client, name="DeleteCat")
         resp = client.delete(f"/api/v1/categories/{cat['id']}")
