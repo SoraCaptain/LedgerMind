@@ -36,7 +36,9 @@ app/agent/
 └── observability/          # tracing.py — Langfuse v4（OTel）trace_config 工厂：全局单例 client + per-call handler，`langfuse_*` metadata 键传播；shutdown 后进程内不可复活
 ```
 
-Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`). Chat accepts `file_path` (statement PDF) alongside `image_path` (receipt) — a PDF deterministically routes to the reconcile intent (`nodes/statements.py`, design in `STATEMENT_RECONCILE_DESIGN.md`): `services/pdf_extract.py` (text layer via pymupdf `sort=True`, scanned fallback to per-page OCR, password HITL) → LLM extraction → `services/reconciliation.py` (normalize + tier-1 greedy match + six confirm-gated mismatch kinds) → report → action round (序号补记 / 改A / 删B / 填C / 忽略) — every data change requires user confirmation. Eyeball tool: `cd backend && uv run python scripts/inspect_statement.py <file.pdf>`.
+Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary path, with fallback to legacy `classify_message`). Chat accepts `file_path` (statement PDF) alongside `image_path` (receipt) — a PDF deterministically routes to the reconcile intent (`nodes/statements.py`, design in `design_md/STATEMENT_RECONCILE_DESIGN.md`): `services/pdf_extract.py` (text layer via pymupdf `sort=True`, scanned fallback to per-page OCR, password HITL) → LLM extraction → `services/reconciliation.py` (normalize + tier-1 greedy match + six confirm-gated mismatch kinds) → report → action round (序号补记 / 改A / 删B / 填C / 忽略) — every data change requires user confirmation. Eyeball tool: `cd backend && uv run python scripts/inspect_statement.py <file.pdf>`.
+
+CSV/XLSX exports (WeChat bills, other apps' ledgers — tuantuan etc.) route to the import pipeline instead (`nodes/ledger_import.py`, design in `design_md/LEDGER_IMPORT_DESIGN.md`, implemented): `services/tabular_import.py` parses deterministically (wechat_pay profile; unknown schemas get ONE validated LLM column-role mapping) into the same `NormalizedStatement`, then the node walks: per-label account mapping (card last-4 / aliases; merged ask `N=账户名|新建|跳过`, answers persist as `accounts.aliases`) → category mapping (same-name passthrough + one LLM proposal + confirm; persists `categories.aliases`) → source-ledger mapping (the source app's ledger column outranks currency; persists `ledgers.aliases`) → WeChat bills ALWAYS ask which ledger (user rule) → files over `IMPORT_CHUNK_TRIGGER_ROWS` (500) walk in calendar blocks (newest-first, month expressions like 只对5-7月 anywhere, actionless blocks auto-skip, 继续/停 navigation) → confirm-gated actions; cross-currency recording batches FX via frankfurter timeseries per (pair, month), failures park as 未核对 instead of converting wrong. Neutral rows (充值/提现/还款/零钱通) list but never auto-record; 红包提现 is real income into 零钱.
 
 ### HITL mechanism
 
@@ -191,6 +193,9 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `RECONCILE_DATE_BUFFER_DAYS` | 2 | 对账匹配日期窗口（有交易日的条目） |
 | `RECONCILE_POST_DATE_BUFFER_DAYS` | 5 | 仅过账日条目的宽窗口（过账滞后容差） |
 | `RECONCILE_MAX_ENTRIES` | 100 | 单份月结单条目上限 |
+| `IMPORT_MAX_ROWS` | 5000 | 表格导入解析行数上限（超出截断） |
+| `IMPORT_CHUNK_TRIGGER_ROWS` | 500 | 行数超此值 → 分块对账（按月/季逐块走） |
+| `IMPORT_DETAIL_LIMIT` | 50 | 导入报告漏记明细条数上限（超出按月汇总） |
 | `RECONCILE_MAX_PAGES` | 12 | 扫描版逐页 OCR 页数上限 |
 | `MERCHANT_FUZZY_THRESHOLD` | 0.6 | 记错配对的商户模糊阈值 |
 | `ANALYST_MAX_TOOL_ROUNDS` | 8 | 分析节点工具调用轮数上限（只在 LLM 持续调工具时生效，简单问题首轮即出；同参数重复调用会提前断路。首轮零工具调用却报数字 → 注入一轮纠偏追问，仍不取数则拒答防幻觉） |
@@ -216,3 +221,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 ## CodeGraph
 
 This repo has a `.codegraph/` index. Prefer `codegraph_explore` for code questions over grep/read loops.
+
+## Design docs — design_md/
+
+已实现功能的设计稿正本在 `design_md/`（代码完成且测试通过后归档，根目录不留副本）。任何 fix / enhance / new feature 动手前先读其中相关 md；完成后同步更新对应设计稿。未完成功能的设计稿留在根目录，完成后再归档。

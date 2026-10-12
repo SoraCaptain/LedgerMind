@@ -1,6 +1,6 @@
 # 月结单 PDF 对账 — 设计
 
-> 状态：设计稿 v2（未实现，替代已废弃的截图对账方案）。目标读者：实现本功能的 session。
+> 状态：已实现（最终版，2026-10-10 完成验证、2026-10-12 归档；实现见 `backend/app/agent/graphs/nodes/statements.py`，设计稿 v2 全部落地，替代已废弃的截图对账方案）。
 > 需求：用户上传银行/信用卡**月结单 PDF** → 提取关键信息（日期、收支金额、商户等）→ 与数据库已有记录对比 → **校验漏记 + 记错**。
 > 匹配规则（用户定）：以金额为主，日期 ±2 天 buffer，商户仅作补充/辅助。各银行表达不一：正负号 / 全正数 / CR 表收入 / 信用卡入账延迟；商户与用户记录不一致（微信买西瓜 vs 记录"西瓜 信用卡"）。
 
@@ -171,8 +171,10 @@ PDF 文件
 ## 6. HITL 阶段（最多三段，都是现有机制）
 
 1. **密码**：pymupdf 打开失败且 `needs_pass` → 追问"PDF 有密码，请回复密码"；重试一次仍错则放弃（密码不落日志、不持久化）。
-2. **账户**（§3.2b）：`statement_meta.account_number` 卡号精确匹配（空格/横线归一）→ 同号多账户按条目币种分流 → 匹配不到 → 反问 + 账户按钮 options。账户决定补记的 account（逐币种）、reverse-diff 范围（账户集合），不影响匹配。
+2. **账户**（§3.2b）：`statement_meta.account_number` 卡号精确匹配（空格/横线归一）→ 同号多账户按条目币种分流 → 匹配不到 → 反问 + 账户按钮 options。账户决定补记的 account（逐币种）、reverse-diff 范围（账户集合），不影响匹配。账本轮回答匹配不到账本名时重扫该币种唯一账本（`_ledger_answer_or_rescan`，「已新建」场景，chat 2026-10-12 回归）。
 3. **操作选择**（§5）。
+
+**0. 断线找回（前置段，stage=file_recover）**：裸文本命中 parse_statement 且无附件时，查 `chat_messages`（role=user、`image_url` 非空、`FILE_RECOVER_WINDOW_H`（默认 24h）窗口内、id 倒序前 10 条），扩展名 ∈ {.pdf,.csv,.xlsx,.xls} 且文件仍在 UPLOAD_DIR → 发确认问「检测到你 N 分钟前上传过…要用它继续对账吗？」（按钮 用/不用）；仅明确肯定词（`_RECOVER_YES_WORDS`）才把该文件当重发重放（yes 词不落附言），其余任何回复回到常规"请发送文件"。收据图片永不触发；pending TTL 断掉后的续接靠持久状态（aliases/已补记块）自动跳过已完成部分，只有当轮"跳过"类决定需要重答。resume 时若用户已带新 file_path → 新文件优先，不劫持。**重放的 file_path 必须随中断结果返回并进 runtime 挂起状态**（节点局部注入无效：后续 HITL 轮 resume 看不到文件会整体掉回"请发送文件"，chat 2026-10-12 939→940 回归）。
 
 ## 7. 补记 / 修正 / enrichment
 
@@ -189,6 +191,7 @@ PDF 文件
 | `RECONCILE_MAX_ENTRIES` | 100 | 单文件条目上限 |
 | `RECONCILE_MAX_PAGES` | 12 | 扫描版逐页 OCR 页数上限 |
 | `MERCHANT_FUZZY_THRESHOLD` | 0.6 | 记错配对的商户模糊阈值 |
+| `FILE_RECOVER_WINDOW_H` | 24 | 断线找回：裸 parse_statement 可重提最近上传账单文件的窗口（小时） |
 
 ## 9. 代码落点
 
@@ -223,6 +226,7 @@ PDF 文件
 3. `tests/test_statement_node.py`（mock pdf_extract + get_text_llm）：
    - 全流程：PDF → 报告 → pending；resume「1 2」补记、「改A」修金额（断言 base_amount 联动）、「删B」、「填C」补商户、「忽略」、混合操作一轮
    - 密码 HITL 一轮；账户追问 options
+   - 断线找回：近期上传 → offer 中断（stage/options）→ 「用」真重放进 import（账户追问出现）、「不用」回请发文件、超窗/仅 jpeg 不 offer、file_recover 挂起时新 file_path 优先
    - enrichment 确认制：未选「填」不改 merchant/notes；「填C」只填空不覆盖
    - classifier 路由：file_path+无文本 → parse_statement；文本"对账"+file → parse_statement；图片仍 parse_receipt
 4. 前端 `chat.test.tsx`：PDF 选择/发送/chip 渲染；REST 测试：删除带 PDF 的消息 → 文件从 uploads 目录移除（引用计数：两条消息同 URL 时保留）。

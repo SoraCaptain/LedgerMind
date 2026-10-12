@@ -1,5 +1,6 @@
 # LedgerMind Agent Harness 工程计划
 
+> 状态：已实现（落地于 backend/tests/ 与 scripts/eval_classifier.py，2026-10-12 归档）。
 > 配套 [`AGENT_DESIGN.md`](./AGENT_DESIGN.md) §13 的落地文档。把"测试策略"升级为一套可重建、可在 CI 跑通、能确定性验证 agent 每个节点与流程的 harness 工程层。
 >
 > 本计划已经过一轮独立 review，修正了 v0 草案里 4 个会直接卡住落地的硬伤（mock 策略反了 / 测错层 / DB 注入没设计 / async 基础缺失）和 7 个隔离/规模/真实 bug 问题。
