@@ -109,3 +109,9 @@ class AccountRead(AccountBase):
         # must tolerate legacy/dirty rows (e.g. '' written by the agent path
         # before validation existed) without failing the whole list.
         return v.upper() if len(v) == 3 else v
+
+
+class AccountMergeRequest(BaseModel):
+    target_account_id: int
+    execute: bool = False   # false = dry-run summary only, nothing mutates
+    keep_source: bool = False  # true = migrate txns/adjustments only, keep the source account

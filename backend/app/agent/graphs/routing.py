@@ -11,6 +11,7 @@ from typing import Any, Callable
 from app.agent.graphs.nodes.accounts import (
     create_account_node,
     delete_account_node,
+    merge_accounts_node,
     tool_node,
     update_account_node,
 )
@@ -60,6 +61,7 @@ NODE_SPECS: tuple[NodeSpec, ...] = (
     NodeSpec("create_account", create_account_node, ("create_account",)),
     NodeSpec("update_account", update_account_node, ("update_account",)),
     NodeSpec("delete_account", delete_account_node, ("delete_account",)),
+    NodeSpec("merge_accounts", merge_accounts_node, ("merge_accounts",)),
     # Grab-bag node for single-tool intents + the help fallback.
     NodeSpec(
         "tool_node",

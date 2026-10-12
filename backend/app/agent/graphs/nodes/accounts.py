@@ -251,6 +251,101 @@ def _delete_account_interrupt(reason: str, data: dict, asked: int) -> dict:
     }
 
 
+_MERGE_YES = {"yes", "y", "是", "好", "确认", "确定", "ok", "嗯", "合并", "确认合并", "删除", "删除源", "删", "删掉", "确认删除"}
+_MERGE_KEEP = {"保留", "只迁移", "不删", "不删除", "留着", "保留账户", "只迁移不删除", "只迁移不删", "别删", "别删除", "keep"}
+_MERGE_NO = {"no", "n", "不", "否", "取消", "算了", "别", "别合并", "不合并"}
+
+
+def _merge_interrupt(reason: str, data: dict, asked: int) -> dict:
+    return {
+        "pending_interrupt_reason": reason,
+        "intent": "merge_accounts",
+        "preliminary_data": data,
+        "asked_count": asked + 1,
+    }
+
+
+async def merge_accounts_node(state: LedgerGraphState) -> dict:
+    """Merge accounts with HITL: dry-run summary first, explicit confirm
+    before anything moves. Slots come from the manage-family dispatcher
+    (source = merged away, target = kept)."""
+    from app.agent.tools.accounts_tools import merge_accounts_tool
+
+    data = state.get("preliminary_data") or {}
+    user_id = state.get("user_id")
+    asked = state.get("asked_count", 0)
+    text = (state.get("text") or "").strip().lower()
+
+    if asked >= 1 and text in _MERGE_NO:
+        return {"reply": "已取消合并账户。"}
+    if asked > 3:
+        return {"reply": "合并账户需要两个账户名和确认。请重新发起，例如「把八达通w合并到八达通」"}
+
+    db = _get_session()
+    try:
+        src_name = (data.get("source") or "").strip()
+        tgt_name = (data.get("target") or "").strip()
+        available = _acc_names_line(db, user_id)
+        if not src_name or not tgt_name:
+            return _merge_interrupt(
+                "合并账户：请说明「把【源账户】合并到【保留账户】」，"
+                f"例如「把八达通w合并到八达通」。你的账户：{available}", data, asked)
+
+        src, reason_s = _resolve_account(db, src_name, user_id)
+        tgt, reason_t = _resolve_account(db, tgt_name, user_id)
+        for acc, reason, nm in ((src, reason_s, src_name), (tgt, reason_t, tgt_name)):
+            if acc is not None:
+                continue
+            if reason == "ambiguous":
+                return {"reply": f"「{nm}」匹配到多个账户：{available}。请用完整名称。"}
+            hints = _suggest_entities(db, nm, user_id)
+            hint_line = f"你是不是指：{'、'.join(hints)}？" if hints else ""
+            return {"reply": f"未找到账户「{nm}」。{hint_line}你的账户：{available}"}
+
+        keep = asked >= 1 and text in _MERGE_KEEP
+        confirmed = asked >= 1 and (text in _MERGE_YES or keep)
+        summary = json.loads(merge_accounts_tool.invoke({
+            "source_id": src.id, "target_id": tgt.id,
+            "execute": confirmed, "keep_source": keep, "user_id": user_id}))
+        if "error" in summary:
+            return {"reply": f"❌ 合并失败：{summary['error']}"}
+
+        if not summary["executed"]:
+            m = summary["moves"]
+            carry_line = (f"、期初余额 {summary['balance_carry']['amount']} "
+                          f"{tgt.default_currency}{summary['balance_carry']['note']}"
+                          if summary["balance_carry"]["amount"] != "0.00" else "")
+            alias_line = (f"、别名（{'、'.join(m['aliases_added'])}）"
+                          if m["aliases_added"] else "")
+            lines = [f"把「{src.name}」的交易迁移到「{tgt.name}」：",
+                     f"- 迁移交易 {m['transactions_payer']} 笔（付款方）"
+                     f"+ {m['transactions_to_account']} 笔（转入方），调整记录 {m['adjustments']} 条"]
+            lines += [f"⚠️ {w}" for w in summary["warnings"]]
+            lines += [
+                f"迁移完成后是否删除源账户「{src.name}」？",
+                f"- 回「删除」：完成合并——别名与期初余额一并转移{carry_line}"
+                f"{alias_line}，删除「{src.name}」（不可恢复）",
+                f"- 回「保留」：只迁移交易，「{src.name}」连同余额、别名原样保留",
+                "- 回「取消」放弃",
+            ]
+            return _merge_interrupt(
+                "\n".join(lines), {**data, "source": src.name, "target": tgt.name}, asked)
+
+        m = summary["moves"]
+        if summary.get("keep_source"):
+            return {"reply":
+                    f"✅ 已迁移「{src.name}」的 "
+                    f"{m['transactions_payer'] + m['transactions_to_account']} 笔交易、"
+                    f"{m['adjustments']} 条调整记录到「{tgt.name}」，"
+                    f"「{src.name}」账户已保留（余额与别名不动）。"}
+        return {"reply":
+                f"✅ 已合并「{src.name}」→「{tgt.name}」：迁移 "
+                f"{m['transactions_payer'] + m['transactions_to_account']} 笔交易、"
+                f"{m['adjustments']} 条调整记录，源账户已删除。"}
+    finally:
+        db.close()
+
+
 def _acc_names_line(db, user_id: int) -> str:
     """Compact account list for prompts, capped at 10 with overflow note."""
     accs = db.query(Account).filter(Account.user_id == user_id).order_by(Account.id).all()

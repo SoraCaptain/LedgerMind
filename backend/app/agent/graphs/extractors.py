@@ -274,6 +274,7 @@ THIN_SLOT_TEMPLATES = {
     "add_currency": '22 {{"code":"3位货币码","name":""}}',
     "exchange_rate_query": '23 {{"from_currency":"","to_currency":""}}',
     "adjust_balance": '24 {{"account":"账户名","mode":"set|add","amount":数字,"reason":"原因，用户没提就不要编"}}（说改成/设为→set；加/调高→amount正数；减/少了/调低→amount负数）',
+    "merge_accounts": '25 {{"source":"被合并的账户名（交易全部迁走、账户删除）","target":"保留的账户名"}}',
 }
 
 
@@ -285,6 +286,7 @@ MANAGE_MEMBERS = (
     "query_ledger_currency", "create_account", "update_account",
     "delete_account", "query_accounts", "manage_categories",
     "add_currency", "exchange_rate_query", "adjust_balance",
+    "merge_accounts",
 )
 BUDGET_MEMBERS = ("budget_set", "budget_advice", "budget_status")
 
@@ -298,6 +300,7 @@ _MANAGE_DISPATCH_PROMPT = """你是管理操作分发模块。用户消息属于
 - switch_ledger=换到/切到【已有】账本；create_ledger=新建账本
 - query_accounts 的 action=balance 是【查】余额；adjust_balance 是【改/调】余额（「余额改成X」mode=set；「加/调高」amount 正数；「减/少了/调低」负数）
 - query_ledger_currency 问账本用什么货币；add_currency 添加货币支持；exchange_rate_query 查汇率
+- merge_accounts=合并账户（把A的都记到B/并入/合并到，删A留B）→ source=被删的，target=保留的；只是改名/改属性用 update_account
 - manage_categories 的 action=update 是【改】已有分类：「改成/改为+类型词」（income/expense/transfer/收入/支出/转账）是改 type，绝不把类型词填进 new_name；只有明确说「改名/改名为/换名/改叫X」才填 new_name；看分类列表 action=list；新建 action=create
 严格输出 JSON：{{"intent":"<操作名>","data":{{...}}}}"""
 

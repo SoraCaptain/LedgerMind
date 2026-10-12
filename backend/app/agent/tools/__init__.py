@@ -29,6 +29,7 @@ from app.agent.tools.accounts_tools import (
     get_account_types_tool,
     adjust_account_balance_tool,
     delete_account_tool,
+    merge_accounts_tool,
 )
 from app.agent.tools.categories_tools import (
     create_category_tool,
@@ -76,6 +77,7 @@ __all__ = [
     "get_account_types_tool",
     "adjust_account_balance_tool",
     "delete_account_tool",
+    "merge_accounts_tool",
     "create_category_tool",
     "list_categories_tool",
     "update_category_tool",

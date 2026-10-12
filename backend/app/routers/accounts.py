@@ -11,7 +11,9 @@ from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
 from app.models.user import User
-from app.schemas.account import AccountCreate, AccountRead, AccountReorder, AccountUpdate
+from app.schemas.account import (
+    AccountCreate, AccountMergeRequest, AccountRead, AccountReorder, AccountUpdate,
+)
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
 from app.services.account_balance import record_balance_adjustment
 from app.services.account_currency import cascade_account_currency
@@ -230,3 +232,34 @@ def list_adjustments(
         .limit(limit)
         .all()
     )
+
+
+# ── Merge (bulk migrate + delete) ─────────────────────────────────────────────
+
+@router.post("/{account_id}/merge")
+def merge_account(
+    account_id: int,
+    payload: AccountMergeRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Merge this account into target_account_id: transactions (payer and
+    transfer destination), balance-adjustment audit rows, aliases and the
+    card number move over; the source's name becomes a target alias; the
+    source account is deleted. execute=false returns the dry-run summary."""
+    from app.services.account_merge import merge_accounts
+
+    try:
+        result = merge_accounts(
+            db, user_id=user.id, source_id=account_id,
+            target_id=payload.target_account_id, execute=payload.execute,
+            keep_source=payload.keep_source)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if payload.execute:
+        db.commit()
+        logger.info("accounts_merged", source_id=account_id,
+                    target_id=payload.target_account_id, user_id=user.id)
+    return result

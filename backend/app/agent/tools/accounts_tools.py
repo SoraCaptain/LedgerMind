@@ -252,3 +252,29 @@ def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", rea
         return json.dumps({"error": str(e)})
     finally:
         db.close()
+
+@tool
+def merge_accounts_tool(source_id: int, target_id: int, execute: bool = False, keep_source: bool = False, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+    """Merge two accounts: transactions (payer and transfer destination)
+    and balance-adjustment records move from source to target. With
+    keep_source=False (standard merge) the aliases and card number move,
+    the source's name becomes a target alias, then the source is deleted;
+    keep_source=True keeps the source account with its balance and aliases.
+    Call WITHOUT execute first — the returned dry-run summary is what the
+    user must confirm; execute=True performs the merge."""
+    from app.services.account_merge import merge_accounts
+
+    db = _sess()
+    try:
+        result = merge_accounts(db, user_id=user_id, source_id=source_id,
+                                target_id=target_id, execute=execute,
+                                keep_source=keep_source)
+        if execute:
+            db.commit()
+        return json.dumps(result, ensure_ascii=False)
+    except LookupError as e:
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
+    except ValueError as e:
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
+    finally:
+        db.close()
