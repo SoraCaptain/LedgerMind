@@ -539,3 +539,104 @@ def split_chunks(
         if e.trade_date:
             _bucket(e.trade_date).excluded.append(e)
     return [buckets[k] for k in sorted(buckets)]
+
+
+# ── month-range expressions (design §7): recognized in the granularity
+# answer, the chunk navigation, and the note accompanying the file ──
+
+# lookarounds keep a range regex from biting into "2026-03" ("6-0")
+_RE_MONTH_FULL = re.compile(r"(?<!\d)(\d{4})\s*[-年/\s]\s*(\d{1,2})\s*月?(?!\d)")
+# bare month searched anywhere in the text — notes like 对一下5月的账 must hit
+_RE_MONTH_BARE = re.compile(r"(?<!\d)(\d{1,2})\s*月(?!\d)")
+_RE_MONTH_RANGE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*月?\s*[-~到至]\s*(\d{1,2})\s*月?(?!\d)")
+_RE_FULL_RANGE = re.compile(
+    r"(?<!\d)(\d{4})\s*[-年/\s]\s*(\d{1,2})\s*月?\s*[-~到至]\s*(?:(\d{4})\s*[-年/\s]\s*)?(\d{1,2})\s*月?(?!\d)")
+
+
+def _months_in_span(span: tuple[date, date], year: int, m1: int, m2: int) -> list[str]:
+    out = []
+    for m in range(m1, m2 + 1):
+        if not 1 <= m <= 12:
+            continue
+        first = date(year, m, 1)
+        if span[0].replace(day=1) <= first <= span[1].replace(day=1):
+            out.append(f"{year:04d}-{m:02d}")
+    return out
+
+
+def _latest_year_for(span: tuple[date, date], m1: int, m2: int) -> int:
+    """Prefer the most recent year whose range months stay inside the span;
+    fall back year by year so partial coverage still works."""
+    for year in range(span[1].year, span[0].year - 1, -1):
+        if _months_in_span(span, year, m1, min(m2, 12)):
+            return year
+    return span[1].year
+
+
+def parse_month_range(text: str, span: tuple[date, date]) -> tuple[list[str] | None, str | None]:
+    """Extract a month expression from free text against the file's span.
+
+    Returns (months, error): months is a sorted YYYY-MM list when the text
+    carries a month expression (None when it doesn't), error explains
+    invalid/out-of-span expressions. Bare months resolve to the most recent
+    matching year inside the span.
+    """
+    text = (text or "").strip()
+    if not text:
+        return None, None
+
+    m = _RE_FULL_RANGE.search(text)
+    if m:
+        y1 = int(m.group(1))
+        m1, m2 = int(m.group(2)), int(m.group(4))
+        y2 = int(m.group(3)) if m.group(3) else (y1 + 1 if m2 < m1 else y1)
+        if m2 < m1 and not m.group(3):
+            y1, y2 = y1 - 1, y1      # wrap-around range like 11-1月
+        months: list[str] = []
+        for y in range(y1, y2 + 1):
+            months.extend(_months_in_span(span, y, m1 if y == y1 else 1,
+                                          m2 if y == y2 else 12))
+        months = sorted(set(months))
+        if not months:
+            return None, f"{y1}年{m1}-{m2}月 不在文件范围内"
+        return months, None
+
+    m = _RE_MONTH_RANGE.search(text)
+    if m:
+        m1, m2 = int(m.group(1)), int(m.group(2))
+        if not (1 <= m1 <= 12 and 1 <= m2 <= 12):
+            return None, "月份无效（应在 1-12）"
+        if m2 >= m1:
+            year = _latest_year_for(span, m1, m2)
+            months = _months_in_span(span, year, m1, m2)
+        else:
+            # wrap-around (11-1月): tail of one year + head of the next
+            year = _latest_year_for(span, m1, 12)
+            months = _months_in_span(span, year, m1, 12) + \
+                _months_in_span(span, year + 1, 1, m2)
+        months = sorted(set(months))
+        if not months:
+            return None, f"{m1}-{m2}月 不在文件范围内"
+        return months, None
+
+    mm = _RE_MONTH_FULL.search(text)
+    if mm:
+            y, mo = int(mm.group(1)), int(mm.group(2))
+            if not 1 <= mo <= 12:
+                return None, f"月份无效：{mm.group(0)}"
+            got = _months_in_span(span, y, mo, mo)
+            if not got:
+                return None, f"{mm.group(0)} 不在文件范围内"
+            return got, None
+    bm = _RE_MONTH_BARE.search(text)
+    if bm:
+        mo = int(bm.group(1))
+        if not 1 <= mo <= 12:
+            return None, f"月份无效：{bm.group(0)}"
+        year = _latest_year_for(span, mo, mo)
+        got = _months_in_span(span, year, mo, mo)
+        if got:
+            return got, None
+        return None, f"{bm.group(0)} 不在文件范围 {span[0]:%Y-%m}~{span[1]:%Y-%m} 内"
+    return None, None

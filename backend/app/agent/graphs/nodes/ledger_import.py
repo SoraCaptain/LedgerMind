@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import structlog
@@ -34,12 +34,16 @@ from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date
-from app.services.reconciliation import MatchPair, match_statement
+from app.services.exchange_rate import get_rate_series
+from app.services.reconciliation import MatchPair, NormalizedStatement, match_statement
 from app.services.tabular_import import (
+    ImportChunk,
     TabularImportError,
+    parse_month_range,
     parse_prepared,
     prepare_tabular,
     schema_map_prompt,
+    split_chunks,
 )
 
 logger = structlog.get_logger(__name__)
@@ -396,8 +400,10 @@ async def import_ledger_node(state: dict) -> dict:
         # ── ledger per currency (fallback for entries without a mapped
         # source ledger — reuses the PDF path's resolution + ask) ──
         ledgers: dict = dict(data.get("ledgers") or {})
-        currencies = sorted({e.currency for e in statement.entries
-                             if e.currency and e.raw.get("ledger") not in source_ledger_map})
+        currencies = sorted(c for c in {e.currency for e in statement.entries
+                                        if e.currency
+                                        and e.raw.get("ledger") not in source_ledger_map}
+                           if c not in ledgers)
         wechat_ask = (statement.doc_type == "wechat_bill" and currencies
                       and stage != "ledger")
         if stage == "ledger":
@@ -451,6 +457,80 @@ async def import_ledger_node(state: dict) -> dict:
                 }
                 return ask
 
+        # ── chunking (design §7): big files walk block by block ──
+        base_carry = {
+            "parse_result": result, "account_map": account_map,
+            "skipped_labels": skipped_labels, "created_labels": created_labels,
+            "mapped_provenance": mapped_provenance, "category_map": category_map,
+            "category_proposals": [],   # consumed: don't rebuild on re-entry
+            "source_ledger_map": source_ledger_map,
+            "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
+            "ledgers": ledgers, "source_note": source_note,
+        }
+        span = (statement.period_start, statement.period_end)
+        note_months = None
+        if span[0] and span[1]:
+            note_months, _err = parse_month_range(source_note or "", span)
+
+        granularity = data.get("chunk_granularity")
+        if stage == "chunk_size":
+            months, err = parse_month_range((state.get("text") or ""), span) \
+                if span[0] else (None, None)
+            if err:
+                ask = _ask_chunk_granularity(span, asked, base_carry, err)
+                if ask is not None:
+                    return ask
+                granularity = "month"      # gave up asking — default granularity
+                base_carry["chunk_granularity"] = "month"
+            if months:
+                base_carry["chunk_months"] = months
+            elif "季" in (state.get("text") or ""):
+                granularity = "quarter"
+                base_carry["chunk_granularity"] = "quarter"
+            else:
+                granularity = "month"
+                base_carry["chunk_granularity"] = "month"
+        elif note_months:
+            base_carry["chunk_months"] = note_months
+
+        base_carry["chunk_granularity"] = granularity or data.get("chunk_granularity")
+        chunk_months = base_carry.get("chunk_months") or data.get("chunk_months")
+        needs_chunks = (len(statement.entries) > agent_settings.import_chunk_trigger_rows
+                        and not chunk_months)
+        if needs_chunks and granularity is None and span[0] and span[1]:
+            ask = _ask_chunk_granularity(span, asked, base_carry)
+            if ask is not None:
+                return ask
+            granularity = "month"      # gave up asking — default granularity
+            base_carry["chunk_granularity"] = "month"
+
+        if chunk_months:
+            # explicit range → month chunks, chronological order (design §7)
+            chunks = [c for c in split_chunks(statement.entries, statement.excluded, "month")
+                      if c.key in set(chunk_months)]
+            chunks.sort(key=lambda c: c.key)
+        elif needs_chunks:
+            chunks = list(reversed(split_chunks(
+                statement.entries, statement.excluded, granularity or "month")))
+        else:
+            chunks = None   # single pass, whole file
+
+        if chunks is not None:
+            base_carry["chunk_keys"] = [c.key for c in chunks]
+            base_carry["chunk_index"] = data.get("chunk_index", 0) if stage != "chunk_size" else 0
+            base_carry["chunk_stats"] = data.get("chunk_stats") or {
+                "recorded": 0, "fixed": 0, "filled": 0, "skipped_blocks": []}
+            if stage == "chunk_nav":
+                return _advance_chunks(db, uid, result, base_carry,
+                                       (state.get("text") or ""), asked)
+            chunk_map = {c.key: c for c in chunks}
+            return _advance_chunks(db, uid, result, base_carry, None, asked,
+                                   chunk_map=chunk_map)
+
+        # small file: an explicit range filters entries even without chunking
+        if note_months and span[0]:
+            statement = _filter_statement_months(statement, note_months)
+
         return _report_and_park(
             db, uid, result, account_map, skipped_labels, created_labels,
             mapped_provenance, ledgers, asked, category_map,
@@ -491,21 +571,24 @@ def _recompute_unresolved(db, uid, label_counts, account_map, skipped_labels,
 
 def _report_and_park(db, uid, result, account_map, skipped_labels, created_labels,
                      mapped_provenance, ledgers, asked, category_map,
-                     source_ledger_map, skipped_ledgers, created_ledgers) -> dict:
+                     source_ledger_map, skipped_ledgers, created_ledgers,
+                     chunk_ctx=None, chunk_key=None, chunk_view=None,
+                     just_skipped=None, match=None) -> dict:
     from app.agent.graphs.nodes.statements import _letter_keys
 
-    statement = result.statement
+    statement = chunk_view if chunk_view is not None else result.statement
     labels_of = lambda e: e.raw.get("account_label")
     acc_by_id = {a.id: a for a in db.query(Account).filter(Account.user_id == uid).all()}
     cat_by_id = {c.id: c for c in db.query(Category).filter(Category.user_id == uid).all()}
     mapped_ids = {aid for aid in account_map.values() if aid}
 
-    match = match_statement(
-        db, uid, statement, mapped_ids,
-        date_buffer_days=agent_settings.reconcile_date_buffer_days,
-        post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
-        merchant_threshold=agent_settings.merchant_fuzzy_threshold,
-    )
+    if match is None:
+        match = match_statement(
+            db, uid, statement, mapped_ids,
+            date_buffer_days=agent_settings.reconcile_date_buffer_days,
+            post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
+            merchant_threshold=agent_settings.merchant_fuzzy_threshold,
+        )
 
     # label-unmapped missing entries cannot be recorded — 未核对, not 补记
     unaccounted = []
@@ -534,9 +617,14 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
     limit = agent_settings.import_detail_limit
     source_name = "微信账单" if statement.doc_type == "wechat_bill" else "账单文件"
     head = f"📥 {source_name}导入对账"
-    if statement.period_start and statement.period_end:
+    if chunk_key is not None and chunk_ctx:
+        head += (f" · {chunk_key} 块（{chunk_ctx.get('chunk_index', 0) + 1}/"
+                 f"{len(chunk_ctx.get('chunk_keys') or [])}，{len(statement.entries)} 笔）")
+    elif statement.period_start and statement.period_end:
         head += f"（{statement.period_start}~{statement.period_end}，{len(statement.entries)} 笔）"
     lines = [head]
+    if just_skipped:
+        lines.append(f"（已自动跳过 {len(just_skipped)} 个无需处理的块：{'、'.join(just_skipped)}）")
     if result.skipped_status:
         lines.append(f"已忽略退款/关闭 {result.skipped_status} 行")
     if result.bad_rows:
@@ -677,6 +765,11 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
 
     actionable = bool(payload_missing or fixes or fills)
     if not actionable:
+        if chunk_ctx is not None:
+            # a block whose items all fell into unaccounted/uncertain still
+            # counts as walked — None lets _advance_chunks continue
+            chunk_ctx["chunk_stats"].setdefault("skipped_blocks", []).append(chunk_key)
+            return None
         lines.append("本次对账完成，无需补记。可删除原文件消息以清理文件。")
         return {"reply": "\n".join(lines), "intent": "parse_statement"}
 
@@ -694,6 +787,12 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         "ledgers": dict(ledgers),
         "missing": payload_missing, "fixes": fixes, "fills": fills,
     }
+    if chunk_ctx:
+        # chunk walk state rides along: parse_result for re-splitting on
+        # nav resumes, index/stats for the walk itself
+        for k, v in chunk_ctx.items():
+            if k not in ("stage",):
+                payload[k] = v
     return {
         "intent": "parse_statement",
         "asked_count": asked + 1,
@@ -728,17 +827,22 @@ def _parse_month_actions(text: str, payload: dict) -> tuple[dict, list[str]]:
     return parsed
 
 
-def _record_missing(db, item: dict, uid: int, category_map: dict | None = None) -> Transaction:
+def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
+                    rate: Decimal | None = None) -> Transaction:
     """One confirmed import entry — per-item account/ledger (design §9.3),
     source time-of-day preserved, category via the confirmed mapping
-    (design §6; unmapped sources stay NULL/未分类)."""
+    (design §6; unmapped sources stay NULL/未分类). A pre-fetched
+    timeseries rate overrides _compute_base for cross-currency entries."""
     amt = Decimal(str(item["amount"]))
     cur = (item.get("currency") or item.get("ledger_currency") or "CNY").upper()
     lg_cur = item.get("ledger_currency") or cur
     raw_dt = item.get("txn_dt")
     txn_dt = datetime.fromisoformat(raw_dt) if isinstance(raw_dt, str) else None
     on_date = txn_dt.date().isoformat() if txn_dt and txn_dt.date() < datetime.utcnow().date() else None
-    rate, base = _compute_base(amt, cur, lg_cur, None, on_date)
+    if rate is not None:
+        base = amt * rate
+    else:
+        rate, base = _compute_base(amt, cur, lg_cur, None, on_date)
     notes = "导入对账补记"
     if item.get("notes"):
         notes += f"；{item['notes']}"
@@ -792,6 +896,10 @@ def _execute_actions(state: dict, payload: dict) -> dict:
             "pending_interrupt_reason": "「忽略」不能与其他操作混用——本轮未执行任何操作。继续回复操作，或单独回复「忽略」结束。",
         }
     if parsed["ignore"]:
+        if payload.get("chunk_keys"):
+            walked = dict(payload)
+            walked["chunk_index"] = payload.get("chunk_index", 0) + 1
+            return _chunk_nav_interrupt(walked, asked)
         return {"reply": "已忽略本次导入对账。可删除原文件消息以清理文件。", "intent": "parse_statement"}
 
     if not any((parsed["missing"], parsed["fixes"], parsed["fills"])):
@@ -821,6 +929,33 @@ def _execute_actions(state: dict, payload: dict) -> dict:
             errors.append(f"没有 {key} 这一项")
 
     if parsed["missing"]:
+        # batched FX (design §9.4): one frankfurter timeseries per
+        # (currency, ledger-currency, month) — per-entry lookups would
+        # hammer the API across a 2-year import
+        series_cache: dict[tuple, dict | None] = {}
+        for idx in sorted(parsed["missing"]):
+            item = missing[idx - 1]
+            cur, lg = (item.get("currency") or "").upper(), (item.get("ledger_currency") or "").upper()
+            if cur != lg and item.get("date"):
+                ym = item["date"][:7]
+                key = (cur, lg, ym)
+                if key not in series_cache:
+                    month_end = (date.fromisoformat(f"{ym}-01")
+                                 + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+                    series_cache[key] = get_rate_series(cur, lg, f"{ym}-01", month_end.isoformat())
+
+        def _rate_for(item) -> Decimal | None:
+            cur, lg = (item.get("currency") or "").upper(), (item.get("ledger_currency") or "").upper()
+            if cur == lg:
+                return None
+            series = series_cache.get((cur, lg, (item.get("date") or "")[:7]))
+            if not series:
+                return None
+            days = sorted(d for d in series if d <= (item.get("date") or "9999"))
+            if not days:
+                return None
+            return Decimal(str(series[days[-1]]))
+
         db = _get_session()
         try:
             recorded = []
@@ -829,7 +964,12 @@ def _execute_actions(state: dict, payload: dict) -> dict:
                 if not item.get("account_id") or not item.get("ledger_id"):
                     errors.append(f"第 {idx} 笔缺少账户/账本，未补记")
                     continue
-                tx = _record_missing(db, item, uid, payload.get("category_map"))
+                rate = _rate_for(item)
+                cross = (item.get("currency") or "").upper() != (item.get("ledger_currency") or "").upper()
+                if cross and rate is None:
+                    errors.append(f"第 {idx} 笔历史汇率不可得，未补记（留在漏记清单）")
+                    continue
+                tx = _record_missing(db, item, uid, payload.get("category_map"), rate)
                 recorded.append(f"#{tx.id} {item.get('merchant') or item.get('title') or ''}")
                 done_missing.add(idx)
             if recorded:
@@ -890,6 +1030,20 @@ def _execute_actions(state: dict, payload: dict) -> dict:
 
     reply = "\n".join(lines)
     if not remaining:
+        if payload.get("chunk_keys"):
+            walked = dict(payload)
+            stats = dict(payload.get("chunk_stats") or {})
+            stats["recorded"] = stats.get("recorded", 0) + len(done_missing)
+            stats["fixed"] = stats.get("fixed", 0) + len(done_fixes)
+            stats["filled"] = stats.get("filled", 0) + len(done_fills)
+            walked["chunk_stats"] = stats
+            walked["chunk_index"] = payload.get("chunk_index", 0) + 1
+            nav = _chunk_nav_interrupt(walked, asked)
+            if "reply" in nav:
+                nav["reply"] = reply + "\n" + nav["reply"]
+            else:
+                nav["pending_interrupt_reason"] = reply + "\n" + nav["pending_interrupt_reason"]
+            return nav
         return {"reply": reply + "\n本次导入对账完成。可删除原文件消息以清理文件。",
                 "intent": "parse_statement"}
 
@@ -901,17 +1055,31 @@ def _execute_actions(state: dict, payload: dict) -> dict:
     if remaining_fills:
         parts.append("补商户 " + "、".join(f["key"] for f in remaining_fills))
     reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
+    walked = dict(payload)
+    stats_now = dict(payload.get("chunk_stats") or {})
+    stats_now["recorded"] = stats_now.get("recorded", 0) + len(done_missing)
+    stats_now["fixed"] = stats_now.get("fixed", 0) + len(done_fixes)
+    stats_now["filled"] = stats_now.get("filled", 0) + len(done_fills)
+    walked["chunk_stats"] = stats_now
+    repark = {
+        "stage": "import_actions", "source": payload.get("source"),
+        "period": payload.get("period"),
+        "account_map": payload.get("account_map"),
+        "category_map": payload.get("category_map"),
+        "ledgers": payload.get("ledgers"),
+        "missing": remaining_missing, "fixes": remaining_fixes, "fills": remaining_fills,
+    }
+    for k in ("parse_result", "skipped_labels", "created_labels",
+              "mapped_provenance", "source_ledger_map", "skipped_ledgers",
+              "created_ledgers", "source_note", "chunk_keys", "chunk_index",
+              "chunk_granularity", "chunk_months"):
+        if payload.get(k) is not None:
+            repark[k] = payload[k]
+    repark["chunk_stats"] = stats_now
     return {
         "intent": "parse_statement",
         "asked_count": asked + 1,
-        "preliminary_data": {
-            "stage": "import_actions", "source": payload.get("source"),
-            "period": payload.get("period"),
-            "account_map": payload.get("account_map"),
-            "category_map": payload.get("category_map"),
-            "ledgers": payload.get("ledgers"),
-            "missing": remaining_missing, "fixes": remaining_fixes, "fills": remaining_fills,
-        },
+        "preliminary_data": repark,
         "pending_interrupt_reason": reply,
         "interrupt_payload": {"options": [
             {"label": "全部补记", "value": "全部补记"},
@@ -1191,3 +1359,166 @@ def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
     if not answers:
         errors.append("没看懂回复格式，请用「序号=答案」")
     return errors
+
+
+# ── chunked walk (design §7) ───────────────────────────────────────────
+
+def _ask_chunk_granularity(span, asked: int, carry: dict, error: str | None = None) -> dict | None:
+    if asked >= 3:
+        return None   # caller falls through to month granularity
+    lines = [f"这份文件跨度较大（{span[0]}~{span[1]}），分块对账更稳：",
+             "按月处理还是按季度？也可以直接指定月份，如「只对 5-7月」。"]
+    if error:
+        lines.append(f"❌ {error}")
+    carry["stage"] = "chunk_size"
+    return {
+        "intent": "parse_statement",
+        "asked_count": asked + 1,
+        "preliminary_data": carry,
+        "pending_interrupt_reason": "\n".join(lines),
+        "interrupt_payload": {"options": [
+            {"label": "按月", "value": "按月"}, {"label": "按季度", "value": "按季度"},
+        ]},
+    }
+
+
+def _filter_statement_months(statement: NormalizedStatement, months: list[str]) -> NormalizedStatement:
+    keep = set(months)
+    entries = [e for e in statement.entries if e.date and e.date.strftime("%Y-%m") in keep]
+    excluded = [e for e in statement.excluded if e.date and e.date.strftime("%Y-%m") in keep]
+    dated = [e.date for e in entries + excluded if e.date]
+    statement.entries = entries
+    statement.excluded = excluded
+    if dated:
+        statement.period_start, statement.period_end = min(dated), max(dated)
+    return statement
+
+
+def _chunk_view(statement: NormalizedStatement, chunk: ImportChunk) -> NormalizedStatement:
+    """Per-block statement for matching — period pinned to the block so the
+    txn pool window follows it."""
+    view = NormalizedStatement(
+        doc_type=statement.doc_type, is_credit_card=False, bank=statement.bank,
+        card_last4="", period_start=chunk.start, period_end=chunk.end,
+        period_derived=True, truncated_entries=statement.truncated_entries,
+    )
+    view.entries = [e for e in statement.entries if e.date and chunk.start <= e.date <= chunk.end]
+    view.excluded = [e for e in statement.excluded if e.date and chunk.start <= e.date <= chunk.end]
+    return view
+
+
+def _chunk_finish_reply(stats: dict, total_blocks: int) -> dict:
+    skipped = stats.get("skipped_blocks") or []
+    lines = [f"本次导入完成：共补记 {stats.get('recorded', 0)} 笔、"
+             f"修正 {stats.get('fixed', 0)} 笔、补商户 {stats.get('filled', 0)} 笔"
+             + (f"，自动跳过 {len(skipped)} 个无需处理的块" if skipped else "") + "。"]
+    lines.append("可删除原文件消息以清理文件。")
+    return {"reply": "\n".join(lines), "intent": "parse_statement"}
+
+
+def _chunk_nav_interrupt(payload: dict, asked: int) -> dict:
+    keys = payload.get("chunk_keys") or []
+    idx = payload.get("chunk_index", 0)
+    stats = payload.get("chunk_stats") or {}
+    nxt = keys[idx] if idx < len(keys) else None
+    if nxt is None:
+        return _chunk_finish_reply(stats, len(keys))
+    carry = dict(payload)
+    carry["stage"] = "chunk_nav"
+    return {
+        "intent": "parse_statement",
+        "asked_count": asked + 1,
+        "preliminary_data": carry,
+        "pending_interrupt_reason": (
+            f"✅ 当前块处理完毕（累计补记 {stats.get('recorded', 0)} 笔、修正 {stats.get('fixed', 0)} 笔）。\n"
+            f"下一块 {nxt}：回「继续」走起，或「停」到此为止，也可直接指定月份（如「去 2026-03」）。"),
+        "interrupt_payload": {"options": [
+            {"label": "继续", "value": "继续"}, {"label": "停", "value": "停"},
+        ]},
+    }
+
+
+def _block_covers(block_key: str, months: list[str]) -> bool:
+    """Month expressions must land on the block COVERING them — a quarter
+    block (2026-Q3) owns July just as a month block (2026-07) does."""
+    year = int(block_key[:4])
+    if "Q" in block_key:
+        q = int(block_key.split("Q")[1])
+        span = range(3 * q - 2, 3 * q + 1)
+        return any(int(m[5:7]) in span and int(m[:4]) == year for m in months)
+    return block_key in months
+
+
+def _block_carry_for(carry, keys, idx, stats) -> dict:
+    block_carry = dict(carry)
+    block_carry.update({
+        "chunk_keys": keys, "chunk_index": idx, "chunk_stats": stats,
+    })
+    return block_carry
+
+
+def _advance_chunks(db, uid, result, carry, nav_text, asked, chunk_map=None):
+    """Walk blocks from carry["chunk_index"]: actionless blocks auto-skip
+    (merged into one line), the first actionable block parks its report."""
+    statement = result.statement
+    keys: list[str] = carry.get("chunk_keys") or []
+    idx: int = carry.get("chunk_index", 0)
+    stats: dict = carry.get("chunk_stats") or {
+        "recorded": 0, "fixed": 0, "filled": 0, "skipped_blocks": []}
+    if chunk_map is None:
+        gran = carry.get("chunk_granularity") or "month"
+        chunk_map = {c.key: c for c in split_chunks(
+            statement.entries, statement.excluded, gran)}
+
+    if nav_text is not None:
+        text = nav_text.strip()
+        months, err = None, None
+        if statement.period_start and statement.period_end:
+            months, err = parse_month_range(
+                text, (statement.period_start, statement.period_end))
+        if err:
+            bad = _chunk_nav_interrupt({**carry, "chunk_index": idx}, asked)
+            bad["pending_interrupt_reason"] += f"\n❌ {err}"
+            return bad
+        if months:
+            target = next((k for k in keys if _block_covers(k, months)), None)
+            if target is None:
+                bad = _chunk_nav_interrupt({**carry, "chunk_index": idx}, asked)
+                bad["pending_interrupt_reason"] += "\n❌ 指定月份不在剩余块里"
+                return bad
+            idx = keys.index(target)
+        elif text in ("停", "到此为止", "结束", "停止"):
+            return _chunk_finish_reply(stats, len(keys))
+        # 继续/下一块/next/anything else → fall through to current idx
+
+    newly_skipped: list[str] = []
+    while idx < len(keys):
+        key = keys[idx]
+        chunk = chunk_map.get(key)
+        if chunk is None:
+            idx += 1
+            continue
+        view = _chunk_view(statement, chunk)
+        mapped_ids = {aid for aid in (carry.get("account_map") or {}).values() if aid}
+        match = match_statement(
+            db, uid, view, mapped_ids,
+            date_buffer_days=agent_settings.reconcile_date_buffer_days,
+            post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
+            merchant_threshold=agent_settings.merchant_fuzzy_threshold,
+        )
+        account_map = carry.get("account_map") or {}
+        skipped_labels = carry.get("skipped_labels") or []
+        landed = _report_and_park(
+            db, uid, result, account_map, skipped_labels,
+            carry.get("created_labels") or [], carry.get("mapped_provenance") or {},
+            carry.get("ledgers") or {}, asked, carry.get("category_map") or {},
+            carry.get("source_ledger_map") or {}, carry.get("skipped_ledgers") or [],
+            carry.get("created_ledgers") or [],
+            chunk_ctx=_block_carry_for(carry, keys, idx, stats),
+            chunk_key=key, chunk_view=view, just_skipped=newly_skipped, match=match)
+        if landed is None:
+            newly_skipped.append(key)
+            idx += 1
+            continue
+        return landed
+    return _chunk_finish_reply(stats, len(keys))

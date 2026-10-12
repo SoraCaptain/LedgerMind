@@ -119,3 +119,45 @@ def get_rate(from_currency: str, to_currency: str, on_date: str | None = None) -
 def clear_cache() -> None:
     """Clear the rate cache (useful in tests)."""
     _cache.clear()
+
+
+def get_rate_series(
+    from_currency: str, to_currency: str, start: str, end: str,
+) -> Optional[dict[str, float]]:
+    """Daily rates for a date range, ONE frankfurter timeseries call.
+
+    Import reconcile needs rates for hundreds of backdated entries; a
+    per-entry lookup would hammer the API (and each miss re-falls-back to
+    latest). Returns {ISO date: rate} or None on any failure — callers
+    decide their own degradation (the ledger-import path parks the entry
+    as 未核对 rather than converting at a wrong rate). Cached 1h.
+    """
+    from_currency = from_currency.upper()
+    to_currency = to_currency.upper()
+    if from_currency == to_currency:
+        return {}          # callers treat same-currency as no conversion
+
+    cache_key = f"series_{from_currency}_{to_currency}_{start}_{end}"
+    if cache_key in _cache:
+        return _cache[cache_key]
+
+    try:
+        # frankfurter.app 301s to api.frankfurter.dev — redirects must follow
+        resp = httpx.get(
+            f"https://api.frankfurter.app/{start}..{end}",
+            params={"from": from_currency, "to": to_currency},
+            timeout=10, follow_redirects=True,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        rates = payload.get("rates") or {}
+        series = {
+            day: float(v[to_currency])
+            for day, v in rates.items() if isinstance(v, dict) and to_currency in v
+        }
+        _cache[cache_key] = series
+        return series
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        logger.warning("rate_series_unavailable", from_=from_currency, to=to_currency,
+                       error=str(exc))
+        return None

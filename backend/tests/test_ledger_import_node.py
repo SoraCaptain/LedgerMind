@@ -35,8 +35,8 @@ NEUTRAL = [46300.49, "转入零钱通-来自零钱", "/", "/", "/", 1207.67,
 MATCHED = [46268.5, "商户消费", "永辉超市", "买菜", "支出", 68.12,
            "零钱", "支付成功", "4200003225202610099", "/", "/"]
 
-_ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "现金钱包", "招商银行储蓄卡", "不计入账户", "八达通 w"]
-_LEDGERS_MADE = ["第二人民币本", "旅行", "人民币日常", "人民币贷款", "港币本"]
+_ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "现金钱包", "招商银行储蓄卡", "不计入账户", "八达通 w", "日元现金"]
+_LEDGERS_MADE = ["第二人民币本", "旅行", "人民币日常", "人民币贷款", "港币本", "日常"]
 
 
 @pytest.fixture(autouse=True)
@@ -940,3 +940,340 @@ async def test_ledger_map_error_retry_does_not_relist_solved(clean_db, tmp_path,
     report = fixed["pending_interrupt_reason"]
     assert "旅行→旅行(HKD)（新建）" in report
     assert "日常→港币本(HKD)" in report
+
+
+# ── chunked walk + month targeting + batched FX (P6) ───────────────────
+
+def _multi_month_csv(months_amts: dict[str, list[float]]) -> str:
+    rows = ["时间,金额,收支,分类,资产账户,账本,货币,备注"]
+    for ym, amts in months_amts.items():
+        y, m = ym.split("-")
+        for i, amt in enumerate(amts, 1):
+            rows.append(f"{y}-{m}-{i:02d} 12:00:00,{amt},支出,餐饮,八达通 w,日常,人民币,d{amt}")
+    return "\n".join(rows) + "\n"
+
+
+def _chunked_env(clean_db, tmp_path, monkeypatch, months_amts, note=""):
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    monkeypatch.setattr(li_mod.agent_settings, "import_chunk_trigger_rows", 3)
+    _mk_account("八达通 w")
+    _mk_category("餐饮")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    p = tmp_path / "big.csv"
+    p.write_text(_multi_month_csv(months_amts), encoding="utf-8")
+    return str(p), note
+
+
+async def test_chunk_granularity_ask_then_walk_descending(clean_db, tmp_path, monkeypatch):
+    """Above the row cap: granularity ask → month blocks walked newest
+    first → 继续 advances → 停 finishes with totals."""
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21], "2026-07": [30, 31]})
+
+    r = await _run(path)
+    ask = r["pending_interrupt_reason"]
+    assert "分块对账" in ask and "按月处理还是按季度" in ask
+
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    rep = r["pending_interrupt_reason"]
+    assert "2026-07 块（1/3" in rep                     # newest first
+    assert "疑似漏记 2 笔" in rep
+    parked = r["preliminary_data"]
+    assert parked["chunk_keys"] == ["2026-07", "2026-06", "2026-05"]
+
+    done = await import_ledger_node(_resume(path, parked, "全部补记"))
+    assert "累计补记 2 笔" in done["pending_interrupt_reason"]
+    assert "下一块 2026-06" in done["pending_interrupt_reason"]
+
+    nxt = await import_ledger_node(_resume(path, done["preliminary_data"], "继续"))
+    assert "2026-06 块（2/3" in nxt["pending_interrupt_reason"]
+    done2 = await import_ledger_node(_resume(path, nxt["preliminary_data"], "全部补记"))
+    done3 = await import_ledger_node(_resume(path, done2["preliminary_data"], "停"))
+    assert "本次导入完成：共补记 4 笔" in done3["reply"]
+    assert "可删除原文件消息" in done3["reply"]
+
+
+async def test_actionless_blocks_auto_skip(clean_db, tmp_path, monkeypatch):
+    """A fully-recorded month auto-skips with a merged line."""
+    _mk_account("八达通 w")
+    _mk_category("餐饮")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    monkeypatch.setattr(li_mod.agent_settings, "import_chunk_trigger_rows", 3)
+    from app.models.account import Account as _A
+    db2 = SessionLocal()
+    acc_id = db2.query(_A).filter(_A.user_id == UID, _A.name == "八达通 w").first().id
+    _mk_txn(acc_id, Decimal("20.0"), "2026-06-01T12:00:00", "AMZN")
+    _mk_txn(acc_id, Decimal("21.0"), "2026-06-02T12:00:00", "AMZN")
+    db2.close()
+    path = tmp_path / "b.csv"
+    path.write_text(_multi_month_csv({
+        "2026-05": [10, 11], "2026-06": [20, 21], "2026-07": [30, 31]}), encoding="utf-8")
+
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    rep = r["pending_interrupt_reason"]
+    assert "2026-07 块（1/3" in rep          # newest actionable block first
+
+    done = await import_ledger_node(_resume(path, r["preliminary_data"], "全部补记"))
+    nxt = await import_ledger_node(_resume(path, done["preliminary_data"], "继续"))
+    rep2 = nxt["pending_interrupt_reason"]
+    assert "已自动跳过 1 个无需处理的块：2026-06" in rep2
+    assert "2026-05 块（3/3" in rep2          # skip advanced past June
+
+
+async def test_month_range_answer_filters_chronologically(clean_db, tmp_path, monkeypatch):
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21], "2026-07": [30, 31], "2026-08": [40, 41]})
+
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "只对 5-7月"))
+    rep = r["pending_interrupt_reason"]
+    assert "2026-05 块（1/3" in rep              # chronological for explicit ranges
+    assert r["preliminary_data"]["chunk_keys"] == ["2026-05", "2026-06", "2026-07"]
+
+
+async def test_note_carries_range_skips_granularity_ask(clean_db, tmp_path, monkeypatch):
+    path, note = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21]}, note="对一下5月的账")
+    r = await _run(path, text=note)
+    rep = r["pending_interrupt_reason"]
+    assert "分块对账" not in rep                    # range in the note skips the ask
+    assert "2026-05 块（1/1" in rep
+    assert "疑似漏记 2 笔" in rep
+
+
+async def test_small_file_range_filter(clean_db, tmp_path, monkeypatch):
+    """Below the chunk cap an explicit note range still filters entries."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("八达通 w")
+    _mk_category("餐饮")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    p = tmp_path / "s.csv"
+    p.write_text(_multi_month_csv({"2026-08": [40, 41], "2026-09": [50]}), encoding="utf-8")
+
+    r = await _run(str(p), text="只对9月")
+    rep = r["pending_interrupt_reason"]
+    assert "疑似漏记 1 笔" in rep
+    assert "50" in rep and "40" not in rep.split("补记")[0]
+
+
+async def test_nav_month_jump_and_invalid(clean_db, tmp_path, monkeypatch):
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21], "2026-07": [30, 31]})
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    parked = r["preliminary_data"]
+
+    # finish the current block first, then navigate from the chunk_nav round
+    done = await import_ledger_node(_resume(path, parked, "全部补记"))
+    bad = await import_ledger_node(_resume(path, done["preliminary_data"], "2027-01"))
+    assert "不在文件范围内" in bad["pending_interrupt_reason"]
+    jump = await import_ledger_node(_resume(path, bad["preliminary_data"], "去 2026-05"))
+    assert "2026-05 块（3/3" in jump["pending_interrupt_reason"]
+
+
+async def test_batched_fx_success_and_failure(clean_db, tmp_path, monkeypatch):
+    """Cross-currency records use ONE timeseries per (pair, month); a failed
+    series parks the entry as 未核对 instead of converting at a wrong rate."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("日元现金")
+    _mk_category("餐饮")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="日常", currency="HKD"))
+        db.commit()
+    finally:
+        db.close()
+    p = tmp_path / "fx.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-01 12:00:00,1000,支出,餐饮,日元现金,日常,日元,a\n"
+                 "2026-09-02 12:00:00,2000,支出,餐饮,日元现金,日常,日元,b\n",
+                 encoding="utf-8")
+
+    calls = []
+    def fake_series(cur, lg, start, end):
+        calls.append((cur, lg, start, end))
+        return {"2026-09-01": Decimal("0.05"), "2026-09-02": Decimal("0.06")}
+    monkeypatch.setattr(li_mod, "get_rate_series", fake_series)
+
+    r = await _run(str(p))
+    parked = r["preliminary_data"]
+    done = await import_ledger_node(_resume(str(p), parked, "全部补记"))
+    out = done.get("reply") or done["pending_interrupt_reason"]
+    assert "已补记 2 笔" in out
+    assert len(calls) == 1                          # one batched call for the month
+    db = SessionLocal()
+    try:
+        from app.models.transaction import Transaction as _T
+        all_tx = db.query(_T).filter(_T.user_id == UID,
+                                     _T.notes.like("导入对账补记%")).order_by(_T.id).all()
+        assert all_tx[0].exchange_rate == Decimal("0.05")
+        assert all_tx[1].exchange_rate == Decimal("0.06")
+        assert all_tx[0].base_amount == Decimal("50.00")
+    finally:
+        db.close()
+
+    # failed series → entries stay unrecorded with a clear error
+    monkeypatch.setattr(li_mod, "get_rate_series", lambda *a, **kw: None)
+    p2 = tmp_path / "fx2.csv"
+    p2.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                  "2026-09-05 12:00:00,3000,支出,餐饮,日元现金,日常,日元,zz\n",
+                  encoding="utf-8")
+    r2 = await _run(str(p2))
+    done2 = await import_ledger_node(_resume(str(p2), r2["preliminary_data"], "1"))
+    out2 = done2.get("reply") or done2["pending_interrupt_reason"]
+    assert "历史汇率不可得，未补记" in out2
+
+
+async def test_ttl_recover_skips_recorded_blocks(clean_db, tmp_path, monkeypatch):
+    """Lost pending → re-upload: deterministic re-walk, blocks whose entries
+    were already recorded come back matched and auto-skip."""
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21]})
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    parked = r["preliminary_data"]
+    await import_ledger_node(_resume(path, parked, "全部补记"))   # June recorded
+
+    # pending lost — a fresh message re-walks the same file
+    again = await _run(path)
+    again = await import_ledger_node(_resume(path, again["preliminary_data"], "按月"))
+    rep = again["pending_interrupt_reason"]
+    assert "已自动跳过 1 个无需处理的块：2026-06" in rep
+    assert "2026-05 块（2/2" in rep
+
+
+async def test_wechat_bill_chunked_walk_end_to_end(clean_db, tmp_path, monkeypatch):
+    """Regression: a WeChat bill above the row cap walks blocks without the
+    ledger ask re-firing on re-entry rounds and eating answers."""
+    monkeypatch.setattr(li_mod.agent_settings, "import_chunk_trigger_rows", 3)
+    _mk_account("零钱", atype=AccountType.wechat)
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="人民币日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    # 46175 ≈ 2026-06-02, 46205 ≈ 2026-07-02: two months, four rows > trigger 3
+    rows = [
+        [46175.5, "商户消费", "六月店A", "X", "支出", 11.0, "零钱", "支付成功", "4200003225202606001", "/", "/"],
+        [46176.5, "商户消费", "六月店B", "X", "支出", 12.0, "零钱", "支付成功", "4200003225202606002", "/", "/"],
+        [46205.5, "商户消费", "七月店A", "X", "支出", 21.0, "零钱", "支付成功", "4200003225202607001", "/", "/"],
+        [46206.5, "商户消费", "七月店B", "X", "支出", 22.0, "零钱", "支付成功", "4200003225202607002", "/", "/"],
+    ]
+    path = _wechat_file(tmp_path, rows)
+
+    r = await _run(path)
+    ask = r["pending_interrupt_reason"]
+    assert "记到哪个账本" in ask                        # wechat always asks first
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "人民币日常"))
+    assert "分块对账" in r["pending_interrupt_reason"]   # granularity ask
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    assert "2026-07 块（1/2" in r["pending_interrupt_reason"]   # no ledger re-ask
+    done = await import_ledger_node(_resume(path, r["preliminary_data"], "全部补记"))
+    assert "累计补记" in done["pending_interrupt_reason"]
+    stop = await import_ledger_node(_resume(path, done["preliminary_data"], "停"))
+    assert "本次导入完成" in stop.get("reply", "")
+
+
+async def test_multiround_block_stats_total(clean_db, tmp_path, monkeypatch):
+    """Regression: recording a block across multiple action rounds must
+    total correctly at the finish line."""
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21]})
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    parked = r["preliminary_data"]
+
+    part = await import_ledger_node(_resume(path, parked, "1"))          # one of two
+    done = await import_ledger_node(_resume(path, part["preliminary_data"], "全部补记"))
+    assert "累计补记 2 笔" in done["pending_interrupt_reason"]            # 1 + 1
+    stop = await import_ledger_node(_resume(path, done["preliminary_data"], "停"))
+    assert "共补记 2 笔" in stop.get("reply", "")
+
+
+async def test_all_skipped_label_block_keeps_walking(clean_db, tmp_path, monkeypatch):
+    """Regression: a block whose missing entries ALL carry skipped labels
+    lands no actions — the walk must continue to the end, not dead-end."""
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21]})
+    db = SessionLocal()
+    try:
+        db.query(Account).filter(Account.user_id == UID,
+                                 Account.name == "八达通 w").delete()
+        db.commit()
+    finally:
+        db.close()
+
+    r = await _run(path)                                # account ask fires
+    assert "支付账户还没对上" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "1=跳过"))
+    r = await _settle_ledger(path, r)
+    assert "分块对账" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按月"))
+    # every block's entries are 账户已跳过 → all blocks walk-skip → finish
+    assert "reply" in r
+    assert "本次导入完成" in r["reply"]
+    assert "自动跳过 2 个无需处理的块" in r["reply"]
+
+
+async def test_ignore_advances_and_quarter_granularity(clean_db, tmp_path, monkeypatch):
+    """忽略 abandons the current block; quarter blocks cover month jumps."""
+    path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
+        "2026-05": [10, 11], "2026-06": [20, 21], "2026-07": [30, 31]})
+    r = await _run(path)
+    r = await import_ledger_node(_resume(path, r["preliminary_data"], "按季度"))
+    rep = r["pending_interrupt_reason"]
+    assert "2026-Q3 块（1/2" in rep                      # newest quarter first
+    parked = r["preliminary_data"]
+    assert parked["chunk_keys"] == ["2026-Q3", "2026-Q2"]
+
+    ignored = await import_ledger_node(_resume(path, parked, "忽略"))
+    assert "累计补记 0 笔" in ignored["pending_interrupt_reason"]
+    jump = await import_ledger_node(_resume(path, ignored["preliminary_data"], "去 6月"))
+    assert "2026-Q2 块（2/2" in jump["pending_interrupt_reason"]  # June covered by Q2
+
+
+async def test_unknown_category_no_refire_across_chunk_rounds(clean_db, tmp_path, monkeypatch):
+    """Regression (B2): an unmapped category confirms once; chunk_size and
+    nav re-entries must not rebuild and re-fire the category ask."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    monkeypatch.setattr(li_mod.agent_settings, "import_chunk_trigger_rows", 3)
+    _mk_account("八达通 w")
+    db = SessionLocal()
+    try:
+        db.add(Ledger(owner_id=UID, name="日常", currency="CNY"))
+        db.commit()
+    finally:
+        db.close()
+    # category 蔬菜 has no same-name category → proposals fire once
+    p = tmp_path / "cat.csv"
+    p.write_text(_multi_month_csv({"2026-05": [10, 11], "2026-06": [20, 21]}).replace(
+        ",餐饮,", ",蔬菜,"), encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    rep = r["pending_interrupt_reason"]
+    assert "分块对账" in rep                      # granularity ask, NOT category again
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "按月"))
+    assert "2026-06 块（1/2" in r["pending_interrupt_reason"]
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "全部补记"))
+    assert "分类映射" not in done["pending_interrupt_reason"]   # nav round stays clean
+    assert "2026-05" in done["pending_interrupt_reason"]        # next block offered
