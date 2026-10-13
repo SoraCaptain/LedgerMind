@@ -892,9 +892,8 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
         db.close()
 
 
-# real-world shape: the schema mapper only sees the first 3 rows (all
-# 支出), so its direction_map legitimately omits 收入 — every income row
-# then parses with an unmapped direction and lands in 未核对
+# real-world shape: the schema mapper only sees the first 3 rows, so
+# direction values absent from the sample stay unmapped in direction_map
 MAP_NO_INCOME = {
     "date_col": 0, "amount_col": 1, "direction_col": 2,
     "direction_map": {"支出": "expense"},
@@ -908,16 +907,17 @@ async def test_uncertain_itemized_and_category_label_fallback(
     """未核对 entries are listed item-by-item (not a bare count), and a
     分类-only row — no counterparty column, empty 备注 — displays its
     source category instead of "(无商户)" in the missing list and the
-    batch-record echo."""
-    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(MAP_NO_INCOME))
+    batch-record echo. Neutral direction cells ("/") are the honest
+    permanent residents of 未核对."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
     _mk_account("八达通 w", atype=AccountType.other)
     rows = ["时间,金额,收支,分类,资产账户,账本,货币,备注",
             "2026-09-25 20:30:46,428.32,支出,生活,八达通 w,人民币,人民币,"]
     rows += [
-        f"2026-09-25 1{h}:00:00,{100 + h},收入,银行利息,八达通 w,人民币,人民币,"
+        f"2026-09-25 1{h}:00:00,{100 + h},/,银行利息,八达通 w,人民币,人民币,"
         for h in range(9)
     ]
-    p = tmp_path / "no-income-key.csv"
+    p = tmp_path / "neutral-cells.csv"
     p.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
     r = await _run(str(p))
@@ -938,6 +938,123 @@ async def test_uncertain_itemized_and_category_label_fallback(
     out = done.get("reply") or done["pending_interrupt_reason"]
     assert "已补记 1 笔" in out
     assert re.search(r"#\d+ 生活", out)       # echo label falls back to the category
+
+
+class _GapFillLLM:
+    """Schema-mapping call → MAP_NO_INCOME (3 all-支出 samples can't show
+    收入); direction-gap call → gap_answers. Records the gap payload."""
+
+    def __init__(self, gap_answers: dict):
+        self.gap_answers = gap_answers
+        self.gap_calls = 0
+        self.gap_values = ""
+
+    async def ainvoke(self, messages):
+        class _Resp:
+            pass
+        resp = _Resp()
+        if "方向判定" in messages[0]["content"]:
+            self.gap_calls += 1
+            self.gap_values = "".join(m["content"] for m in messages)
+            resp.content = json.dumps(self.gap_answers, ensure_ascii=False)
+        else:
+            resp.content = json.dumps(MAP_NO_INCOME, ensure_ascii=False)
+        return resp
+
+
+async def test_direction_words_recovers_income_without_llm(
+        clean_db, tmp_path, monkeypatch):
+    """direction_map missing 收入 (unseen in the 3-row sample) resolves
+    via DIRECTION_WORDS — zero gap LLM calls; income rows become
+    matchable/recordable instead of parking forever in 未核对."""
+    llm = _GapFillLLM({})
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: llm)
+    _mk_account("八达通 w", atype=AccountType.other)
+    csv_text = (
+        "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+        "2026-09-25 21:27:20,751.24,收入,银行利息,八达通 w,人民币,人民币,\n"
+        "2026-09-25 20:30:46,428.32,支出,生活,八达通 w,人民币,人民币,\n"
+        "2026-09-25 11:35:13,49346,收入,工资,八达通 w,人民币,人民币,\n"
+    )
+    p = tmp_path / "dict-words.csv"
+    p.write_text(csv_text, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert llm.gap_calls == 0              # 收入 resolved by lookup, no LLM
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
+    report = r["pending_interrupt_reason"]
+    assert "方向信号冲突" not in report
+    assert "疑似漏记 3 笔" in report
+    assert "银行利息 751.24" in report
+    assert "工资 49346" in report
+
+    done = await import_ledger_node(_resume(str(p), r["preliminary_data"], "全部补记"))
+    out = done.get("reply") or done["pending_interrupt_reason"]
+    assert "已补记 3 笔" in out
+    db = SessionLocal()
+    try:
+        recs = db.query(Transaction).filter(
+            Transaction.user_id == UID,
+            Transaction.notes.like("导入对账补记%")).all()
+        assert sorted(t.type for t in recs) == ["expense", "income", "income"]
+    finally:
+        db.close()
+
+
+async def test_direction_gap_fill_recovers_unknown_tokens(
+        clean_db, tmp_path, monkeypatch):
+    """Dictionary-unknown direction tokens get ONE gap LLM call; only
+    valid income/expense answers merge."""
+    llm = _GapFillLLM({"入金": "income"})
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: llm)
+    _mk_account("八达通 w", atype=AccountType.other)
+    csv_text = (
+        "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+        "2026-09-25 21:27:20,751.24,入金,银行利息,八达通 w,人民币,人民币,\n"
+        "2026-09-25 20:30:46,428.32,支出,生活,八达通 w,人民币,人民币,\n"
+        "2026-09-25 11:35:13,49346,入金,工资,八达通 w,人民币,人民币,\n"
+    )
+    p = tmp_path / "gap-unknown.csv"
+    p.write_text(csv_text, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert llm.gap_calls == 1
+    assert "还没映射的取值：\n\n入金" in llm.gap_values
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
+    report = r["pending_interrupt_reason"]
+    assert "方向信号冲突" not in report
+    assert "疑似漏记 3 笔" in report
+    assert "工资 49346" in report
+
+
+async def test_direction_gap_fill_ignores_non_direction_answers(
+        clean_db, tmp_path, monkeypatch):
+    """Values the gap call refuses (null / nonsense) stay unmapped — their
+    rows keep parking in 未核对, itemized with the reason."""
+    llm = _GapFillLLM({"入金": "both"})     # not an income/expense word
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: llm)
+    _mk_account("八达通 w", atype=AccountType.other)
+    csv_text = (
+        "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+        "2026-09-25 21:27:20,751.24,入金,银行利息,八达通 w,人民币,人民币,\n"
+        "2026-09-25 20:30:46,428.32,支出,生活,八达通 w,人民币,人民币,\n"
+    )
+    p = tmp_path / "gap-refuse.csv"
+    p.write_text(csv_text, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert llm.gap_calls == 1
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
+    report = r["pending_interrupt_reason"]
+    assert "🕳 疑似漏记 1 笔" in report
+    assert "❓ 未核对 1 笔：方向信号冲突 1 笔" in report
+    assert "· 09-25 银行利息 751.24 CNY → 八达通 w（方向信号冲突）" in report
 
 
 async def test_remap_redo_keeps_settled_category_map(clean_db, tmp_path, monkeypatch):

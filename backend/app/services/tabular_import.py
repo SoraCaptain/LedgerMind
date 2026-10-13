@@ -46,6 +46,19 @@ CURRENCY_WORDS = {
     "加元": "CAD", "CAD": "CAD",
 }
 
+# Unambiguous direction-column tokens — resolved by lookup, the same way
+# CURRENCY_WORDS handles the currency column; the schema mapper's LLM
+# gap-fill only sees tokens this dictionary doesn't know.
+DIRECTION_WORDS = {
+    "收入": "income", "支出": "expense",
+    "收": "income", "支": "expense",
+    "转入": "income", "转出": "expense",
+    "income": "income", "expense": "expense",
+    "credit": "income", "debit": "expense",
+    "cr": "income", "dr": "expense",
+    "in": "income", "out": "expense",
+}
+
 _AMOUNT_NOISE = re.compile(r"[¥￥€£$,\s元]")
 _DATE_FORMATS = (
     "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M",

@@ -24,7 +24,7 @@ from decimal import Decimal
 import structlog
 
 from app.agent.config import settings as agent_settings
-from app.agent.graphs.prompts import IMPORT_SCHEMA_MAP_PROMPT
+from app.agent.graphs.prompts import DIRECTION_GAP_PROMPT, IMPORT_SCHEMA_MAP_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import (
     _compact_answer_separators, _safe_json, merge_resume_fields,
@@ -42,7 +42,9 @@ from app.services.reconciliation import (
 )
 from app.services.tabular_import import (
     CURRENCY_WORDS,
+    DIRECTION_WORDS,
     ImportChunk,
+    PreparedTabular,
     TabularImportError,
     parse_month_range,
     parse_prepared,
@@ -681,6 +683,41 @@ async def _apply_account_answers(db, uid: int, text: str, unresolved,
 
 # ── main flow ──────────────────────────────────────────────────────────
 
+async def _complete_direction_map(llm, prepared: PreparedTabular, mapping: dict) -> dict:
+    """Complete direction_map once the column roles are known: values the
+    schema mapping left unmapped (the 3-row sample can't show rare ones)
+    resolve against DIRECTION_WORDS first — zero LLM for known tokens;
+    only dictionary-unknown values get ONE classification call. Values
+    the LLM refuses (null / non-direction) stay unmapped and their rows
+    keep parking in 未核对 — by design, not as an error. Distinct values
+    are capped at 20 per call (the tail keeps parking)."""
+    di = mapping["direction_col"]
+    unseen: list[str] = []
+    for row in prepared.data_rows:
+        v = str(row[di]).strip() if di < len(row) and row[di] is not None else ""
+        if v and v not in mapping["direction_map"] and v not in unseen:
+            unseen.append(v)
+    for v in unseen:
+        d = DIRECTION_WORDS.get(v) or DIRECTION_WORDS.get(v.lower())
+        if d:
+            mapping["direction_map"][v] = d
+    unseen = [v for v in unseen if v not in mapping["direction_map"]]
+    if not unseen:
+        return mapping
+    asked = unseen[:20]
+    resp = await llm.ainvoke([
+        {"role": "system", "content": DIRECTION_GAP_PROMPT.format(
+            values="、".join(asked))},
+    ])
+    answers = _safe_json(resp.content or "")
+    if isinstance(answers, dict):
+        for v in asked:
+            d = answers.get(v)
+            if d in ("income", "expense"):
+                mapping["direction_map"][v] = d
+    return mapping
+
+
 async def import_ledger_node(state: dict) -> dict:
     from app.agent.graphs.nodes.statements import (   # lazy: statements imports us
         _ledger_answer_or_rescan, _ledger_ask_for, _resolve_statement_ledgers,
@@ -707,7 +744,8 @@ async def import_ledger_node(state: dict) -> dict:
             prepared = prepare_tabular(real, max_rows=agent_settings.import_max_rows)
             mapping = None
             if not prepared.is_wechat:
-                resp = await get_text_llm(temperature=0.0).ainvoke([
+                llm = get_text_llm(temperature=0.0)
+                resp = await llm.ainvoke([
                     {"role": "system", "content": IMPORT_SCHEMA_MAP_PROMPT},
                     {"role": "user", "content": schema_map_prompt(prepared)},
                 ])
@@ -715,6 +753,8 @@ async def import_ledger_node(state: dict) -> dict:
                 mapping = _validate_schema_mapping(
                     _safe_json(resp.content) or {},
                     prepared.headers, prepared.data_rows)
+                if mapping is not None:
+                    mapping = await _complete_direction_map(llm, prepared, mapping)
             source = "微信支付" if prepared.is_wechat else \
                 os.path.splitext(os.path.basename(real))[0]
             result = parse_prepared(prepared, mapping, source)

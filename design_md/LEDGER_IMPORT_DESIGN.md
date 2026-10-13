@@ -58,6 +58,8 @@
 
 给 LLM：表头 + 前 3 行样本 → 输出 JSON：`{date_col, time_in_date: bool, amount_col, direction_col, direction_map: {"支出":"expense",...}, account_col?, category_col?, currency_col?, merchant_col?, notes_col?, title_col?, date_format?}`。约束：只允许列索引与枚举映射，行内容不进 prompt 不出 LLM；映射结果逐项校验（索引越界/金额列非数值比例过高 → 判定失败 → 回复"暂不支持该文件格式"并请用户描述列含义，不硬猜）。支付宝账单明细（列名 收/付款方式、交易分类…）预期走此路径即可解析，无需专属 profile。
 
+**方向补全（gap-fill，字典优先）**：样本只有 3 行，看不见稀有方向取值（收入稀疏的文件头部全支出 → direction_map 缺「收入」键 → 全部收入行永久停泊未核对）。映射落定后代码确定性扫描全文件方向列的不重复取值：先查 `DIRECTION_WORDS`（方向枚举词表，与货币列的 `CURRENCY_WORDS` 同构：收入/支出/转入/转出/收/支/credit/debit/CR/DR…）——已知词零 LLM 直接合入；**字典不认识的生词才做一次**定向判定调用（income/expense/null，每次最多 20 个取值，超出部分照旧停泊）；拒绝判定的取值（"/"、说明文字、LLM 填 null）不合并 → 行照旧落未核对（逐条可见，§9.1），不硬猜。映射已覆盖或字典全部命中时零额外调用；微信 profile 不走此路径。
+
 ### 3.3 编码与解析实现
 
 - CSV：`utf-8-sig` → `utf-16`（含 BOM 探测）→ `gbk` 级联（微信 CSV 导出是 GBK/BOM 常客）；stdlib `csv`。

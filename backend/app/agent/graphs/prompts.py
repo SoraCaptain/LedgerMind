@@ -88,6 +88,19 @@ IMPORT_SCHEMA_MAP_PROMPT = """你是一个表格账单/账本文件的列角色�
 严格JSON输出。"""
 
 
+# Tabular import — deterministic gap fill for the schema mapper's
+# direction_map: the 3-row sample cannot show rare direction values
+# (e.g. 收入 in an expense-heavy file head), so values present in the
+# data but absent from the mapping get one dedicated classification call
+# once the direction column is known.
+DIRECTION_GAP_PROMPT = """你是账单方向判定器。表格账单的方向列里出现了这些还没映射的取值：
+
+{values}
+
+逐个判断它们是收入侧还是支出侧；没有方向含义的取值（如 "/"、空、说明文字）填 null，不要硬猜。
+严格 JSON 输出：{{"取值": "income/expense/null", ...}}，覆盖全部给出的取值。"""
+
+
 # Ledger import — one-shot semantic category mapping. The LLM only proposes;
 # targets are validated against the user's real category list (same type)
 # before use, and the user confirms the whole table in one round.
