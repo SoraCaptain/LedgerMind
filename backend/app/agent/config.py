@@ -38,11 +38,6 @@ class AgentSettings(BaseSettings):
     ocr_skip_thinking: bool = False
 
     # Tool execution
-    tool_execution_mode: str = "hybrid"       # mcp_only | native_only | hybrid
-    vision_source: str = "mcp"                # mcp | native
-    enable_skills: bool = True
-    enable_md_skills: bool = False
-    md_skills_dir: str = "app/agent/skills/md_skills"
 
     # Memory
     habit_lookback_days: int = 90

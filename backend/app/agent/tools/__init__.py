@@ -1,4 +1,4 @@
-"""Agent native tools — all exports for ToolRegistry."""
+"""Agent native tools — all native tool exports."""
 from app.agent.tools.analysis_tools import (
     find_duplicates_tool,
     suggest_category_tool,

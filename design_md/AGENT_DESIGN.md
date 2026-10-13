@@ -41,13 +41,13 @@ HITL 不是 LangGraph `interrupt()`（langgraph 0.1.5 不支持），而是**手
 |---|--------|----------|------|
 | 1 | Agent 框架 | LangGraph StateGraph + LangChain | 🟡 langgraph 0.1.5；单文件图 11 节点；无 checkpointer（版本过旧 → 手写 HITL） |
 | 2 | 多用户 | `users` 表 + Signal sender → user_id | ✅ `users`/`ledgers` 落地，按 phone upsert |
-| 3 | 视觉能力 | AIDI CV + VLM，agent 自决 OCR/VLM | ✅ 经 native tools 直调（`vision_tools.py`）；MCP 通道 ❌ stub |
+| 3 | 视觉能力 | AIDI CV + VLM，agent 自决 OCR/VLM | ✅ 经 native tools 直调（`vision_tools.py`）；MCP 通道未接线 |
 | 4 | 反问机制 | LangGraph `interrupt` + checkpointer | 🟡 手写 `_pending` dict（进程内、无 TTL、重启即丢） |
 | 5 | 记忆后端 | PostgreSQL + pgvector 语义检索 | ❌ 无 pgvector / embedding；会话落 `chat_messages`，短期记忆在内存 |
 | 6 | 双入口 | Signal + REST `/agent/chat` | 🟡 均有；REST 无 `/chat/resume`、`/interrupts`（resume 隐式走同一 chat） |
 | 7 | Embedder | vLLM embeddings → 本地降级 | ❌ `embed_api_url` 配置存在但无人使用 |
 | 8 | 意图 | 14 主 + 3 子流 | 🟡 18 个意图；跨币转账子流 ❌；货币不匹配子流 ✅（内联在 record 节点） |
-| 9 | 工具分层 | Native + MCP + Skill hybrid | 🟡 25 个 native tool；MCP stub；skills 空壳；registry 实际未被调用 |
+| 9 | 工具分层 | Native + MCP + Skill hybrid | ❌ 已简化：analyst 直绑只读分析集，业务写路径走 handler 节点；ToolRegistry 冻结为 MCP 扩展点（未接线），skills/mcp 桩已拆除。skill 系统将来可能引入、形态未定（候选：prompt 模板库 / 节点族插件 / md 指令文件），定形前不预写代码 |
 | 10 | 预算 | 总额 + 每类额度，超额附警 | 🟡 `budgets`/`budget_alerts` 表 + `budget_node` + 4 个工具；`budget_alert` 意图改为 `budget_status` |
 | 11 | 可观测性 | structlog + Langfuse + Prometheus | ❌ 仅 structlog；Langfuse 仅配置位；Prometheus 无 |
 | 12 | 习惯画像 | 90 天惰性聚合 + TTLCache 5 分钟 | 🟡 90 天聚合 ✅；TTL ❌（`habit_cache_ttl_sec` 未使用） |
@@ -111,8 +111,8 @@ backend/app/agent/
 ├── graphs/
 │   └── ledger_graph.py             # 单文件 1038 行：11 个节点 + route_by_intent + compile()
 ├── tools/
-│   ├── __init__.py                 # 25 个 native tool 的再导出
-│   ├── tool_registry.py            # NATIVE_TOOLS(25) + ToolRegistry（当前无调用方）
+│   ├── __init__.py                 # 38 个 native tool 的再导出
+│   ├── tool_registry.py            # 冻结的 MCP 扩展点（未接线；ToolRegistry 空壳，真接外部 MCP 时在 initialize() 写真 loader）
 │   ├── transactions_tools.py       # record / query / update / delete（+_compute_base）
 │   ├── ledgers_tools.py            # create / list / get_active / switch
 │   ├── accounts_tools.py           # create / list / adjust_balance
@@ -125,15 +125,12 @@ backend/app/agent/
 │   ├── memory_manager.py           # MemoryManager（session + sqlite 组合）
 │   ├── session_memory.py           # SessionMemory(max_turns=20)，进程内
 │   └── persistent_memory.py        # PersistentMemory：SQLite 文件，当前为死代码
-├── skills/
-│   └── __init__.py                 # BaseSkill + SkillRegistry（无任何 builtin）
-└── mcp_clients/
-    └── vision_mcp_client.py        # stub，load_vision_mcp_tools() 返回 (None, [])
+└── observability/（见上；skills/、mcp_clients/ 已于 2026-10-13 拆除——前者从未真正实现，后者的 load_vision_mcp_tools() 恒返回空）
 ```
 
 **与初版设计的差异（均不存在）**：`__init__.py`（agent 包级）、`nodes/`（22 个节点文件）、`graphs/intent_planner.py`、`graphs/plan_schema.py`、`skills/base.py`、`skills/registry.py`、`skills/builtin/*`、`skills/md_skills/`、`mcp_servers/`、`memory/vector_memory.py`、`memory/summarizer.py`、`observability/`、`tools/exchange_rate_tool.py`（汇率工具并入 `currencies_tools.py`）、`tools/memory_tools.py`。
 
-> 注：`graphs/`、`memory/`、`mcp_clients/` 没有 `__init__.py`（namespace package），import 靠路径可用，但不规范。
+> 注：`graphs/`、`memory/` 没有 `__init__.py`（namespace package），import 靠路径可用，但不规范。
 
 入口/改造文件：`routers/agent.py`（新 REST）、`routers/signal_webhook.py`（agent 优先 + legacy fallback）、`main.py` lifespan、`alembic/env.py`、`tests/conftest.py`。
 
@@ -201,7 +198,7 @@ backend/app/agent/
 
 ### 4.1 backend/pyproject.toml（实际）
 
-已加：`langchain>=0.2.5`、`langchain-core>=0.2.8`、`langchain-openai>=0.1.14`、`langgraph>=0.1.5`（uv.lock 锁定 **0.1.5**）、`mcp>=0.9.1`。
+已加：`langchain>=0.2.5`、`langchain-core>=0.2.8`、`langchain-openai>=0.1.14`、`langgraph>=0.1.5`（uv.lock 锁定 **0.1.5**）。（`mcp>=0.9.1` 曾为 vision 桩引入，2026-10-13 随桩拆除；真接外部 MCP 时按当时版本重加）
 
 **未加**（初版设计列了但没装）：`langgraph-checkpoint-postgres`、`pgvector`、`prometheus-client`、`langfuse`、`python-frontmatter`。`sentence-transformers` 保持不装（设计即"按需 lazy"）。
 
@@ -216,9 +213,6 @@ backend/app/agent/
 | `cv_server` | `http://10.6.88.52:8200` | **与 AGENTS.md 的 10.6.88.17 不一致** |
 | `cv_timeout` | 60 | |
 | `vlm_server` / `vlm_model` / `vlm_timeout` | `https://api.deepseek.com/v1` / `deepseek-flash` / 120 | VLM 同走 DeepSeek，带 Bearer（复用 llm_api_key）；vlm_server 语义 = 含 /v1 的 base URL |
-| `tool_execution_mode` | `hybrid` | **未使用**（registry 不过滤） |
-| `vision_source` | `mcp` | MCP 为 stub，实际走 native |
-| `enable_skills` / `enable_md_skills` / `md_skills_dir` | True / False / `app/agent/skills/md_skills` | 目录不存在；skill 加载 import 失败被吞 |
 | `memory_db_path` | `data/memory/ledger_memory.sqlite3` | PersistentMemory 用，当前死代码 |
 | `habit_lookback_days` | 90 | 生效 |
 | `habit_cache_ttl_sec` | 300 | **未使用** |
@@ -357,7 +351,7 @@ entry → intent_classifier
 
 ---
 
-## 7. 工具清单（实际 25 个 native @tool）
+## 7. 工具清单（实际 38 个 native @tool）
 
 ### 7.1 Native tools
 
@@ -377,20 +371,18 @@ entry → intent_classifier
 | `habit_tools.py` | `get_habit_profile_tool` | `user_id, ledger_id, category_id?`；惰性 SQL 聚合 90 天；**无 TTL 缓存** |
 | `vision_tools.py` | `ocr_image_tool` / `vlm_understand_image_tool` | HTTP → `cv_server/ocr`（fallback `/v1/ocr`）/ `vlm_server/v1/chat/completions`（data-URL） |
 
-### 7.2 ToolRegistry 现状（`tool_registry.py`）
+### 7.2 ToolRegistry（`tool_registry.py`，2026-10-13 重写）
 
-- `NATIVE_TOOLS`（25 个，硬编码）+ `ToolRegistry.initialize()` 尝试加载 MCP（`vision_source=mcp`）与 skills（`enable_skills=True`）
-- `get_tools()` 实现 native > skill > mcp 的合并，但 **无任何调用方**；graph 直接 import 工具函数
-- **skill 加载已损坏**：`from app.agent.skills.registry import SkillRegistry` 指向不存在的模块，`ModuleNotFoundError` 被裸 `except` 吞掉 → skill 恒为空
-- `tool_execution_mode` 未参与过滤（`mcp_only` / `native_only` 无效果）
-- 实际生效工具集 = native 25 个
+- 冻结的 MCP 扩展点（28→24 行空壳）：`initialize()` no-op、`get_tools()` 返回空拷贝；runtime 启动时实例化保温
+- NATIVE_TOOLS 清单、skills/mcp 加载分支、mode 簿记均已拆除（从未工作过：skill 加载指向不存在的模块，桩恒返回空，get_tools 零调用方）
+- 实际生效工具集 = analyst 直绑的只读分析集（`nodes/analyst.py`）+ handler 节点直调的 native 工具
 
 ### 7.3 未实现的工具 / 通道
 
 - ❌ `tools/exchange_rate_tool.py`（功能在 `currencies_tools.py`）
 - ❌ `tools/memory_tools.py`（corrections / merchant mapping / clarification / reminders / savings / anomalies 全部不存在）
-- ❌ `mcp_servers/vision_bridge_mcp_server.py`；`mcp_clients/vision_mcp_client.py` 是 stub（`load_vision_mcp_tools() → (None, [])`）
-- ❌ skills：`skills/__init__.py` 只有 `BaseSkill`（`to_langchain_tool()` 抛 `NotImplementedError`）+ `SkillRegistry`；4 个设计中的 builtin skill 均无
+- ❌ MCP：`mcp_servers/` 与 `mcp_clients/` 均已拆除（2026-10-13；后者是恒空桩）；真接外部 MCP 时在 `ToolRegistry.initialize()` 写真 loader
+- ❌ skills：`skills/` 目录已拆除（2026-10-13）；将来可能引入、形态未定，定形前不预写代码
 
 ---
 
@@ -573,8 +565,8 @@ Vite proxy 当前指向 :8008；nginx compose 段被注释。改端口时同步 
 
 **工具 / 集成**
 
-10. 修复 `tool_registry` skill 加载（`skills/registry.py` 缺失）并决定是否启用 registry 作为唯一工具入口
-11. MCP：`mcp_servers/vision_bridge_mcp_server.py` + 真实 `vision_mcp_client`
+10. ~~修复 `tool_registry` skill 加载~~（2026-10-13 已随桩拆除解决：registry 冻结为 MCP 扩展点）
+11. MCP：真接外部 server 时在 `ToolRegistry.initialize()` 写真 loader（绑定面与 per-user 身份设计在那时定）
 12. skills：4 个 builtin（receipt / transfer / budget_recommendation / monthly_report）
 13. 附件管道：Signal 图片下载 → `image_path` → `parse_receipt`
 
@@ -591,11 +583,11 @@ Vite proxy 当前指向 :8008；nginx compose 段被注释。改端口时同步 
 
 1. **legacy Signal fallback 记账必坏**：`signal_webhook.py` fallback 建 `Transaction` 不写 `ledger_id`，PG 上违反 NOT NULL（`119-130`）
 2. **HITL pending 无 TTL / 无持久化 / 无条件消费**：重启丢失；用户随口一句话会被当成 resume；`pending_interrupt_ttl_min` 形同虚设
-3. **tool_registry skill 加载 import 不存在的模块**（`app.agent.skills.registry`），异常被裸 `except` 吞掉；`get_tools()` 无调用方
+3. ~~tool_registry skill 加载 import 不存在的模块，异常被裸 except 吞；get_tools() 无调用方~~（2026-10-13 已随桩拆除解决）
 4. **`update_transaction` / `delete_transaction` 无 user/ledger 校验**（越权风险）；`query_transactions` 也无 user 过滤
 5. **REST transactions/reports 用 `settings.BASE_CURRENCY`** 而非 `ledger.currency`（`transactions.py:58,79`）；reports 无 user 过滤；budgets DELETE 无归属校验
 6. **AgentSettings 默认值与 AGENTS.md 不一致**：LLM 8003 vs 8002、CV `10.6.88.52` vs `10.6.88.17`；`.env.example` 未同步 agent 变量
-7. **死配置 / 死代码**：`embed_api_url`、`tool_execution_mode`、`habit_cache_ttl_sec`、`pending_interrupt_ttl_min`、`enable_md_skills`、`PersistentMemory`（save_graph_result/build_memory_context）、`state.interrupt_payload`
+7. **死配置 / 死代码**：`embed_api_url`、`habit_cache_ttl_sec`、`pending_interrupt_ttl_min`、`PersistentMemory`（save_graph_result/build_memory_context）、`state.interrupt_payload`（`tool_execution_mode`/`enable_md_skills` 等已于 2026-10-13 随僵尸链拆除）
 8. **调试残留**：`ledger_graph.py:191` 的 `print('state conversation_history:', ...)`
 9. **置信度阈值文案不一致**：prompt 写 `< 0.5`，代码判 `< 0.4`
 10. **`DATABASE_SCHEMA.md` 已滞后**：称 6 张表（实际 10），缺 budgets/budget_alerts/balance_adjustments/chat_messages/accounts.user_id，且仍写 categories 全局默认

@@ -22,17 +22,14 @@ app/agent/
 ├── graphs/
 │   ├── ledger_graph.py     # StateGraph: intent_classifier → router → handlers
 │   └── extractors.py       # 槽位抽取（5 肥意图）+ manage/budget 家族二级分发；date 规则确定性优先；classifier 前门仅 11 个意图
-├── tools/                  # Native @tool (hybrid mode)
+├── tools/                  # Native @tool（analyst 只绑只读分析集；业务写路径走 handler 节点）
 │   ├── transactions_tools.py
 │   ├── ledgers_tools.py
 │   ├── accounts_tools.py
 │   ├── categories_tools.py
 │   ├── currencies_tools.py
-│   └── tool_registry.py
+│   └── tool_registry.py    # 冻结的 MCP 扩展点（未接线；真接外部 MCP 时在 initialize() 写真 loader）
 ├── memory/                 # SessionMemory (进程内 20 轮窗口；冷启动自 chat_messages 回灌；消费方 = classifier 追问继承 + analyst 指代解析)
-├── skills/                 # BaseSkill + SkillRegistry
-├── mcp_clients/            # Vision MCP bridge (stub)
-├── mcp_servers/            # Vision bridge FastMCP server (stub)
 └── observability/          # tracing.py — Langfuse v4（OTel）trace_config 工厂：全局单例 client + per-call handler，`langfuse_*` metadata 键传播；shutdown 后进程内不可复活
 ```
 
