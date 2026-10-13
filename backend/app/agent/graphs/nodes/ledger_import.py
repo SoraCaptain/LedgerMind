@@ -1510,7 +1510,10 @@ def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
     """One confirmed import entry — per-item account/ledger (design §9.3),
     source time-of-day preserved as naive UTC (frontend renders wall
     clock), category via the confirmed mapping
-    (design §6; unmapped sources stay NULL/未分类). A pre-fetched
+    (design §6; unmapped sources stay NULL/未分类, and their name rides in
+    the title as the last resort — the report label's fallback for
+    分类-only rows — or in notes when the title is taken).
+    A pre-fetched
     timeseries rate overrides _compute_base for cross-currency entries."""
     amt = Decimal(str(item["amount"]))
     cur = (item.get("currency") or item.get("ledger_currency") or "CNY").upper()
@@ -1527,25 +1530,32 @@ def _record_missing(db, item: dict, uid: int, category_map: dict | None = None,
     notes = "导入对账补记"
     if item.get("notes"):
         notes += f"；{item['notes']}"
-    # provenance the mapping erased: a non-passthrough category mapping and
-    # the source app's own ledger name belong in notes for audit/回溯
+    # provenance the mapping erased: a non-passthrough mapping, an unmapped
+    # category displaced from the title, and the source app's own ledger
+    # name belong in notes for audit/回溯
     source_cat = item.get("category")
     target_name = item.get("category_target_name")
+    mapped_cat = (category_map or {}).get(source_cat)
+    # 不映射 source category: the report label falls back to it (a 分类-only
+    # row carries its only semantics there), so the record must carry it too
+    unmapped_cat = source_cat.strip() if source_cat and mapped_cat is None else None
     if source_cat and target_name and source_cat.strip() != target_name.strip():
-        notes += f"；原分类: {source_cat}"
+        notes += f"；原分类: {source_cat.strip()}"
+    elif unmapped_cat and (item.get("title") or item.get("merchant")
+                           or item.get("notes")):
+        notes += f"；原分类: {unmapped_cat}"
     if item.get("source_ledger"):
         notes += f"；原账本: {item['source_ledger']}"
     ref = item.get("ref")
     if ref and len(ref) >= 8:
         notes += f"；单号尾{ref[-8:]}"
-    mapped_cat = (category_map or {}).get(item.get("category"))
     tx = Transaction(
         type=item["type"], ledger_id=item.get("ledger_id"), category_id=mapped_cat,
         user_id=uid, account_id=item.get("account_id"),
         original_amount=amt, currency=cur,
         exchange_rate=rate, base_amount=base, base_currency=lg_cur,
         title=(item.get("title") or item.get("merchant") or item.get("notes")
-               or "导入补记")[:120],
+               or unmapped_cat or "导入补记")[:120],
         merchant=(item.get("merchant") or "")[:120] or None,
         notes=notes, txn_date=normalize_txn_date(txn_dt),
     )

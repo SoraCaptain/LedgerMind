@@ -329,6 +329,35 @@ async def test_record_missing_stores_wall_clock_as_naive_utc(clean_db):
         db.close()
 
 
+async def test_record_missing_unmapped_category_becomes_title(clean_db):
+    """Regression: the missing-list label falls back to the source category
+    (「AA还款」 on a 分类-only income row), but the recorded transaction
+    dropped it — 原分类不映射 → 记入标题；标题被占用时记入 notes。"""
+    acc = _mk_account("零钱")
+    base = {"amount": "88", "type": "income", "currency": "CNY",
+            "ledger_currency": "CNY", "txn_dt": "2026-09-08T12:00:00",
+            "category": "AA还款", "account_id": acc, "ledger_id": 1}
+    db = SessionLocal()
+    try:
+        # 分类-only row: the unmapped category becomes the title
+        tx = li_mod._record_missing(db, dict(base), UID, category_map={"AA还款": None})
+        assert tx.title == "AA还款" and tx.category_id is None
+        assert "原分类" not in tx.notes
+        # title slot taken by 备注 → the unmapped category rides in notes
+        tx2 = li_mod._record_missing(db, dict(base, notes="聚餐分摊"),
+                                     UID, category_map={"AA还款": None})
+        assert tx2.title == "聚餐分摊" and "原分类: AA还款" in tx2.notes
+        # mapped contrast: the source category lands in category_id + notes
+        # 原分类, never the title
+        cat = _mk_category("其它")
+        tx3 = li_mod._record_missing(db, dict(base, category_target_name="其它"),
+                                     UID, category_map={"AA还款": cat})
+        assert tx3.title == "导入补记" and tx3.category_id == cat
+        assert "原分类: AA还款" in tx3.notes
+    finally:
+        db.close()
+
+
 # ── account mapping HITL ───────────────────────────────────────────────
 
 async def test_last4_multi_hit_asks_then_alias_persists(clean_db, tmp_path):
@@ -886,8 +915,13 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
         by_title = {t.title: t for t in txs}
         # notes-only rows get the notes as title instead of the generic fallback
         assert "JR 东日本周游券" in by_title and by_title["JR 东日本周游券"].merchant is None
-        assert "导入对账补记；JR 东日本周游券；原账本: 人民币" in by_title["JR 东日本周游券"].notes
-        assert "导入补记" in by_title            # no-notes row keeps the fallback title
+        # notes title + unmapped 交通 → 原分类 rides in notes (title slot taken)
+        assert ("导入对账补记；JR 东日本周游券；原分类: 交通；原账本: 人民币"
+                in by_title["JR 东日本周游券"].notes)
+        # no-notes row: unmapped 交通 (确认 with no valid suggestion) becomes
+        # the title instead of the generic fallback
+        tx2 = by_title["交通"]
+        assert tx2.category_id is None and "原分类" not in tx2.notes
     finally:
         db.close()
 
