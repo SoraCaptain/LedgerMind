@@ -42,7 +42,7 @@ def _drop_memory(uid: int = UID):
 class _FakeLLM:
     """Canned classifier — mirrors the stand-in in test_chat_history."""
 
-    payload = '{"intent": "help", "confidence": 0.9, "data": {}, "detected_currency": null, "currency_mismatch": false}'
+    payload = '{"intent": "help", "confidence": 0.9, "data": {}}'
 
     async def ainvoke(self, messages):
         class _Resp:

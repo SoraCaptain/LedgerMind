@@ -6,12 +6,10 @@ from decimal import Decimal
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models.budget import Budget
-from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
 
 
@@ -166,25 +164,6 @@ def get_budget_status_tool(
         return json.dumps({"error": str(e)})
     finally:
         db.close()
-
-
-@tool
-def get_budget_tool(
-    user_id: int,
-    ledger_id: int,
-    period: str,
-    config: RunnableConfig | None = None,
-) -> str:
-    """Get the budget for a specific period (delegates to get_budget_status_tool).
-
-    Args:
-        user_id: The user's ID.
-        ledger_id: The ledger's ID.
-        period: The budget period in YYYYMM format.
-    """
-    return get_budget_status_tool.invoke({
-        "user_id": user_id, "ledger_id": ledger_id, "period": period,
-    })
 
 
 @tool

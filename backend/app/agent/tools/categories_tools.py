@@ -83,21 +83,3 @@ def update_category_tool(category_id: int, name: str | None = None, cat_type: st
         db.close()
 
 
-@tool
-def delete_category_tool(category_id: int, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
-    """Delete a category. Only categories owned by user_id can be deleted."""
-    if user_id is None:
-        return json.dumps({"error": "user_id is required"})
-    db = _sess()
-    try:
-        cat = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()
-        if not cat:
-            return json.dumps({"error": "Category not found"})
-        db.delete(cat)
-        db.commit()
-        return json.dumps({"ok": True})
-    except Exception as e:
-        db.rollback()
-        return json.dumps({"error": str(e)})
-    finally:
-        db.close()

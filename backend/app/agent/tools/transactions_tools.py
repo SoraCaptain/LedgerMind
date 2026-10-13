@@ -6,7 +6,6 @@ from decimal import Decimal
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings

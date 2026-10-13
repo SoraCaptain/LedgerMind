@@ -46,12 +46,11 @@ def _classifier_fake(payload: str, gate: str = '{"answers": false, "data": {}}')
 
 _QUERY = json.dumps({
     "intent": "query_accounts", "confidence": 0.95,
-    "data": {"action": "list"}, "detected_currency": None, "currency_mismatch": False,
+    "data": {"action": "list"},
 })
 _MERGE = json.dumps({
     "intent": "merge_accounts", "confidence": 0.95,
     "data": {"source": "侧路源", "target": "侧路目标"},
-    "detected_currency": None, "currency_mismatch": False,
 })
 
 

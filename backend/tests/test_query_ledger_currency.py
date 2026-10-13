@@ -168,8 +168,7 @@ async def test_e2e_query_ledger_currency(monkeypatch):
         "app.agent.graphs.classifier.get_text_llm",
         lambda temperature=0.0: _SeqLLM([
             json.dumps({"intent": "query_ledger_currency", "confidence": 0.9,
-                        "data": {"target_name": "QLE2E账本", "target_currency": ""},
-                        "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                        "data": {"target_name": "QLE2E账本", "target_currency": ""},}, ensure_ascii=False),
         ]),
     )
     if agent_runtime.app is None:

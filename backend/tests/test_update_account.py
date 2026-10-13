@@ -102,14 +102,11 @@ async def test_e2e_create_then_update_account(monkeypatch):
 
     _patch_llm_seq(monkeypatch, [
         json.dumps({"intent": "create_ledger", "confidence": 0.9,
-                    "data": {"name": "日常", "currency": "HKD"},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"name": "日常", "currency": "HKD"},}, ensure_ascii=False),
         json.dumps({"intent": "create_account", "confidence": 0.9,
-                    "data": {"name": "招商银行", "type": "bank", "currency": "HKD"},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"name": "招商银行", "type": "bank", "currency": "HKD"},}, ensure_ascii=False),
         json.dumps({"intent": "update_account", "confidence": 0.9,
-                    "data": {"name": "招商银行", "updates": {"currency": "CNY"}},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"name": "招商银行", "updates": {"currency": "CNY"}},}, ensure_ascii=False),
     ])
     if agent_runtime.app is None:
         await agent_runtime.initialize()
@@ -341,8 +338,7 @@ async def test_first_ledger_seeds_default_accounts(monkeypatch):
 
     _patch_llm_seq(monkeypatch, [
         json.dumps({"intent": "create_ledger", "confidence": 0.9,
-                    "data": {"name": "新账本A", "currency": "HKD"},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"name": "新账本A", "currency": "HKD"},}, ensure_ascii=False),
     ])
     if agent_runtime.app is None:
         await agent_runtime.initialize()

@@ -104,11 +104,9 @@ async def test_e2e_create_account_asks_currency_then_merges_answer(monkeypatch):
 
     _patch_llm_seq(monkeypatch, [
         json.dumps({"intent": "create_account", "confidence": 0.9,
-                    "data": {"name": "招商银行", "type": "bank", "currency": ""},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"name": "招商银行", "type": "bank", "currency": ""},}, ensure_ascii=False),
         json.dumps({"intent": "create_account", "confidence": 0.9,
-                    "data": {"currency": "CNY"},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"currency": "CNY"},}, ensure_ascii=False),
     ])
     if agent_runtime.app is None:
         await agent_runtime.initialize()

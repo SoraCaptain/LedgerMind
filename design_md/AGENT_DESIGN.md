@@ -111,10 +111,10 @@ backend/app/agent/
 ├── graphs/
 │   └── ledger_graph.py             # 单文件 1038 行：11 个节点 + route_by_intent + compile()
 ├── tools/
-│   ├── __init__.py                 # 38 个 native tool 的再导出
+│   ├── __init__.py                 # 32 个 native tool 的再导出
 │   ├── tool_registry.py            # 冻结的 MCP 扩展点（未接线；ToolRegistry 空壳，真接外部 MCP 时在 initialize() 写真 loader）
 │   ├── transactions_tools.py       # record / query / update / delete（+_compute_base）
-│   ├── ledgers_tools.py            # create / list / get_active / switch
+│   ├── ledgers_tools.py            # list / switch / update / delete
 │   ├── accounts_tools.py           # create / list / adjust_balance
 │   ├── categories_tools.py         # per-user CRUD
 │   ├── currencies_tools.py         # add / list / get_exchange_rate
@@ -351,7 +351,7 @@ entry → intent_classifier
 
 ---
 
-## 7. 工具清单（实际 38 个 native @tool）
+## 7. 工具清单（实际 32 个 native @tool）
 
 ### 7.1 Native tools
 
@@ -363,11 +363,11 @@ entry → intent_classifier
 | | `query_transactions` | `ledger_id?, account_id?, category_id?, currency?, tx_type?, from_date?, to_date?, limit=20`（≤50）；**无 user 过滤** |
 | | `update_transaction` | `tx_id + 字段补丁`；**无 user/ledger 校验** |
 | | `delete_transaction` | `tx_id`；**无 user/ledger 校验** |
-| `ledgers_tools.py` | `create_ledger_tool` / `list_ledgers_tool` / `get_active_ledger_tool` / `switch_ledger_tool` | 均显式收 `user_id`；switch 校验归属 |
+| `ledgers_tools.py` | `list_ledgers_tool` / `switch_ledger_tool` / `update_ledger_tool` / `delete_ledger_tool` | 均显式收 `user_id`；switch 校验归属（create_ledger_tool / get_active_ledger_tool 已删：建账走 nodes/ledgers 内联，active 查询零引用） |
 | `accounts_tools.py` | `create_account_tool` / `list_accounts_tool` / `adjust_account_balance_tool` | 账户类型同义词归一（card→credit_card 等）；adjust 写 `balance_adjustments` 审计行 |
-| `categories_tools.py` | `create_category_tool` / `list_categories_tool` / `update_category_tool` / `delete_category_tool` | per-user；`user_id` 缺省回退 1 |
-| `currencies_tools.py` | `add_currency_tool` / `list_currencies_tool` / `get_exchange_rate_tool` | 汇率工具包 `services.exchange_rate.get_rate`（frankfurter + TTLCache 3600s） |
-| `budget_tools.py` | `set_budget_tool` / `get_budget_status_tool` / `get_budget_tool` / `recommend_category_split_tool` | 均显式 `user_id, ledger_id`；recommend 按 90 天消费占比拆分 |
+| `categories_tools.py` | `create_category_tool` / `list_categories_tool` / `update_category_tool` | per-user；user_id 缺失时报错拒绝（fail-closed，delete_category_tool 零引用已删） |
+| `currencies_tools.py` | `add_currency_tool` / `historical_exchange_rate_tool` | 汇率工具包 `services.exchange_rate.get_rate`（frankfurter + TTLCache 3600s；list_currencies / get_exchange_rate 零引用已删） |
+| `budget_tools.py` | `set_budget_tool` / `get_budget_status_tool` / `recommend_category_split_tool` | 均显式 `user_id, ledger_id`；recommend 按 90 天消费占比拆分（get_budget_tool 委托壳零引用已删） |
 | `habit_tools.py` | `get_habit_profile_tool` | `user_id, ledger_id, category_id?`；惰性 SQL 聚合 90 天；**无 TTL 缓存** |
 | `vision_tools.py` | `ocr_image_tool` / `vlm_understand_image_tool` | HTTP → `cv_server/ocr`（fallback `/v1/ocr`）/ `vlm_server/v1/chat/completions`（data-URL） |
 

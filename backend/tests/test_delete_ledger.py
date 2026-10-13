@@ -386,12 +386,10 @@ async def test_e2e_delete_ledger_confirm_flow(monkeypatch):
 
     _patch_llm_seq(monkeypatch, [
         json.dumps({"intent": "delete_ledger", "confidence": 0.9,
-                    "data": {"target_name": "DLE2E账本", "target_currency": ""},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"target_name": "DLE2E账本", "target_currency": ""},}, ensure_ascii=False),
         # resume round: classifier merges saved fields with the "yes" answer
         json.dumps({"intent": "delete_ledger", "confidence": 0.9,
-                    "data": {"target_name": "DLE2E账本", "target_currency": ""},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"target_name": "DLE2E账本", "target_currency": ""},}, ensure_ascii=False),
     ])
     if agent_runtime.app is None:
         await agent_runtime.initialize()

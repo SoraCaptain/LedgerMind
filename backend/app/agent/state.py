@@ -7,7 +7,6 @@ from typing_extensions import TypedDict
 
 class LedgerGraphState(TypedDict, total=False):
     # ── request ──
-    session_id: str
     text: str                              # user message text
     image_path: Optional[str]              # uploaded receipt image
     file_path: Optional[str]               # uploaded statement PDF (reconcile)
@@ -19,7 +18,6 @@ class LedgerGraphState(TypedDict, total=False):
 
     # ── user & ledger ──
     user_id: Optional[int]
-    user_name: Optional[str]
     current_ledger_id: Optional[int]
     current_ledger_currency: Optional[str]
     current_ledger_name: Optional[str]
@@ -37,8 +35,6 @@ class LedgerGraphState(TypedDict, total=False):
     # ── intent ──
     intent: Optional[str]
     intent_confidence: Optional[float]
-    detected_currency: Optional[str]
-    currency_mismatch: bool
     preliminary_data: dict[str, Any]
 
     # ── memory ──
@@ -49,13 +45,6 @@ class LedgerGraphState(TypedDict, total=False):
     # LLM-summarized long-term portrait (services/user_profile), injected
     # alongside habit_context as richer context
     profile_context: Optional[str]
-
-    # ── record / query paths ──
-    transaction_data: dict[str, Any]        # fields extracted for recording
-    missing_fields: list[str]
-    suggested_defaults: dict[str, Any]
-    query_result: Optional[Any]             # raw query output
-    report_result: Optional[Any]
 
     # ── clarify (HITL) ──
     asked_count: int
@@ -70,12 +59,5 @@ class LedgerGraphState(TypedDict, total=False):
     # runtime opens a one-shot correction window for the txn it names
     correction_hint: Optional[dict[str, Any]]
 
-    # ── critic ──
-    critic_decision: Optional[str]
-    critic_reason: Optional[str]
-    retry_count: int
-    max_retries: int
-
     # ── final ──
     reply: Optional[str]                    # text reply to user
-    task_id: Optional[str]

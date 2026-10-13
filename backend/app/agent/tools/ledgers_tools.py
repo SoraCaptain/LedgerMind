@@ -1,4 +1,4 @@
-"""Ledger tools — create, list, active, switch, update."""
+"""Ledger tools — list, switch, update, delete."""
 
 import json
 
@@ -18,37 +18,6 @@ def _sess() -> Session:
 
 
 @tool
-def create_ledger_tool(name: str, currency: str, user_id: int, config: RunnableConfig | None = None) -> str:
-    """
-    Create a new ledger for the specified user. Each ledger has one immutable currency.
-    If this is the user's first ledger, it will be auto-set as the active ledger.
-    """
-    db = _sess()
-    try:
-        existing = db.query(Ledger).filter(Ledger.owner_id == user_id, Ledger.name == name).first()
-        if existing:
-            return json.dumps({"error": f"Ledger '{name}' already exists"})
-
-        ledger = Ledger(owner_id=user_id, name=name, currency=currency.upper())
-        db.add(ledger)
-        db.flush()
-
-        user = db.get(User, user_id)
-        if user and user.last_ledger_id is None:
-            user.last_ledger_id = ledger.id
-            db.add(user)
-
-        db.commit()
-        db.refresh(ledger)
-        return json.dumps({"ok": True, "ledger_id": ledger.id, "name": ledger.name, "currency": ledger.currency})
-    except Exception as e:
-        db.rollback()
-        return json.dumps({"error": str(e)})
-    finally:
-        db.close()
-
-
-@tool
 def list_ledgers_tool(user_id: int, config: RunnableConfig | None = None) -> str:
     """List all ledgers owned by a user."""
     db = _sess()
@@ -56,22 +25,6 @@ def list_ledgers_tool(user_id: int, config: RunnableConfig | None = None) -> str
         ledgers = db.query(Ledger).filter(Ledger.owner_id == user_id).all()
         result = [{"id": l.id, "name": l.name, "currency": l.currency} for l in ledgers]
         return json.dumps(result, ensure_ascii=False)
-    finally:
-        db.close()
-
-
-@tool
-def get_active_ledger_tool(user_id: int, config: RunnableConfig | None = None) -> str:
-    """Get the user's currently active ledger."""
-    db = _sess()
-    try:
-        user = db.get(User, user_id)
-        if not user or not user.last_ledger_id:
-            return json.dumps({"error": "No active ledger"})
-        ledger = db.get(Ledger, user.last_ledger_id)
-        if not ledger:
-            return json.dumps({"error": "Active ledger not found"})
-        return json.dumps({"ledger_id": ledger.id, "name": ledger.name, "currency": ledger.currency})
     finally:
         db.close()
 

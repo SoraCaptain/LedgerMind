@@ -316,8 +316,6 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     return {
         "intent": intent,
         "intent_confidence": confidence,
-        "detected_currency": p.get("detected_currency"),
-        "currency_mismatch": p.get("currency_mismatch", False),
         "preliminary_data": data,
         # False only for an unrelated message during a pending window — the
         # flag tells merge points to drop stale hitl_data; True otherwise

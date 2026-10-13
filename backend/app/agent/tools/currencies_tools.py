@@ -36,29 +36,6 @@ def add_currency_tool(code: str, name: str, config: RunnableConfig | None = None
 
 
 @tool
-def list_currencies_tool(config: RunnableConfig | None = None) -> str:
-    """List all known currencies."""
-    db = _sess()
-    try:
-        curs = db.query(Currency).all()
-        return json.dumps([{"code": c.code, "name": c.name} for c in curs], ensure_ascii=False)
-    finally:
-        db.close()
-
-
-@tool
-def get_exchange_rate_tool(from_currency: str, to_currency: str, config: RunnableConfig | None = None) -> str:
-    """
-    Get the current exchange rate between two currencies.
-    Returns the rate (amount of to_currency per 1 of from_currency), or an error.
-    """
-    rate = get_rate(from_currency.upper(), to_currency.upper())
-    if rate is None:
-        return json.dumps({"error": f"Could not fetch rate for {from_currency}→{to_currency}"})
-    return json.dumps({"from_currency": from_currency.upper(), "to_currency": to_currency.upper(), "rate": rate})
-
-
-@tool
 def historical_exchange_rate_tool(
     from_currency: str, to_currency: str, on_date: str, config: RunnableConfig | None = None
 ) -> str:

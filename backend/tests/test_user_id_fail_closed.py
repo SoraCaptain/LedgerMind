@@ -23,7 +23,6 @@ from app.agent.tools.accounts_tools import (
 )
 from app.agent.tools.categories_tools import (
     create_category_tool,
-    delete_category_tool,
     list_categories_tool,
     update_category_tool,
 )
@@ -63,7 +62,6 @@ def test_category_tools_refuse_missing_user_id():
         (create_category_tool, {"name": "UIDFC分类", "cat_type": "expense"}),
         (list_categories_tool, {}),
         (update_category_tool, {"category_id": 999999}),
-        (delete_category_tool, {"category_id": 999999}),
     ]:
         r = _err(tool.invoke(args))
         assert r.get("error") == ERR, (tool.name, r)

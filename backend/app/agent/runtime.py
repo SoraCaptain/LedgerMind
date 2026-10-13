@@ -335,8 +335,6 @@ class LedgerGraphRuntime:
                         "has_any_ledger": saved.get("has_any_ledger", False),
                         "habit_context": saved.get("habit_context"),
                         "profile_context": saved.get("profile_context"),
-                        "retry_count": 0,
-                        "max_retries": 2,
                         "asked_count": result.get("asked_count", 0) + 1,
                         # keep the receipt image alive across HITL rounds —
                         # the final record step binds it to the txn
@@ -399,7 +397,7 @@ class LedgerGraphRuntime:
             "last_report_ledger": mem.fresh_last_report_ledger(),
             "habit_context": habit_context,
             "profile_context": profile_context,
-            "retry_count": 0, "max_retries": 2, "asked_count": 0,
+            "asked_count": 0,
         }
 
         # Handle no-ledger: let the graph classify & route.
@@ -428,8 +426,6 @@ class LedgerGraphRuntime:
                     "has_any_ledger": has_ledger,
                     "habit_context": habit_context,
                     "profile_context": profile_context,
-                    "retry_count": 0,
-                    "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                     "image_path": initial_state.get("image_path"),
                     "file_path": initial_state.get("file_path"),
@@ -495,8 +491,6 @@ class LedgerGraphRuntime:
                     "has_any_ledger": has_ledger,
                     "habit_context": habit_context,
                     "profile_context": profile_context,
-                    "retry_count": 0,
-                    "max_retries": 2,
                     "asked_count": result.get("asked_count", 0) + 1,
                     "image_path": initial_state.get("image_path"),
                     "file_path": initial_state.get("file_path"),

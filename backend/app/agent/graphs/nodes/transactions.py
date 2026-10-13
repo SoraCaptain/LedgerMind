@@ -193,9 +193,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         }
 
     # ── Currency mismatch check ──
-    # Objective comparison only: the classifier's currency_mismatch flag gets
-    # re-evaluated (to False) on every HITL resume, which used to skip this
-    # block and record straight into the current ledger.
+    # Objective comparison only — never trust a classifier flag here: a
+    # resume round used to skip this block and record straight into the
+    # current ledger.
     # Transfers defer on their first round: the side/amount questions settle
     # what the currency even is; ledger conversion runs at live rate (≈).
     defer_to_side_ask = (data.get("type") or "expense") == "transfer" and (

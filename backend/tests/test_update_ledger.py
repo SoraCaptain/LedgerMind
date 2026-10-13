@@ -193,11 +193,9 @@ async def test_e2e_create_then_update_ledger(monkeypatch):
 
     _patch_llm_seq(monkeypatch, [
         json.dumps({"intent": "create_ledger", "confidence": 0.9,
-                    "data": {"name": "ULE2E账本", "currency": "HKD"},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"name": "ULE2E账本", "currency": "HKD"},}, ensure_ascii=False),
         json.dumps({"intent": "update_ledger", "confidence": 0.9,
-                    "data": {"target_name": "ULE2E账本", "new_name": "ULE2E新名"},
-                    "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                    "data": {"target_name": "ULE2E账本", "new_name": "ULE2E新名"},}, ensure_ascii=False),
     ])
     if agent_runtime.app is None:
         await agent_runtime.initialize()

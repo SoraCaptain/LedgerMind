@@ -158,8 +158,7 @@ async def test_e2e_query_account_types(monkeypatch):
         "app.agent.graphs.classifier.get_text_llm",
         lambda temperature=0.0: _SeqLLM([
             json.dumps({"intent": "query_accounts", "confidence": 0.9,
-                        "data": {"action": "types"},
-                        "detected_currency": None, "currency_mismatch": False}, ensure_ascii=False),
+                        "data": {"action": "types"},}, ensure_ascii=False),
         ]),
     )
     if agent_runtime.app is None:
