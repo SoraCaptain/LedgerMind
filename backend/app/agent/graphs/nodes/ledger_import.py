@@ -1073,6 +1073,16 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
                      source_ledger_map, skipped_ledgers, created_ledgers,
                      chunk_ctx=None, chunk_key=None, chunk_view=None,
                      just_skipped=None, match=None) -> dict:
+    """Final step of the import walk once every mapping is settled (design
+    §9): run reconciliation against the (chunk-filtered) statement — or
+    reuse the walker's pre-computed `match` — render the report, and park
+    the action-round interrupt. Returns None only in chunk mode with
+    nothing actionable (walker marks the block skipped and continues);
+    non-chunked no-action runs return a plain completion reply. Label-
+    unmapped missing entries land in 未核对, never in 补记. The parked
+    payload (stage "import_actions") carries parse_result plus the full
+    mapping state so a mid-walk remap redo resumes without re-parsing the
+    file or re-asking settled questions."""
     from app.agent.graphs.nodes.statements import _letter_keys
 
     statement = chunk_view if chunk_view is not None else result.statement
