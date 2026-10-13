@@ -181,7 +181,7 @@ PDF 文件
 
 ## 7. 补记 / 修正 / enrichment
 
-- **补记**：type=规范化方向；account=resolved 账户；category 默认"其它"（复用 correction_hint 纠偏窗口）；title=merchant（无则取备注，再无则"账单补记"，报告明细行同规则 `entry_label`；备注尾部的合成 `入账 日期` 后缀属机核溯源，展示/标题一律 `strip_post_date_note` 剔除）；txn_date=trade_date；notes="账单对账补记" + 入账日；金额/币种 = statement currency，`_compute_base` 折算。
+- **补记**：type=规范化方向；account=resolved 账户；category 默认"其它"（复用 correction_hint 纠偏窗口）；title=merchant（无则取备注，再无则"账单补记"，报告明细行同规则 `entry_label`；备注尾部的合成 `入账 日期` 后缀属机核溯源，展示/标题一律 `strip_post_date_note` 剔除）；txn_date=trade_date；notes="账单对账补记" + 入账日；金额/币种 = statement currency，`_compute_base` 折算——historical+live 双取失败抛 `RateFetchError`，该笔"第 N 笔汇率不可得，未补记（留在漏记清单）"，宁可不补不可错折算（换汇转账同理：返回失败不写库）。
 - **修正**：amount/type/currency/txn_date 单字段 update，复用 update_transaction 的重算逻辑（base_amount、exchange_rate 联动）；重复记录走 delete。
 - **enrichment（matched，列单确认后执行）**：txn.merchant 为空 → 填账单商户（**只填空，绝不覆盖**）；不一致 → notes 追加"账单商户: …"。与补记/修正同属确认制操作（`填<字母>`），报告里逐条列出改什么，确认才写。
 

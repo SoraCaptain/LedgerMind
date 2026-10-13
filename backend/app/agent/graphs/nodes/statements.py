@@ -29,6 +29,7 @@ from app.agent.graphs.nodes.ledger_import import (
     import_ledger_node,
 )
 from app.agent.tools.transactions_tools import (
+    RateFetchError,
     _compute_base,
     _get_session,
     delete_transaction,
@@ -1015,7 +1016,10 @@ def _record_fx_transfer(fix: dict, uid: int, ledger_for) -> tuple[bool, int]:
         datetime.fromisoformat(raw_date) if isinstance(raw_date, str) else raw_date,
         agent_settings.user_timezone)
     on_date = txn_dt.date().isoformat() if txn_dt and txn_dt.date() < datetime.utcnow().date() else None
-    rate, base = _compute_base(amt, from_cur, ledger_currency, None, on_date)
+    try:
+        rate, base = _compute_base(amt, from_cur, ledger_currency, None, on_date)
+    except RateFetchError:
+        return False, 0
     db = _get_session()
     try:
         tx = Transaction(
@@ -1160,13 +1164,19 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
             for idx in sorted(parsed["missing"]):
                 item = missing[idx - 1]
                 item_ledger_id, item_ledger_currency = _ledger_for(item.get("currency"))
-                tx = _record_missing(
-                    db, item, uid, item_ledger_id,
-                    _account_id_for(item), item_ledger_currency,
-                )
+                try:
+                    tx = _record_missing(
+                        db, item, uid, item_ledger_id,
+                        _account_id_for(item), item_ledger_currency,
+                    )
+                except RateFetchError:
+                    # 宁可不补不可错折算 — same discipline as the import walk
+                    errors.append(f"第 {idx} 笔汇率不可得，未补记（留在漏记清单）")
+                    continue
                 recorded.append(f"#{tx.id} {missing[idx - 1].get('merchant') or ''}")
                 done_missing.add(idx)
-            lines.append(f"✅ 已补记 {len(recorded)} 笔（分类默认「未分类」，可稍后修改）：" + "、".join(recorded))
+            if recorded:
+                lines.append(f"✅ 已补记 {len(recorded)} 笔（分类默认「未分类」，可稍后修改）：" + "、".join(recorded))
         except Exception as e:
             db.rollback()
             errors.append(f"补记失败: {e}")

@@ -24,6 +24,18 @@ def _get_session() -> Session:
     return SessionLocal()
 
 
+class RateFetchError(Exception):
+    """Cross-currency conversion with no usable rate (manual, historical,
+    live all missing) — refuse the write instead of converting at 1.0."""
+
+    def __init__(self, currency: str, ledger_currency: str):
+        super().__init__(
+            f"无法获取 {currency}→{ledger_currency} 汇率（服务暂不可用或无该币对）。"
+            "请提供汇率后重发，或稍后再试。")
+        self.currency = currency
+        self.ledger_currency = ledger_currency
+
+
 def _compute_base(original_amount: Decimal, currency: str, ledger_currency: str, manual_rate: Decimal | None = None, on_date: str | None = None):
     """Quick base-amount computation helper."""
     if currency == ledger_currency:
@@ -36,7 +48,7 @@ def _compute_base(original_amount: Decimal, currency: str, ledger_currency: str,
         # construction, and refusing the record over a fetch gap is worse
         fetched = get_rate(currency, ledger_currency)
     if fetched is None:
-        fetched = 1.0  # fallback for tool — caller should handle
+        raise RateFetchError(currency, ledger_currency)
     rate = Decimal(str(fetched))
     return rate, original_amount * rate
 

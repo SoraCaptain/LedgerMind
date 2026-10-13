@@ -562,6 +562,25 @@ async def test_receipt_unresolved_then_user_answer_records(monkeypatch, tmp_path
         _cleanup(acc_ids=[acc])
 
 
+async def test_receipt_record_refuses_without_rate(monkeypatch, tmp_path):
+    """JPY receipt into a CNY ledger with the rate service down → refuse
+    with an actionable reply; never record with base = amount × 1.0."""
+    _patch_receipt_llm(monkeypatch)
+    from app.agent.tools import transactions_tools as tt
+    monkeypatch.setattr(tt, "get_rate", lambda *a, **k: None)
+    acc = _mk_account("RCP汇率账户")
+    try:
+        result = await parse_receipt_node(_receipt_state({
+            "type": "expense", "amount": 88, "currency": "JPY",
+            "category": "其它", "account": "RCP不存在", "merchant": "测试商家",
+        }, _fake_image(tmp_path), text="RCP汇率账户"))
+        assert "无法获取 JPY→CNY 汇率" in result["reply"], result
+        assert "没有记录" in result["reply"]
+        assert _tx_for_account(acc) is None
+    finally:
+        _cleanup(acc_ids=[acc])
+
+
 async def test_receipt_missing_account_user_answer_records(monkeypatch, tmp_path):
     """No payment method on the receipt → the answer naming an account records."""
     _patch_receipt_llm(monkeypatch)

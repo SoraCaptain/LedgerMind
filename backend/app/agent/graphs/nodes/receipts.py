@@ -17,7 +17,7 @@ from app.agent.graphs.resolvers import (
 from app.agent.graphs.utils import _parse_txn_date, _safe_json, merge_resume_fields
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
-from app.agent.tools.transactions_tools import _compute_base, _get_session
+from app.agent.tools.transactions_tools import RateFetchError, _compute_base, _get_session
 from app.agent.tools.vision_tools import ocr_image_tool, vlm_understand_image_tool
 from app.models.account import Account, AccountType
 from app.models.transaction import Transaction
@@ -225,7 +225,14 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
             else None
         )
 
-        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None, on_date)
+        try:
+            computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, None, on_date)
+        except RateFetchError as exc:
+            # receipt flow has no rate input channel — "provide a rate" from
+            # the shared message would be a dead end here
+            return {"reply": f"❌ 无法获取 {exc.currency}→{exc.ledger_currency} 汇率，"
+                    "这张小票没有记录，请稍后重试。",
+                    "intent": "parse_receipt"}
 
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,

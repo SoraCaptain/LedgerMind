@@ -15,6 +15,7 @@ from app.agent.observability import observe_query
 from app.agent.state import LedgerGraphState
 from app.agent.tools.analysis_tools import find_duplicates_tool
 from app.agent.tools.transactions_tools import (
+    RateFetchError,
     _compute_base,
     _get_session,
     delete_transaction,
@@ -585,7 +586,11 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         )
 
         manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
-        computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate, on_date)
+        try:
+            computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate, on_date)
+        except RateFetchError as exc:
+            return {"reply": f"❌ {exc} 这笔没有记录。可带上汇率重发（如「汇率 7.8」）。",
+                    "intent": "record_transaction"}
 
         foreign_cur = cur if cur != ledger_currency else None
         foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)

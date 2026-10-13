@@ -471,6 +471,27 @@ async def test_actions_record_missing(monkeypatch, tmp_path, seeded_account):
             db.close()
 
 
+async def test_actions_record_missing_rate_unavailable(monkeypatch, tmp_path, seeded_account):
+    """Cross-currency entry + rate service down → refuse the write (never
+    convert at 1.0): the error names the entry, nothing lands in the DB,
+    and the entry stays in the re-parked missing list (re-askable)."""
+    from app.agent.tools import transactions_tools as tt
+    monkeypatch.setattr(tt, "get_rate", lambda *a, **k: None)
+    payload = _payload(missing=[
+        {"type": "expense", "amount": 128, "currency": "USD",
+         "date": _date(2026, 9, 28), "merchant": "RATEFAIL PAY", "notes": ""},
+    ], account_id=seeded_account.id)
+    try:
+        r = await parse_statement_node(_actions_state(payload, "1"))
+        rep = r.get("pending_interrupt_reason") or r.get("reply") or ""
+        assert "第 1 笔汇率不可得，未补记（留在漏记清单）" in rep
+        assert "已补记" not in rep
+        assert not _find_txns("RATEFAIL PAY")
+        assert len(r["preliminary_data"]["missing"]) == 1
+    finally:
+        _del_txns("RATEFAIL PAY")
+
+
 async def test_actions_record_all_and_close(monkeypatch, tmp_path, seeded_account):
     payload = _payload(missing=[
         {"type": "expense", "amount": 55, "currency": "HKD",
