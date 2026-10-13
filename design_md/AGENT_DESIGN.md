@@ -253,7 +253,7 @@ entry → intent_classifier
 | 节点 | 职责 |
 |---|---|
 | `intent_classifier` | 入口；LLM 意图识别（§6） |
-| `record_transaction_node` | 缺字段 / 货币不匹配 HITL + 落库（`233-375`） |
+| `record_transaction_node` | 缺字段 HITL + 落库；币种不匹配 / 跨币转账双侧两状态机抽在 `_currency_mismatch_flow` / `_transfer_sides_flow` |
 | `query_transactions_node` | 调 `query_transactions` tool，格式化列表 |
 | `report_summary_node` | today/week/month/year 汇总 |
 | `report_period_node` | 月度/年度/自定义时段报告 |
@@ -289,9 +289,9 @@ entry → intent_classifier
 | 建账本缺参数 | `create_ledger` 缺名称/货币非法 | 再问；`asked_count > 3` 安全阀 |
 | 无账本 | 用户无任何 ledger | runtime 软提示 + `create_ledger` 意图（非 graph 节点） |
 
-### 5.4 货币不匹配子流（实现于 `record_transaction_node:259-313`）
+### 5.4 货币不匹配子流（实现于 `_currency_mismatch_flow`）
 
-触发：LLM 置 `currency_mismatch=true` 且 `currency != ledger_currency`。用 `asked_count` 驱动：
+触发：`currency != ledger_currency`（客观比较，不信任 classifier 标志）。resume 轮按 `user_choice` 分支（**不是** asked 奇偶——runtime 存 pending 时会把 asked_count +1），`asked_count` 只区分首问菜单：
 
 - `asked_count == 0`：发三选项
   ```
@@ -300,17 +300,19 @@ entry → intent_classifier
   ② 我去查实时汇率给你确认
   ③ 切到其他账本
   ```
-- `asked_count == 1`：
-  - ① → 问"请输入 X→Y 的汇率"，置 `user_choice=user_rate`
-  - ② → `get_rate(currency, ledger_currency)` → 显示"按 {rate} 入账，确认？(yes/no)"，置 `user_choice=agent_rate`
-  - ③ → 提示发送"切换账本 <名称>"
-- `asked_count >= 2`：`user_rate` 解析用户数字；`agent_rate` 校验 yes/no；写 `exchange_rate` + `foreign_currency` + `foreign_currency_rate`
+- resume 轮（菜单答案轮无 `user_choice`，其余按 `user_choice` 分支）：
+  - 答案 ① → 问“请输入 X→Y 的汇率”，置 `user_choice=user_rate`
+  - 答案 ② → `get_rate`（回溯记录按交易日取）→ 显示“按 {rate} 入账，确认？(yes/no)”，置 `user_choice=agent_rate`
+  - 答案 ③ → 列出账本问切到哪本，置 `user_choice=switch_ledger`
+  - `user_rate`：解析用户数字（无效重问）；写 `exchange_rate` + `foreign_currency` + `foreign_currency_rate`
+  - `agent_rate`：确认 yes 落库 / no 取消；`switch_ledger`：找到账本则切活跃账本并落库到新账本，找不到重问
+  - 未识别答案且无 `exchange_rate` → 重发菜单（绝不静默落库）
 
 落库时 `base_amount = original_amount × rate`，`base_currency = ledger_currency`，`original_amount/currency` 保持用户原值。
 
 ### 5.5 未实现的节点 / 子流
 
-- ❌ 账户跨货币转账子流（`to_account` 在 prompt 里有，`record_transaction_node` 不处理；无双 leg、无账户币种比较）
+- ✅ 账户跨币转账双侧子流（`_transfer_sides_flow`：单金额先问是支出还是到账、再追问另一侧，不自动折算；转出币必须等于转出账户币）
 - ❌ `detect_pending_interrupt` LLM 判别、`clarify_interrupt` 节点、`critic`、`save_memory`、`budget_check`（超额附警）、`recurring_detector`、`anomaly_check`
 
 ---
@@ -552,7 +554,7 @@ Vite proxy 当前指向 :8008；nginx compose 段被注释。改端口时同步 
 
 1. 升级 langgraph（≥0.2/0.3）→ 原生 `interrupt()` + `AsyncPostgresSaver`，替代手写 pending dict；`pending_interrupt_ttl_min` 生效
 2. `detect_pending_interrupt`：LLM 判别"回答 vs 新意图"，避免无条件消费 pending
-3. 账户跨货币转账子流（双 leg、汇率确认）
+3. ~~账户跨货币转账子流~~ ✅ 已实现（`_transfer_sides_flow`：单金额先问哪侧再追问另一侧、不自动折算；`to_amount/to_currency` 快照）
 4. `critic` / `save_memory` / `budget_check`（超额附警、anomaly、recurring、savings goals）
 5. 结构化 interrupt payload（`interrupt_payload` 字段现为空置）
 

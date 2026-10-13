@@ -23,6 +23,7 @@ from app.agent.tools.transactions_tools import (
     update_transaction,
 )
 from app.core.config import settings
+from app.models.account import Account
 from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction
@@ -128,6 +129,10 @@ _CURRENCY_EVIDENCE = {
 }
 _CNY_YUAN_RE = re.compile(r"(?<![美港日欧英加澳韩新澳台葡])元")
 
+# transfer-side HITL rounds — shared by the node's side-round guard and the
+# mismatch flow's defer rule
+_SIDE_FLOW_MARKERS = ("transfer_side", "transfer_fill_to", "transfer_fill_from")
+
 
 def _currency_stated(code: str, text: str) -> bool:
     """The record extractor inherits currency from conversation history and
@@ -142,10 +147,329 @@ def _currency_stated(code: str, text: str) -> bool:
     return code.upper() == "CNY" and _CNY_YUAN_RE.search(text) is not None
 
 
+def _currency_mismatch_flow(
+    state: LedgerGraphState, data: dict, currency: str, ledger_currency: str,
+) -> tuple[dict | None, str]:
+    """HITL menu when the record's currency differs from the active
+    ledger's: ① keep the currency + manual rate / ② live-rate confirm /
+    ③ switch ledger.
+
+    Returns (result, ledger_currency): result is a node-return dict when the
+    flow asks, cancels, or cannot fetch a rate, else None — record proceeds
+    with the (possibly switched) ledger currency. Mutates data in place
+    (ledger_id, exchange_rate, foreign_currency, foreign_currency_rate).
+    """
+    # Objective comparison only — never trust a classifier flag here: a
+    # resume round used to skip this block and record straight into the
+    # current ledger.
+    # Transfers defer on their first round: the side/amount questions settle
+    # what the currency even is; ledger conversion runs at live rate (≈).
+    defer_to_side_ask = (data.get("type") or "expense") == "transfer" and (
+        data.get("user_choice") in _SIDE_FLOW_MARKERS
+        or state.get("asked_count", 0) == 0
+    )
+    if currency.upper() != ledger_currency and not defer_to_side_ask:
+        asked = state.get("asked_count", 0)
+        if asked == 0:
+            # First ask: want to switch or keep?
+            return {
+                "pending_interrupt_reason": (
+                    f"当前账本是 {ledger_currency}，你输入了 {currency}。是要：\n"
+                    f"① 保留 {currency} 记账（给汇率）\n"
+                    f"② 我去查实时汇率给你确认\n"
+                    f"③ 切到其他账本\n"
+                    f"回复 ①/②/③"
+                ),
+                "interrupt_payload": {"options": [
+                    {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
+                    {"label": "② 查实时汇率确认", "value": "2"},
+                    {"label": "③ 切到其他账本", "value": "3"},
+                ]},
+                "intent": "record_transaction",
+                "preliminary_data": data,
+                "asked_count": 1,
+            }, ledger_currency
+        # Resume rounds. Branch on user_choice — NOT on asked parity: the
+        # runtime bumps asked_count +1 when saving each pending question, so
+        # an "asked == 1" menu round comes back as 2 and used to fall through
+        # the rate-confirm block straight into recording.
+        user_answer = state.get("text", "").strip()
+        if data.get("user_choice") == "switch_ledger":
+            target = _find_ledger(user_answer, state.get("user_id"))
+            if target is None:
+                ledgers = _user_ledgers(state.get("user_id"))
+                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers)
+                return {
+                    "pending_interrupt_reason": f"没找到账本「{user_answer}」。切到哪本？\n{lines}\n回复账本名即可。",
+                    "interrupt_payload": {"options": _ledger_options(state, ledgers)},
+                    "intent": "record_transaction",
+                    "preliminary_data": data,
+                    "asked_count": 2,
+                }, ledger_currency
+            _switch_active_ledger(state.get("user_id"), target)
+            # record into the target ledger from here on
+            ledger_currency = target["currency"]
+            data["ledger_id"] = target["id"]
+        elif data.get("user_choice") == "user_rate":
+            try:
+                rate = float(user_answer)
+                data["exchange_rate"] = rate
+                data["foreign_currency"] = currency
+                data["foreign_currency_rate"] = rate
+            except ValueError:
+                return {"pending_interrupt_reason": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}, ledger_currency
+        elif data.get("user_choice") == "agent_rate":
+            if user_answer.lower() not in ("yes", "y", "是", "确认", "ok"):
+                return {"reply": "已取消该笔记账。"}, ledger_currency
+        else:
+            # menu-answer round (no user_choice yet)
+            if user_answer in ("1", "①"):
+                return {
+                    "pending_interrupt_reason": f"请输入 {currency}→{ledger_currency} 的汇率：",
+                    "intent": "record_transaction",
+                    "preliminary_data": {**data, "user_choice": "user_rate"},
+                    "asked_count": 2,
+                }, ledger_currency
+            elif user_answer in ("2", "②"):
+                # a backdated record converts at the rate of the day it
+                # happened, not today's. Pre-tz date part: near-midnight
+                # receipt times may quote the adjacent day's reference.
+                raw_dt = _parse_txn_date(data.get("date"))
+                on_date = (
+                    raw_dt.date().isoformat()
+                    if raw_dt is not None and raw_dt.date() < datetime.utcnow().date()
+                    else None
+                )
+                rate = get_rate(currency, ledger_currency, on_date)
+                if rate is None and on_date:
+                    # historical miss (non-ECB pair) — quote today's, disclosed,
+                    # instead of dead-ending the flow with no way forward
+                    rate = get_rate(currency, ledger_currency)
+                    if rate is not None:
+                        return {
+                            "pending_interrupt_reason": (
+                                f"{on_date} 当日汇率不可用，今日 {currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？或回复 ① 手动给汇率 (yes/no)"
+                            ),
+                            "interrupt_payload": {"options": [
+                                {"label": "确认入账", "value": "yes"},
+                                {"label": "取消", "value": "no"},
+                            ]},
+                            "intent": "record_transaction",
+                            "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
+                            "asked_count": 2,
+                        }, ledger_currency
+                if rate is None:
+                    return {"reply": f"无法获取 {currency}→{ledger_currency} 汇率", "intent": "record_transaction"}, ledger_currency
+                return {
+                    "pending_interrupt_reason": f"{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
+                    "interrupt_payload": {"options": [
+                        {"label": "确认入账", "value": "yes"},
+                        {"label": "取消", "value": "no"},
+                    ]},
+                    "intent": "record_transaction",
+                    "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
+                    "asked_count": 2,
+                }, ledger_currency
+            elif user_answer in ("3", "③"):
+                ledgers = _user_ledgers(state.get("user_id"))
+                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers) or "·（无其他账本）"
+                return {
+                    "pending_interrupt_reason": f"切到哪本账本？切好后这笔会自动记入该账本：\n{lines}\n回复账本名即可。",
+                    "interrupt_payload": {"options": _ledger_options(state, ledgers)},
+                    "intent": "record_transaction",
+                    "preliminary_data": {**data, "user_choice": "switch_ledger"},
+                    "asked_count": 2,
+                }, ledger_currency
+            elif data.get("exchange_rate") is None:
+                # unrecognized answer with no new info — re-ask the menu
+                # instead of silently recording
+                return {
+                    "pending_interrupt_reason": f"请回复 ①/②/③：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本",
+                    "interrupt_payload": {"options": [
+                        {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
+                        {"label": "② 查实时汇率确认", "value": "2"},
+                        {"label": "③ 切到其他账本", "value": "3"},
+                    ]},
+                    "intent": "record_transaction",
+                    "preliminary_data": data,
+                    "asked_count": 2,
+                }, ledger_currency
+    return None, ledger_currency
+
+
+def _transfer_sides_flow(
+    state: LedgerGraphState,
+    data: dict,
+    account: Account,
+    to_account: Account,
+    amt: Decimal,
+    cur: str,
+    from_cur: str,
+    dest_cur: str,
+    stated_currency: bool,
+) -> tuple[dict | None, Decimal, str]:
+    """Cross-currency transfer: both sides are mandatory — with a single
+    amount, ask which side it is, then the other (never auto-convert). Owns
+    the transfer_side / transfer_fill_to / transfer_fill_from rounds, the
+    single-amount side attribution, and the from-currency rejection (which
+    must run after the fill rounds — they relabel a destination-currency
+    answer to the from-account's own, so an earlier check would mis-reject).
+
+    Returns (result, amt, cur): result is a node-return dict (an HITL ask or
+    the from-currency rejection) when the flow cannot proceed, else None —
+    the sides are settled and the caller records with the returned amt/cur.
+    Mutates data in place (amount / to_amount / side-stash keys / currency).
+    """
+    user_answer = (state.get("text") or "").strip()
+    if dest_cur != from_cur:
+        # Both sides of a cross-currency transfer are mandatory: with
+        # one amount, ask which side it is, then the other amount.
+        if data.get("user_choice") == "transfer_fill_to":
+            # the answer is the received amount; out_amount protects
+            # the known outgoing side from extraction overwrite
+            answer = data.get("to_amount") if data.get("to_amount") is not None else data.get("amount")
+            try:
+                parsed = Decimal(str(answer))
+                filled = parsed.is_finite() and parsed > 0
+            except Exception:
+                filled = False
+            data["amount"] = data.pop("out_amount")
+            if filled:
+                data["to_amount"] = str(parsed)
+            amt = Decimal(str(data["amount"]))  # the restored outgoing side
+        elif data.get("user_choice") == "transfer_fill_from":
+            try:
+                parsed = Decimal(str(data.get("amount")))
+                filled = parsed.is_finite() and parsed > 0
+            except Exception:
+                filled = False
+            data["to_amount"] = data.pop("in_amount")
+            if not filled:
+                data["amount"] = None  # garbage answer — re-ask below
+        elif (
+            data.get("to_amount") is None
+            and stated_currency
+            and cur == dest_cur
+        ):
+            # single amount named in the destination currency = the
+            # received side; the outgoing one becomes the unknown
+            data["to_amount"] = str(amt)
+            data["amount"] = None
+        if data.get("user_choice") in ("transfer_fill_to", "transfer_fill_from"):
+            # the sides are settled by the accounts — an evidenced
+            # currency riding on the answer is noise
+            data["currency"] = cur = from_cur
+        elif stated_currency and cur == dest_cur and data.get("amount") in (None, "", 0):
+            data["currency"] = cur = from_cur
+    # A transfer leaves the from-account in its own currency — any
+    # other stated currency corrupts the from-side balance.
+    if cur != from_cur:
+        return {"reply": (
+            f"{account.name} 是 {from_cur} 账户，转出金额需用 {from_cur}（本次按 {cur} 记）。"
+            f"请用 {from_cur} 金额重发，例如「{account.name}转{to_account.name} 5000 {from_cur}」。"
+        )}, amt, cur
+    if dest_cur != from_cur:
+        if (
+            data.get("to_amount") is None
+            and data.get("amount") not in (None, "", 0)
+            and not stated_currency
+            and data.get("user_choice") in (None, "transfer_side")
+        ):
+            menu = (
+                f"「{amt}」是支出还是收入？\n"
+                f"① 支出：转出 {amt} {from_cur}（{account.name} 扣款）\n"
+                f"② 收入：到账 {amt} {dest_cur}（{to_account.name} 入账）\n"
+                f"回复后请再告诉我另一侧的金额"
+            )
+            asked = state.get("asked_count", 0)
+            if asked == 0:
+                return {
+                    "pending_interrupt_reason": menu,
+                    "interrupt_payload": {"options": [
+                        {"label": f"① 支出/转出 {amt} {from_cur}", "value": "1"},
+                        {"label": f"② 收入/到账 {amt} {dest_cur}", "value": "2"},
+                    ]},
+                    "intent": "record_transaction",
+                    "preliminary_data": {
+                        **data, "user_choice": "transfer_side",
+                        "amount": None, "side_amount": str(amt),
+                    },
+                    "asked_count": 1,
+                }, amt, cur
+            if user_answer in ("1", "①") or "支出" in user_answer or "转出" in user_answer:
+                return {
+                    "pending_interrupt_reason": (
+                        f"转出 {amt} {from_cur}（{account.name} 扣款）。"
+                        f"到账金额是多少（{dest_cur}）？"
+                    ),
+                    "intent": "record_transaction",
+                    "preliminary_data": {
+                        **data, "currency": from_cur, "amount": None,
+                        "out_amount": str(amt), "user_choice": "transfer_fill_to",
+                    },
+                    "asked_count": 2,
+                }, amt, cur
+            if user_answer in ("2", "②") or "收入" in user_answer or "到账" in user_answer:
+                return {
+                    "pending_interrupt_reason": (
+                        f"到账 {amt} {dest_cur}（{to_account.name} 入账）。"
+                        f"转出金额是多少（{from_cur}）？"
+                    ),
+                    "intent": "record_transaction",
+                    "preliminary_data": {
+                        **data, "currency": from_cur, "amount": None,
+                        "in_amount": str(amt), "user_choice": "transfer_fill_from",
+                    },
+                    "asked_count": 2,
+                }, amt, cur
+            return {
+                "pending_interrupt_reason": f"请回复 ①/②：\n{menu}",
+                "interrupt_payload": {"options": [
+                    {"label": f"① 支出/转出 {amt} {from_cur}", "value": "1"},
+                    {"label": f"② 收入/到账 {amt} {dest_cur}", "value": "2"},
+                ]},
+                "intent": "record_transaction",
+                "preliminary_data": {
+                    **data, "user_choice": "transfer_side",
+                    "amount": None, "side_amount": str(amt),
+                },
+                "asked_count": 2,
+            }, amt, cur
+        if data.get("to_amount") is None and data.get("amount") not in (None, "", 0):
+            known_out = data.get("amount")
+            return {
+                "pending_interrupt_reason": (
+                    f"转出 {known_out} {from_cur}（{account.name} 扣款）。"
+                    f"到账金额是多少（{dest_cur}）？"
+                ),
+                "intent": "record_transaction",
+                "preliminary_data": {
+                    **data, "currency": from_cur, "amount": None,
+                    "out_amount": str(known_out), "user_choice": "transfer_fill_to",
+                },
+                "asked_count": 1,
+            }, amt, cur
+        if data.get("amount") in (None, "", 0) and data.get("to_amount") is not None:
+            raw_in = data.get("to_amount")
+            return {
+                "pending_interrupt_reason": (
+                    f"到账 {raw_in} {dest_cur}（{to_account.name} 入账）。"
+                    f"转出金额是多少（{from_cur}）？"
+                ),
+                "intent": "record_transaction",
+                "preliminary_data": {
+                    **data, "currency": from_cur, "amount": None,
+                    "in_amount": str(raw_in), "to_amount": None,
+                    "user_choice": "transfer_fill_from",
+                },
+                "asked_count": 1,
+            }, amt, cur
+    return None, amt, cur
+
+
 async def record_transaction_node(state: LedgerGraphState) -> dict:
     """Record a transaction. If missing fields or currency mismatch, trigger HITL."""
     data = merge_resume_fields(state)
-    _side_flow_markers = ("transfer_side", "transfer_fill_to", "transfer_fill_from")
     # a transfer-side menu round keeps its known amount under side_amount —
     # restore it before the missing-amount check can misfire
     if data.get("user_choice") == "transfer_side" and "side_amount" in data:
@@ -157,7 +481,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     # re-asks the SIDE-SPECIFIC question in the transfer block, not this one
     amount = data.get("amount")
     _side_round = (data.get("type") or "expense") == "transfer" and (
-        data.get("user_choice") in _side_flow_markers
+        data.get("user_choice") in _SIDE_FLOW_MARKERS
     )
     if (amount is None or float(amount) <= 0) and not _side_round:
         return {
@@ -193,141 +517,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         }
 
     # ── Currency mismatch check ──
-    # Objective comparison only — never trust a classifier flag here: a
-    # resume round used to skip this block and record straight into the
-    # current ledger.
-    # Transfers defer on their first round: the side/amount questions settle
-    # what the currency even is; ledger conversion runs at live rate (≈).
-    defer_to_side_ask = (data.get("type") or "expense") == "transfer" and (
-        data.get("user_choice") in _side_flow_markers
-        or state.get("asked_count", 0) == 0
-    )
-    if currency.upper() != ledger_currency and not defer_to_side_ask:
-        asked = state.get("asked_count", 0)
-        if asked == 0:
-            # First ask: want to switch or keep?
-            return {
-                "pending_interrupt_reason": (
-                    f"当前账本是 {ledger_currency}，你输入了 {currency}。是要：\n"
-                    f"① 保留 {currency} 记账（给汇率）\n"
-                    f"② 我去查实时汇率给你确认\n"
-                    f"③ 切到其他账本\n"
-                    f"回复 ①/②/③"
-                ),
-                "interrupt_payload": {"options": [
-                    {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
-                    {"label": "② 查实时汇率确认", "value": "2"},
-                    {"label": "③ 切到其他账本", "value": "3"},
-                ]},
-                "intent": "record_transaction",
-                "preliminary_data": data,
-                "asked_count": 1,
-            }
-        # Resume rounds. Branch on user_choice — NOT on asked parity: the
-        # runtime bumps asked_count +1 when saving each pending question, so
-        # an "asked == 1" menu round comes back as 2 and used to fall through
-        # the rate-confirm block straight into recording.
-        user_answer = state.get("text", "").strip()
-        if data.get("user_choice") == "switch_ledger":
-            target = _find_ledger(user_answer, state.get("user_id"))
-            if target is None:
-                ledgers = _user_ledgers(state.get("user_id"))
-                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers)
-                return {
-                    "pending_interrupt_reason": f"没找到账本「{user_answer}」。切到哪本？\n{lines}\n回复账本名即可。",
-                    "interrupt_payload": {"options": _ledger_options(state, ledgers)},
-                    "intent": "record_transaction",
-                    "preliminary_data": data,
-                    "asked_count": 2,
-                }
-            _switch_active_ledger(state.get("user_id"), target)
-            # record into the target ledger from here on
-            ledger_currency = target["currency"]
-            data["ledger_id"] = target["id"]
-        elif data.get("user_choice") == "user_rate":
-            try:
-                rate = float(user_answer)
-                data["exchange_rate"] = rate
-                data["foreign_currency"] = currency
-                data["foreign_currency_rate"] = rate
-            except ValueError:
-                return {"pending_interrupt_reason": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}
-        elif data.get("user_choice") == "agent_rate":
-            if user_answer.lower() not in ("yes", "y", "是", "确认", "ok"):
-                return {"reply": "已取消该笔记账。"}
-        else:
-            # menu-answer round (no user_choice yet)
-            if user_answer in ("1", "①"):
-                return {
-                    "pending_interrupt_reason": f"请输入 {currency}→{ledger_currency} 的汇率：",
-                    "intent": "record_transaction",
-                    "preliminary_data": {**data, "user_choice": "user_rate"},
-                    "asked_count": 2,
-                }
-            elif user_answer in ("2", "②"):
-                # a backdated record converts at the rate of the day it
-                # happened, not today's. Pre-tz date part: near-midnight
-                # receipt times may quote the adjacent day's reference.
-                raw_dt = _parse_txn_date(data.get("date"))
-                on_date = (
-                    raw_dt.date().isoformat()
-                    if raw_dt is not None and raw_dt.date() < datetime.utcnow().date()
-                    else None
-                )
-                rate = get_rate(currency, ledger_currency, on_date)
-                if rate is None and on_date:
-                    # historical miss (non-ECB pair) — quote today's, disclosed,
-                    # instead of dead-ending the flow with no way forward
-                    rate = get_rate(currency, ledger_currency)
-                    if rate is not None:
-                        return {
-                            "pending_interrupt_reason": (
-                                f"{on_date} 当日汇率不可用，今日 {currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？或回复 ① 手动给汇率 (yes/no)"
-                            ),
-                            "interrupt_payload": {"options": [
-                                {"label": "确认入账", "value": "yes"},
-                                {"label": "取消", "value": "no"},
-                            ]},
-                            "intent": "record_transaction",
-                            "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
-                            "asked_count": 2,
-                        }
-                if rate is None:
-                    return {"reply": f"无法获取 {currency}→{ledger_currency} 汇率", "intent": "record_transaction"}
-                return {
-                    "pending_interrupt_reason": f"{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
-                    "interrupt_payload": {"options": [
-                        {"label": "确认入账", "value": "yes"},
-                        {"label": "取消", "value": "no"},
-                    ]},
-                    "intent": "record_transaction",
-                    "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
-                    "asked_count": 2,
-                }
-            elif user_answer in ("3", "③"):
-                ledgers = _user_ledgers(state.get("user_id"))
-                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers) or "·（无其他账本）"
-                return {
-                    "pending_interrupt_reason": f"切到哪本账本？切好后这笔会自动记入该账本：\n{lines}\n回复账本名即可。",
-                    "interrupt_payload": {"options": _ledger_options(state, ledgers)},
-                    "intent": "record_transaction",
-                    "preliminary_data": {**data, "user_choice": "switch_ledger"},
-                    "asked_count": 2,
-                }
-            elif data.get("exchange_rate") is None:
-                # unrecognized answer with no new info — re-ask the menu
-                # instead of silently recording
-                return {
-                    "pending_interrupt_reason": f"请回复 ①/②/③：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本",
-                    "interrupt_payload": {"options": [
-                        {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
-                        {"label": "② 查实时汇率确认", "value": "2"},
-                        {"label": "③ 切到其他账本", "value": "3"},
-                    ]},
-                    "intent": "record_transaction",
-                    "preliminary_data": data,
-                    "asked_count": 2,
-                }
+    mismatch, ledger_currency = _currency_mismatch_flow(state, data, currency, ledger_currency)
+    if mismatch is not None:
+        return mismatch
 
     # ── Execute record ──
 
@@ -372,150 +564,11 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             # — never the ledger default (the frontend locks it the same way)
             if not stated_currency:
                 data["currency"] = cur = from_cur
-            if dest_cur != from_cur:
-                # Both sides of a cross-currency transfer are mandatory: with
-                # one amount, ask which side it is, then the other amount.
-                user_answer = (state.get("text") or "").strip()
-                if data.get("user_choice") == "transfer_fill_to":
-                    # the answer is the received amount; out_amount protects
-                    # the known outgoing side from extraction overwrite
-                    answer = data.get("to_amount") if data.get("to_amount") is not None else data.get("amount")
-                    try:
-                        parsed = Decimal(str(answer))
-                        filled = parsed.is_finite() and parsed > 0
-                    except Exception:
-                        filled = False
-                    data["amount"] = data.pop("out_amount")
-                    if filled:
-                        data["to_amount"] = str(parsed)
-                    amt = Decimal(str(data["amount"]))  # the restored outgoing side
-                elif data.get("user_choice") == "transfer_fill_from":
-                    try:
-                        parsed = Decimal(str(data.get("amount")))
-                        filled = parsed.is_finite() and parsed > 0
-                    except Exception:
-                        filled = False
-                    data["to_amount"] = data.pop("in_amount")
-                    if not filled:
-                        data["amount"] = None  # garbage answer — re-ask below
-                elif (
-                    data.get("to_amount") is None
-                    and stated_currency
-                    and cur == dest_cur
-                ):
-                    # single amount named in the destination currency = the
-                    # received side; the outgoing one becomes the unknown
-                    data["to_amount"] = str(amt)
-                    data["amount"] = None
-                if data.get("user_choice") in ("transfer_fill_to", "transfer_fill_from"):
-                    # the sides are settled by the accounts — an evidenced
-                    # currency riding on the answer is noise
-                    data["currency"] = cur = from_cur
-                elif stated_currency and cur == dest_cur and data.get("amount") in (None, "", 0):
-                    data["currency"] = cur = from_cur
-            # A transfer leaves the from-account in its own currency — any
-            # other stated currency corrupts the from-side balance.
-            if cur != from_cur:
-                return {"reply": (
-                    f"{account.name} 是 {from_cur} 账户，转出金额需用 {from_cur}（本次按 {cur} 记）。"
-                    f"请用 {from_cur} 金额重发，例如「{account.name}转{to_account.name} 5000 {from_cur}」。"
-                )}
-            if dest_cur != from_cur:
-                if (
-                    data.get("to_amount") is None
-                    and data.get("amount") not in (None, "", 0)
-                    and not stated_currency
-                    and data.get("user_choice") in (None, "transfer_side")
-                ):
-                    menu = (
-                        f"「{amt}」是支出还是收入？\n"
-                        f"① 支出：转出 {amt} {from_cur}（{account.name} 扣款）\n"
-                        f"② 收入：到账 {amt} {dest_cur}（{to_account.name} 入账）\n"
-                        f"回复后请再告诉我另一侧的金额"
-                    )
-                    asked = state.get("asked_count", 0)
-                    if asked == 0:
-                        return {
-                            "pending_interrupt_reason": menu,
-                            "interrupt_payload": {"options": [
-                                {"label": f"① 支出/转出 {amt} {from_cur}", "value": "1"},
-                                {"label": f"② 收入/到账 {amt} {dest_cur}", "value": "2"},
-                            ]},
-                            "intent": "record_transaction",
-                            "preliminary_data": {
-                                **data, "user_choice": "transfer_side",
-                                "amount": None, "side_amount": str(amt),
-                            },
-                            "asked_count": 1,
-                        }
-                    if user_answer in ("1", "①") or "支出" in user_answer or "转出" in user_answer:
-                        return {
-                            "pending_interrupt_reason": (
-                                f"转出 {amt} {from_cur}（{account.name} 扣款）。"
-                                f"到账金额是多少（{dest_cur}）？"
-                            ),
-                            "intent": "record_transaction",
-                            "preliminary_data": {
-                                **data, "currency": from_cur, "amount": None,
-                                "out_amount": str(amt), "user_choice": "transfer_fill_to",
-                            },
-                            "asked_count": 2,
-                        }
-                    if user_answer in ("2", "②") or "收入" in user_answer or "到账" in user_answer:
-                        return {
-                            "pending_interrupt_reason": (
-                                f"到账 {amt} {dest_cur}（{to_account.name} 入账）。"
-                                f"转出金额是多少（{from_cur}）？"
-                            ),
-                            "intent": "record_transaction",
-                            "preliminary_data": {
-                                **data, "currency": from_cur, "amount": None,
-                                "in_amount": str(amt), "user_choice": "transfer_fill_from",
-                            },
-                            "asked_count": 2,
-                        }
-                    return {
-                        "pending_interrupt_reason": f"请回复 ①/②：\n{menu}",
-                        "interrupt_payload": {"options": [
-                            {"label": f"① 支出/转出 {amt} {from_cur}", "value": "1"},
-                            {"label": f"② 收入/到账 {amt} {dest_cur}", "value": "2"},
-                        ]},
-                        "intent": "record_transaction",
-                        "preliminary_data": {
-                            **data, "user_choice": "transfer_side",
-                            "amount": None, "side_amount": str(amt),
-                        },
-                        "asked_count": 2,
-                    }
-                if data.get("to_amount") is None and data.get("amount") not in (None, "", 0):
-                    known_out = data.get("amount")
-                    return {
-                        "pending_interrupt_reason": (
-                            f"转出 {known_out} {from_cur}（{account.name} 扣款）。"
-                            f"到账金额是多少（{dest_cur}）？"
-                        ),
-                        "intent": "record_transaction",
-                        "preliminary_data": {
-                            **data, "currency": from_cur, "amount": None,
-                            "out_amount": str(known_out), "user_choice": "transfer_fill_to",
-                        },
-                        "asked_count": 1,
-                    }
-                if data.get("amount") in (None, "", 0) and data.get("to_amount") is not None:
-                    raw_in = data.get("to_amount")
-                    return {
-                        "pending_interrupt_reason": (
-                            f"到账 {raw_in} {dest_cur}（{to_account.name} 入账）。"
-                            f"转出金额是多少（{from_cur}）？"
-                        ),
-                        "intent": "record_transaction",
-                        "preliminary_data": {
-                            **data, "currency": from_cur, "amount": None,
-                            "in_amount": str(raw_in), "to_amount": None,
-                            "user_choice": "transfer_fill_from",
-                        },
-                        "asked_count": 1,
-                    }
+            sides, amt, cur = _transfer_sides_flow(
+                state, data, account, to_account, amt, cur, from_cur, dest_cur, stated_currency,
+            )
+            if sides is not None:
+                return sides
             # The received amount exists only when the destination currency
             # differs; to_currency is derived from the account, never modeled.
             raw_to_amount = data.get("to_amount")
