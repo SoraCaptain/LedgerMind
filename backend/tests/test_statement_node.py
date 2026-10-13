@@ -1559,3 +1559,127 @@ def test_ledger_answer_or_rescan_paths(seeded_ledgers):
                                 Ledger.name.in_(["美元U1", "美元U2"])).delete()
         db.commit()
         db.close()
+
+
+async def test_account_round_prose_hint_via_llm(monkeypatch, tmp_path, seeded_account):
+    """The account ask's answer is prose（「就用那张红色的汇丰卡」）— one L2
+    pass maps it onto an account name instead of re-asking forever (P1c)."""
+    from app.models.account import Account as Acc
+    db = SessionLocal()
+    try:
+        red = Acc(user_id=UID, name="汇丰红卡P1c", type=AccountType.credit_card,
+                  default_currency="HKD")   # no number — the statement's must match nothing
+        db.add(red)
+        db.commit()
+    finally:
+        db.close()
+
+    entries = [{"trade_date": "2026-09-28", "raw_amount": "100.00",
+                "col_direction": "expense", "currency": "HKD",
+                "merchant": "P1C SHOP", "kind": "purchase"}]
+    _patch(monkeypatch, llm=_bank_llm(entries, number="9999000000007777"))
+    try:
+        first = await parse_statement_node(_state(tmp_path))
+        q = first["pending_interrupt_reason"]
+        assert "是哪个账户的" in q and "汇丰红卡P1c" in q
+
+        async def _l2(text, items, kind):
+            # realistic contract: keyed by the target's MENU ordinal, not 1
+            return {items.index("汇丰红卡P1c") + 1: "汇丰红卡P1c"}
+        monkeypatch.setattr(stmt_mod, "_normalize_answers_llm", _l2)
+
+        resume = _state(tmp_path, text="就用那张红色的汇丰卡")
+        resume.update({"asked_count": 1, "hitl_data": first["preliminary_data"],
+                       "pending_question": q})
+        r = await parse_statement_node(resume)
+        report = r.get("pending_interrupt_reason") or r.get("reply", "")
+        assert "汇丰红卡P1c" in report            # resolved, report rendered
+        assert "疑似漏记 1 笔" in report or "P1C SHOP" in report
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Acc).filter(Acc.user_id == UID, Acc.name == "汇丰红卡P1c").delete()
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.merchant == "P1C SHOP").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_account_note_prose_first_run_via_llm(monkeypatch, tmp_path, seeded_account):
+    """A prose attachment note on the FIRST upload（「对一下这张，应该是
+    红色的汇丰卡」）— the first-run hint branch gets the same L2 pass."""
+    from app.models.account import Account as Acc2
+    db = SessionLocal()
+    try:
+        db.add(Acc2(user_id=UID, name="汇丰红注P1c", type=AccountType.credit_card,
+                    default_currency="HKD"))
+        db.commit()
+    finally:
+        db.close()
+
+    entries = [{"trade_date": "2026-09-28", "raw_amount": "100.00",
+                "col_direction": "expense", "currency": "HKD",
+                "merchant": "P1C NOTE SHOP", "kind": "purchase"}]
+    _patch(monkeypatch, llm=_bank_llm(entries, number="9999000000007777"))
+
+    async def _l2(text, items, kind):
+        return {items.index("汇丰红注P1c") + 1: "汇丰红注P1c"}
+    monkeypatch.setattr(stmt_mod, "_normalize_answers_llm", _l2)
+    try:
+        r = await parse_statement_node(_state(tmp_path, text="对一下这张，应该是红色的汇丰卡"))
+        out = r.get("pending_interrupt_reason") or r.get("reply", "")
+        assert "汇丰红注P1c" in out                  # note resolved, no account ask
+        assert "是哪个账户的" not in out
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID,
+                                     Account.name == "汇丰红注P1c").delete()
+            db.query(Transaction).filter(Transaction.user_id == UID,
+                                         Transaction.merchant == "P1C NOTE SHOP").delete()
+            db.commit()
+        finally:
+            db.close()
+
+
+async def test_ledger_round_prose_answer_via_llm(monkeypatch, tmp_path, seeded_account):
+    """「就记到默认那本好了」at the ledger round — the L2 pass lands the
+    name the deterministic resolver missed (P1c)."""
+    db = SessionLocal()
+    try:
+        from app.models.account import Account as AccUsd
+        db.add(AccUsd(user_id=UID, name="美元户P1c", type=AccountType.bank,
+                      default_currency="USD", number="5289 0000 0000 0001"))
+        db.commit()
+    finally:
+        db.close()
+    entries = [{"trade_date": "2026-08-24", "raw_amount": "40,232",
+                "col_direction": "income", "currency": "USD",
+                "merchant": "纯入账P1c", "kind": "other"}]
+    _patch(monkeypatch, llm=_bank_llm(entries, number="5289000000000001"))
+    try:
+        first = await parse_statement_node(_state(tmp_path))
+        q = first["pending_interrupt_reason"]
+        assert "USD" in q and "记到哪个账本" in q          # no USD ledger → ask
+
+        async def _l2(text, items, kind):
+            assert "TestLedger" in items and kind == "ledger"
+            return {items.index("TestLedger") + 1: "TestLedger"}
+        monkeypatch.setattr(stmt_mod, "_normalize_answers_llm", _l2)
+
+        resume = _state(tmp_path, text="就记到默认那本好了")
+        resume.update({"asked_count": 1, "hitl_data": first["preliminary_data"],
+                       "pending_question": q})
+        r = await parse_statement_node(resume)
+        assert r["preliminary_data"]["ledgers"]["USD"] is not None
+        assert [m["merchant"] for m in r["preliminary_data"]["missing"]] == ["纯入账P1c"]
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(Account).filter(Account.user_id == UID,
+                                     Account.name == "美元户P1c").delete()
+            db.commit()
+        finally:
+            db.close()
+        _cleanup_txns()

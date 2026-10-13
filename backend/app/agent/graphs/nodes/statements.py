@@ -25,6 +25,7 @@ from app.agent.graphs.nodes.ledger_import import (
     TABULAR_IMPORT_EXTS,
     _action_ops_to_parsed,
     _normalize_action_ops,
+    _normalize_answers_llm,
     import_ledger_node,
 )
 from app.agent.tools.transactions_tools import (
@@ -160,6 +161,13 @@ def _orphan_entries(entries, accounts_by_currency: dict[str, Account]) -> list:
     listed as un-reconciled, never recorded (no account would be right)."""
     covered = set(accounts_by_currency)
     return [e for e in entries if e.currency and e.currency not in covered and not e.suspect]
+
+
+def _sole_llm_name(l2: dict) -> str | None:
+    """Single L2 answer → its name. The normalizer keys by menu ordinal
+    (the target's position in the candidate list), not by 1 — and zero or
+    several answers are ambiguous for a single-name question → None."""
+    return next(iter(l2.values())) if len(l2) == 1 else None
 
 
 def _resolve_statement_accounts(
@@ -679,6 +687,18 @@ async def parse_statement_node(state: dict) -> dict:
     try:
         if stage == "account":
             answered = _resolve_account(db, user_note, state.get("user_id"))[0]
+            if answered is None and user_note:
+                # prose answer（「就用那张红色的汇丰卡」）— one L2 pass onto
+                # an account name; a miss keeps the re-ask/give-up path
+                l2 = await _normalize_answers_llm(
+                    user_note,
+                    [a.name for a in db.query(Account).filter(
+                        Account.user_id == state.get("user_id"),
+                        Account.off_book.is_(False)).all()],
+                    "account")
+                sole = _sole_llm_name(l2)
+                if sole:
+                    answered = _resolve_account(db, sole, state.get("user_id"))[0]
             if answered is None:
                 # runtime bumps asked_count again on each save — threshold 3
                 # leaves two real attempts before giving up
@@ -709,6 +729,19 @@ async def parse_statement_node(state: dict) -> dict:
         else:
             note_hint = user_note if stage != "password" else ""   # the password is never a hint
             resolution = _resolve_statement_accounts(db, state.get("user_id"), normalized, note_hint)
+            if "pending_interrupt_reason" in resolution and note_hint:
+                # prose hint the resolver can't match（「就用那张红色的汇丰卡」）—
+                # one L2 pass onto an account name; a miss just re-asks
+                l2 = await _normalize_answers_llm(
+                    note_hint,
+                    [a.name for a in db.query(Account).filter(
+                        Account.user_id == state.get("user_id"),
+                        Account.off_book.is_(False)).all()],
+                    "account")
+                sole = _sole_llm_name(l2)
+                if sole:
+                    resolution = _resolve_statement_accounts(
+                        db, state.get("user_id"), normalized, sole)
             if "pending_interrupt_reason" in resolution or "reply" in resolution:
                 if "reply" in resolution:
                     return resolution
@@ -744,6 +777,19 @@ async def parse_statement_node(state: dict) -> dict:
             pending = stage_carry.get("pending_currency")
             answered = _ledger_answer_or_rescan(
                 db, state.get("user_id"), user_note, pending)
+            if answered is None and user_note:
+                # prose ledger answer（「记到港币那本好了」）— one L2 pass onto
+                # a ledger name; a miss falls through to the re-ask/give-up
+                l2 = await _normalize_answers_llm(
+                    user_note,
+                    [l.name for l in db.query(Ledger).filter(
+                        Ledger.owner_id == state.get("user_id")).all()],
+                    "ledger")
+                sole = _sole_llm_name(l2)
+                if sole:
+                    answered = db.query(Ledger).filter(
+                        Ledger.owner_id == state.get("user_id"),
+                        func_lower_name(sole)).first()
             ledgers = dict(stage_carry.get("ledgers") or {})
             if answered is not None and pending:
                 ledgers[pending] = answered.id

@@ -46,7 +46,7 @@
 
 ## 2. P1（系统杠杆）：声明式动作路由
 
-**进度：P1a ✅ P1b ✅（2026-10-12，待 commit）——动作轮（import + statements）已并入 op 契约（record/fix/fill/ignore/remap），纠正正则退化为 remap 快路径；非分块报告 payload 自包含修复（remap redo 不再整轮重解析）；eval_phrasing 扩到 17 例（含动作轮 6 例），ds-flash 基线 17/17。1c 未动** —— L2 契约已升级为 op 列表
+**进度：P1a ✅ P1b ✅（2026-10-12，待 commit）——动作轮（import + statements）已并入 op 契约（record/fix/fill/ignore/remap），纠正正则退化为 remap 快路径；非分块报告 payload 自包含修复（remap redo 不再整轮重解析）；eval_phrasing 扩到 17 例（含动作轮 6 例），ds-flash 基线 17/17。1c ✅（statements 账户轮/账本轮接入同一 L2：散文附言/散文回答经 `_normalize_answers_llm` 映射到账户/账本名，miss 走原重问/放弃；密码轮本身即裸文本无需接；descriptor 类统一维持 de-scope）** —— L2 契约已升级为 op 列表
 （`_OPS_BY_KIND` 菜单 + `_validated_norm_ops` 校验 + 旧 schema 兼容，
 applier 零改动零风险），`scripts/eval_phrasing.py` 语料门禁落地。
 
