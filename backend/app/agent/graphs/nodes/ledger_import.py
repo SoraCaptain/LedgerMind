@@ -761,6 +761,19 @@ async def import_ledger_node(state: dict) -> dict:
         except TabularImportError as exc:
             return {"reply": str(exc), "intent": "parse_statement"}
         result.source_note = source_note   # 附言 first-round only (range parse is P6)
+        # the note's month range gates every mapping stage, not just the
+        # chunk walk — out-of-range labels never reach the account ask
+        span0 = (result.statement.period_start, result.statement.period_end)
+        if span0[0] and span0[1]:
+            note_months, _err = parse_month_range(source_note, span0)
+            if note_months:
+                result.statement = _filter_statement_months(
+                    result.statement, note_months)
+                if not result.statement.entries and not result.statement.excluded:
+                    rng = note_months[0] if len(note_months) == 1 \
+                        else f"{note_months[0]}~{note_months[-1]}"
+                    return {"reply": f"附言指定的 {rng} 在文件里没有交易记录。",
+                            "intent": "parse_statement"}
 
     statement = result.statement
     if not statement.entries and not statement.excluded:

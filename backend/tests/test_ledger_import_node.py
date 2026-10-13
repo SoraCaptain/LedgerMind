@@ -1910,6 +1910,85 @@ async def test_small_file_range_filter(clean_db, tmp_path, monkeypatch):
     assert "50" in rep and "40" not in rep.split("补记")[0]
 
 
+async def test_note_month_range_scopes_account_ask(clean_db, tmp_path):
+    """附言带了月份范围时，账户检查只看范围内的行：范围外才有的标签
+    （零钱，9 月）不进账户问询，范围内标签的笔数也只数范围内的行。"""
+    aug_card = [46237.5, "商户消费", "株式会社ＮＡＡ", "CHANEL", "支出", 906.96,
+                "招商银行储蓄卡(7211)", "支付成功", "4200003225202600803", "/", "/"]
+    path = _wechat_file(tmp_path, [aug_card, CARD, MATCHED])   # 8月/10月/9月(零钱)
+
+    r = await _run(path, text="只对10月")
+    ask = r["pending_interrupt_reason"]
+    assert "有 1 个支付账户还没对上" in ask
+    assert "招商银行储蓄卡(7211) —— 1 笔" in ask      # only the Oct row counts
+    assert "零钱" not in ask and "2 笔" not in ask
+
+    r2 = await import_ledger_node(_resume(path, r["preliminary_data"], "1=新建"))
+    done = await _settle_ledger(path, r2)
+    rep = done["pending_interrupt_reason"]
+    assert "· 2026-10 块（1/1，1 笔）" in rep        # narrowed single-month block
+    assert "2026-08" not in rep and "零钱" not in rep
+
+
+async def test_note_scope_with_month_range_checks_in_range_rows(
+        clean_db, tmp_path):
+    """账户范围附言叠加月份范围（只导入招行的10月记录）：范围检查在
+    过滤后的行上进行——8 月的招行行不进对账，零钱 label 根本不出现。"""
+    acc_card = _mk_account("招行", number="6225 0000 0000 7211")
+    _mk_account("零钱", atype=AccountType.wechat)
+    aug_card = [46237.5, "商户消费", "株式会社ＮＡＡ", "CHANEL", "支出", 906.96,
+                "招商银行储蓄卡(7211)", "支付成功", "4200003225202600803", "/", "/"]
+    path = _wechat_file(tmp_path, [aug_card, CARD, MATCHED])
+
+    r = await _settle_ledger(path, await _run(path, text="只导入招行的10月记录"))
+    reason = r.get("pending_interrupt_reason") or r.get("reply") or ""
+    assert "已按附言仅导入：招行" in reason
+    assert "还没对上" not in reason                      # 7211 auto-maps via last-4
+    assert "已跳过账户" not in reason                    # 零钱 row filtered out entirely
+    assert "疑似漏记 1 笔" in reason                     # Oct card row only
+    assert "2026-08" not in reason
+
+
+async def test_note_month_range_no_rows_replies(clean_db, tmp_path):
+    """跨度包含该月但一行都没有（8 月与 10 月夹着的 9 月）→ 直接告知，
+    不带着空集走完映射/对账。"""
+    aug_card = [46237.5, "商户消费", "株式会社ＮＡＡ", "CHANEL", "支出", 906.96,
+                "招商银行储蓄卡(7211)", "支付成功", "4200003225202600803", "/", "/"]
+    path = _wechat_file(tmp_path, [aug_card, CARD])      # 2026-08-03 ~ 2026-10-05
+
+    r = await _run(path, text="只对9月")
+    assert "附言指定的 2026-09 在文件里没有交易记录" in r.get("reply", "")
+    assert "pending_interrupt_reason" not in r
+
+
+async def test_note_month_range_scopes_category_proposals(
+        clean_db, tmp_path, monkeypatch):
+    """分类映射同样只看范围内的行：只有 8 月才出现的源分类（水果）
+    不进建议清单，范围内分类的笔数也只数范围内的行。"""
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: _cat_llm())
+    _mk_category("餐饮")
+    _mk_account("八达通 w")
+    p = tmp_path / "cr.csv"
+    p.write_text(
+        "时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+        "2026-08-15 10:00:00,20.0,支出,水果,八达通 w,人民币,人民币," "\n"
+        "2026-09-01 10:00:00,17.1,支出,蔬菜,八达通 w,人民币,人民币," "\n"
+        "2026-09-02 10:00:00,18.2,支出,蔬菜,八达通 w,人民币,人民币," "\n",
+        encoding="utf-8")
+
+    r = await _run(str(p), text="只对9月")
+    ask = r["pending_interrupt_reason"]
+    assert "建议的分类映射" in ask
+    assert "蔬菜 → 餐饮（2 笔）" in ask       # in-range rows only
+    assert "水果" not in ask                  # out-of-range source category absent
+
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
+    rep = r["pending_interrupt_reason"]
+    assert "疑似漏记 2 笔" in rep
+    assert "2026-08" not in rep and "水果" not in rep
+
+
 async def test_nav_month_jump_and_invalid(clean_db, tmp_path, monkeypatch):
     path, _ = _chunked_env(clean_db, tmp_path, monkeypatch, {
         "2026-05": [10, 11], "2026-06": [20, 21], "2026-07": [30, 31]})
