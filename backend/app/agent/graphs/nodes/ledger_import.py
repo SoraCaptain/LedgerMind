@@ -1071,6 +1071,107 @@ def _annotate_note_scope(ask: dict, result) -> dict:
     return ask
 
 
+_PAGE_NAV_STEPS = {"下页": 1, "下一页": 1, "上页": -1, "上一页": -1}
+_PAGE_NAV_LAST = ("末页", "尾页")
+_PAGE_JUMP_RE = re.compile(r"^第(\d+)页$")
+
+
+def _missing_pages(missing: list) -> int:
+    """Page count for a missing list at the configured page size."""
+    size = max(1, agent_settings.import_page_size)
+    return max(1, -(-len(missing) // size))
+
+
+def _missing_page_lines(missing: list[dict], page: int | None = None) -> tuple[list[str], int, int]:
+    """One page of the missing list — global 1-based indices, so replies
+    composed on any page（「1 3-5」/「本页全补」展开）address the same payload.
+    An empty list renders nothing (a fixes-only park must not show a
+    "漏记 0 笔" header)."""
+    if not missing:
+        return [], 1, 1
+    size = max(1, agent_settings.import_page_size)
+    pages = _missing_pages(missing)
+    page = min(max(1, page or 1), pages)
+    lo, hi = (page - 1) * size, min(page * size, len(missing))
+    if pages > 1:
+        lines = [f"🕳 疑似漏记 {len(missing)} 笔（序号 1-{len(missing)}）· 第 {page}/{pages} 页："]
+    else:
+        lines = [f"🕳 疑似漏记 {len(missing)} 笔（序号 1-{len(missing)}）："]
+    for i in range(lo, hi):
+        it = missing[i]
+        d = it.get("date")
+        when = d[5:10] if d else "?"
+        lines.append(f"  {i + 1}. {when} {it.get('line') or '(无商户)'} "
+                     f"{it.get('amount')} {it.get('currency') or '?'}"
+                     + (f" → {it['account_name']}" if it.get("account_name") else ""))
+    if pages > 1:
+        bits = []
+        if page < pages:
+            bits.append(f"「下页」看 {hi + 1}-{min(hi + size, len(missing))}")
+        if page > 1:
+            bits.append("「上页」回看")
+        lines.append("  …" + "，".join(bits) + "（或「补YYYY-MM」按月批量）")
+    return lines, page, pages
+
+
+def _page_nav_request(text: str, payload: dict) -> int | None:
+    """A solo navigation token → requested page; None for anything else
+    (actions, remaps, prose). Trailing sentence punctuation is tolerated
+    (「下页。」via the gate path). Step words floor at 1; caller clamps."""
+    text = (text or "").strip().rstrip("。！？!?,，、")
+    cur = payload.get("page") or 1
+    if text in _PAGE_NAV_STEPS:
+        return max(1, cur + _PAGE_NAV_STEPS[text])
+    if text == "首页":
+        return 1
+    if text in _PAGE_NAV_LAST:
+        return _missing_pages(payload.get("missing") or [])
+    m = _PAGE_JUMP_RE.match(text)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _page_options(page: int, pages: int) -> list[dict]:
+    """Quick-action buttons for a parked import_actions round."""
+    opts = []
+    if pages > 1:
+        opts.append({"label": "本页全补", "value": "本页全补"})
+        if page > 1:
+            opts.append({"label": "上页", "value": "上页"})
+        if page < pages:
+            opts.append({"label": "下页", "value": "下页"})
+    opts += [{"label": "全部补记", "value": "全部补记"}, {"label": "忽略", "value": "忽略"}]
+    return opts
+
+
+def _repark_page(payload: dict, requested: int, asked: int) -> dict:
+    """Re-display the parked report at another page — same payload, page
+    cursor moved. Navigation is not an ask round: asked passes through."""
+    missing = payload.get("missing") or []
+    page_lines, page, pages = _missing_page_lines(missing, requested)
+    notes = []
+    if requested != page:
+        notes.append(f"只有 {pages} 页——已显示第 {page} 页。")
+    elif page == (payload.get("page") or 1):
+        notes.append(f"已在第 {page}/{pages} 页。")
+    body = list(page_lines)
+    pending_keys = [f["key"] for f in payload.get("fixes") or []] + \
+        [f["key"] for f in payload.get("fills") or []]
+    if pending_keys:
+        body.append("✏️ 仍可操作：" + "、".join(pending_keys) + "（「改A」「删B」「填C」）")
+    body.append("继续回复操作（序号/区间/本页全补/全部补记/补YYYY-MM），或「忽略」。")
+    walked = dict(payload)
+    walked["page"] = page
+    return {
+        "intent": "parse_statement",
+        "asked_count": asked,
+        "preliminary_data": walked,
+        "pending_interrupt_reason": "\n".join(notes + body),
+        "interrupt_payload": {"options": _page_options(page, pages)},
+    }
+
+
 def _report_and_park(db, uid, result, account_map, skipped_labels, created_labels,
                      mapped_provenance, ledgers, asked, category_map,
                      source_ledger_map, skipped_ledgers, created_ledgers,
@@ -1126,7 +1227,6 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         return ledgers_by_cur.get((e.currency or "").upper()) or \
             db.get(Ledger, ledgers.get(e.currency))
 
-    limit = agent_settings.import_detail_limit
     source_name = "微信账单" if statement.doc_type == "wechat_bill" else "账单文件"
     head = f"📥 {source_name}导入对账"
     if chunk_key is not None and chunk_ctx:
@@ -1228,40 +1328,32 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
                      "、".join(f"{c['key']}(#{c['txn_id']})" for c in fills))
 
     payload_missing = []
-    if actionable_missing:
-        lines.append(f"🕳 疑似漏记 {len(actionable_missing)} 笔（序号 1-{len(actionable_missing)}）：")
-        shown = actionable_missing[:limit]
-        for i, e in enumerate(shown, 1):
-            acc = acc_by_id.get(account_map.get(labels_of(e)) or -1)
-            lines.append(f"  {i}. {e.date.strftime('%m-%d')} {entry_label(e, '(无商户)')} "
-                         f"{e.amount} {e.currency or '?'}"
-                         + (f" → {acc.name}" if acc else ""))
-        if len(actionable_missing) > limit:
-            by_month: dict[str, list] = {}
-            for e in actionable_missing[limit:]:
-                k = f"{e.currency or '?'} {e.date.strftime('%Y-%m')}" if e.date else "无日期"
-                by_month.setdefault(k, []).append(e)
-            summary = "、".join(
-                f"{k} {len(v)} 笔" for k, v in sorted(by_month.items()))
-            lines.append(f"  …其余 {len(actionable_missing) - limit} 笔：{summary}（可「补YYYY-MM」按月补记）")
-        for e in actionable_missing:
-            lg = _ledger_of(e)
-            payload_missing.append({
-                "type": e.type, "amount": str(e.amount), "currency": e.currency,
-                "date": e.date.isoformat() if e.date else None,
-                "txn_dt": e.raw.get("txn_dt"), "merchant": e.merchant,
-                "title": e.raw.get("title"), "notes": e.notes or "",
-                "ref": e.raw.get("ref"), "label": labels_of(e),
-                "category": e.raw.get("category"),
-                "category_target_name": (
-                    cat_by_id[category_map[e.raw.get("category")]].name
-                    if e.raw.get("category") in category_map
-                    and category_map[e.raw.get("category")] in cat_by_id else None),
-                "source_ledger": e.raw.get("ledger"),
-                "account_id": account_map.get(labels_of(e)),
-                "ledger_id": lg.id if lg else None,
-                "ledger_currency": lg.currency if lg else None,
-            })
+    for e in actionable_missing:
+        acc = acc_by_id.get(account_map.get(labels_of(e)) or -1)
+        lg = _ledger_of(e)
+        payload_missing.append({
+            "type": e.type, "amount": str(e.amount), "currency": e.currency,
+            "date": e.date.isoformat() if e.date else None,
+            "txn_dt": e.raw.get("txn_dt"), "merchant": e.merchant,
+            "title": e.raw.get("title"), "notes": e.notes or "",
+            "ref": e.raw.get("ref"), "label": labels_of(e),
+            "category": e.raw.get("category"),
+            "category_target_name": (
+                cat_by_id[category_map[e.raw.get("category")]].name
+                if e.raw.get("category") in category_map
+                and category_map[e.raw.get("category")] in cat_by_id else None),
+            "source_ledger": e.raw.get("ledger"),
+            "account_id": account_map.get(labels_of(e)),
+            "account_name": acc.name if acc else None,
+            "ledger_id": lg.id if lg else None,
+            "ledger_currency": lg.currency if lg else None,
+            "line": entry_label(e, "(无商户)"),
+        })
+    missing_pages = 1
+    page = 1
+    if payload_missing:
+        page_lines, page, missing_pages = _missing_page_lines(payload_missing)
+        lines.extend(page_lines)
 
     if statement.excluded:
         lines.append(f"⚠️ 中性交易 {len(statement.excluded)} 笔（充值/提现/还款等转账语义，暂不自动处理）：")
@@ -1289,8 +1381,12 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         lines.append("本次对账完成，无需补记。可删除原文件消息以清理文件。")
         return {"reply": "\n".join(lines), "intent": "parse_statement"}
 
-    lines.append("回复：「1 3-5」补记；「改A」「删B」「填C」；「全部补记」；"
-                 "「补YYYY-MM」按月补；或「忽略」")
+    if missing_pages > 1:
+        lines.append("回复：「1 3-5」补记；「本页全补」；「改A」「删B」「填C」；"
+                     "「全部补记」；「补YYYY-MM」按月补；「下页」翻看；或「忽略」")
+    else:
+        lines.append("回复：「1 3-5」补记；「改A」「删B」「填C」；「全部补记」；"
+                     "「补YYYY-MM」按月补；或「忽略」")
     payload = {
         # distinct from the PDF round's "actions": parse_statement_node
         # dispatches on it BEFORE the extension routing, and the import
@@ -1303,6 +1399,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         "category_proposals": [],   # consumed: don't rebuild on re-entry
         "ledgers": dict(ledgers),
         "missing": payload_missing, "fixes": fixes, "fills": fills,
+        "page": page,
         # the redo path (mid-walk remap → flow re-run) resumes from this
         # payload — without parse_result and the mapping state a non-chunked
         # redo would re-parse the file and re-ask settled questions
@@ -1325,10 +1422,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         "asked_count": asked + 1,
         "preliminary_data": payload,
         "pending_interrupt_reason": "\n".join(lines),
-        "interrupt_payload": {"options": [
-            {"label": "全部补记", "value": "全部补记"},
-            {"label": "忽略", "value": "忽略"},
-        ]},
+        "interrupt_payload": {"options": _page_options(1, missing_pages)},
     }
 
 
@@ -1479,13 +1573,24 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
 
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
+    text = (state.get("text") or "").strip()
+    requested = _page_nav_request(text, payload)
+    if requested is not None:
+        return _repark_page(payload, requested, asked)
     correction = await _try_account_correction(state, payload)
     if correction is not None:
         return correction
     missing = payload.get("missing") or []
+    # 本页全补 expands to the current page's global index range — composes
+    # with the rest of the action grammar（「本页全补 改A」）
+    if missing and re.search(r"(?:^|\s)本页全补(?=\s|$)", text):
+        size = max(1, agent_settings.import_page_size)
+        page = payload.get("page") or 1
+        lo, hi = (page - 1) * size + 1, min(page * size, len(missing))
+        text = re.sub(r"(?:^|\s)本页全补(?=\s|$)", f" {lo}-{hi} ", text).strip()
     fixes = {f["key"]: f for f in payload.get("fixes") or []}
     fills = {f["key"]: f for f in payload.get("fills") or []}
-    parsed = _parse_month_actions(state.get("text") or "", payload)
+    parsed = _parse_month_actions(text, payload)
     if not any((parsed["missing"], parsed["fixes"], parsed["fills"])) and not parsed["ignore"]:
         # L2 op fallback for free-text replies（「把1到3笔都记上」「wechat 弄成 WechatHK」）
         ops = await _normalize_action_ops(state.get("text") or "", payload)
@@ -1519,11 +1624,9 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         return {
             "intent": "parse_statement", "asked_count": asked + 1,
             "preliminary_data": payload,
-            "pending_interrupt_reason": "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「补YYYY-MM」按月、「改A」修正、「删B」删重复、「填C」补商户，或「忽略」。",
-            "interrupt_payload": {"options": [
-                {"label": "全部补记", "value": "全部补记"},
-                {"label": "忽略", "value": "忽略"},
-            ]},
+            "pending_interrupt_reason": "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「本页全补」、「下页」翻看、「补YYYY-MM」按月、「改A」修正、「删B」删重复、「填C」补商户，或「忽略」。",
+            "interrupt_payload": {"options": _page_options(payload.get("page") or 1,
+                                                             _missing_pages(missing))},
         }
 
     for key, verb in parsed["fixes"].items():
@@ -1583,7 +1686,9 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
                     errors.append(f"第 {idx} 笔历史汇率不可得，未补记（留在漏记清单）")
                     continue
                 tx = _record_missing(db, item, uid, payload.get("category_map"), rate)
-                recorded.append(f"#{tx.id} {item.get('merchant') or item.get('title') or ''}")
+                label = (item.get("merchant") or item.get("title")
+                         or item.get("category") or "")
+                recorded.append(f"#{tx.id} {label}")
                 done_missing.add(idx)
             if recorded:
                 cat_map = payload.get("category_map") or {}
@@ -1662,12 +1767,11 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
 
     parts = []
     if remaining_missing:
-        parts.append(f"漏记 {len(remaining_missing)} 笔（序号 1-{len(remaining_missing)}）")
+        parts.append(f"漏记 {len(remaining_missing)} 笔")
     if remaining_fixes:
         parts.append("修正 " + "、".join(f["key"] for f in remaining_fixes))
     if remaining_fills:
         parts.append("补商户 " + "、".join(f["key"] for f in remaining_fills))
-    reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
     walked = dict(payload)
     stats_now = dict(payload.get("chunk_stats") or {})
     stats_now["recorded"] = stats_now.get("recorded", 0) + len(done_missing)
@@ -1689,15 +1793,20 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         if payload.get(k) is not None:
             repark[k] = payload[k]
     repark["chunk_stats"] = stats_now
+    page, pages = 1, 1
+    if remaining_missing:
+        page_lines, page, pages = _missing_page_lines(remaining_missing, payload.get("page") or 1)
+        repark["page"] = page
+        reply += "\n剩余可操作：" + "；".join(parts) + "：\n" + "\n".join(page_lines)
+        reply += "\n继续回复，或「忽略」。"
+    else:
+        reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
     return {
         "intent": "parse_statement",
         "asked_count": asked + 1,
         "preliminary_data": repark,
         "pending_interrupt_reason": reply,
-        "interrupt_payload": {"options": [
-            {"label": "全部补记", "value": "全部补记"},
-            {"label": "忽略", "value": "忽略"},
-        ]},
+        "interrupt_payload": {"options": _page_options(page, pages)},
     }
 
 

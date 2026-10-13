@@ -216,11 +216,10 @@ async def test_month_action_records_only_that_month(clean_db, tmp_path):
         db.close()
 
 
-async def test_report_tail_summary_counts_only_hidden_items(clean_db, tmp_path, monkeypatch):
-    # regression (chat 2026-10-13 msg 994): the …其余 N 笔 summary grouped ALL
-    # missing entries (13+77=90 under a “其余 40 笔” header) instead of the
-    # hidden tail beyond the detail limit
-    monkeypatch.setattr(li_mod.agent_settings, "import_detail_limit", 2)
+async def test_report_pages_missing_details(clean_db, tmp_path, monkeypatch):
+    # 5 missing, page size 2 → 3 pages; page 1 shows global 1-2 + nav footer.
+    # Replaces the old cap-then-summarize rendering（chat 994 的尾部黑箱）
+    monkeypatch.setattr(li_mod.agent_settings, "import_page_size", 2)
     _mk_account("零钱", atype=AccountType.wechat)
     rows = [[46300.5 - i * 0.1, "商户消费", f"店{i}", "东西", "支出", 10.0 + i,
              "零钱", "支付成功", f"42000032252026100{i:02d}", "/", "/"]
@@ -228,8 +227,78 @@ async def test_report_tail_summary_counts_only_hidden_items(clean_db, tmp_path, 
     path = _wechat_file(tmp_path, rows)
     r = await _settle_ledger(path, await _run(path))
     reason = r["pending_interrupt_reason"]
-    assert "疑似漏记 5 笔" in reason
-    assert "…其余 3 笔：CNY 2026-10 3 笔" in reason
+    assert "疑似漏记 5 笔（序号 1-5）· 第 1/3 页：" in reason
+    assert "  1. 10-05 店0" in reason and "  2. 10-05 店1" in reason
+    assert "店2" not in reason                      # later pages stay invisible
+    assert "「下页」看 3-4" in reason
+    assert "…其余" not in reason                    # tail is no longer a dead end
+    assert "本页全补" in reason                      # footer advertises it
+    parked = r["preliminary_data"]
+    assert parked["page"] == 1 and len(parked["missing"]) == 5
+    assert [o["value"] for o in r["interrupt_payload"]["options"]] == \
+        ["本页全补", "下页", "全部补记", "忽略"]
+
+
+async def test_page_navigation_walks_pages(clean_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(li_mod.agent_settings, "import_page_size", 2)
+    _mk_account("零钱", atype=AccountType.wechat)
+    rows = [[46300.5 - i * 0.1, "商户消费", f"店{i}", "东西", "支出", 10.0 + i,
+             "零钱", "支付成功", f"42000032252026100{i:02d}", "/", "/"]
+            for i in range(5)]
+    path = _wechat_file(tmp_path, rows)
+    r = await _settle_ledger(path, await _run(path))
+    parked = r["preliminary_data"]
+
+    r2 = await import_ledger_node(_resume(path, parked, "下页"))
+    reason2 = r2["pending_interrupt_reason"]
+    assert "第 2/3 页" in reason2
+    assert "  3. 10-05 店2" in reason2 and "  4. 10-05 店3" in reason2
+    assert "店4" not in reason2 and "店0" not in reason2
+    assert r2["preliminary_data"]["page"] == 2
+    assert r2["asked_count"] == 2           # navigation is not an ask round
+
+    r3 = await import_ledger_node(_resume(path, r2["preliminary_data"], "上页"))
+    assert "第 1/3 页" in r3["pending_interrupt_reason"]
+    assert "店0" in r3["pending_interrupt_reason"]
+
+    r4 = await import_ledger_node(_resume(path, parked, "第3页"))
+    assert "  5. 10-05 店4" in r4["pending_interrupt_reason"]
+    assert r4["preliminary_data"]["page"] == 3
+
+    # over-jump clamps; a no-op step notes instead of paging
+    r5 = await import_ledger_node(_resume(path, parked, "第99页"))
+    assert "只有 3 页——已显示第 3 页" in r5["pending_interrupt_reason"]
+    r6 = await import_ledger_node(_resume(path, r4["preliminary_data"], "下页"))
+    assert "只有 3 页——已显示第 3 页" in r6["pending_interrupt_reason"]
+    r7 = await import_ledger_node(_resume(path, parked, "上页"))
+    assert "已在第 1/3 页" in r7["pending_interrupt_reason"]
+
+
+async def test_this_page_record_expands_to_page_range(clean_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(li_mod.agent_settings, "import_page_size", 2)
+    _mk_account("零钱", atype=AccountType.wechat)
+    rows = [[46300.5 - i * 0.1, "商户消费", f"店{i}", "东西", "支出", 10.0 + i,
+             "零钱", "支付成功", f"42000032252026100{i:02d}", "/", "/"]
+            for i in range(5)]
+    path = _wechat_file(tmp_path, rows)
+    r = await _settle_ledger(path, await _run(path))
+    parked = r["preliminary_data"]
+
+    r2 = await import_ledger_node(_resume(path, parked, "下页"))   # page 2 → 店2/店3
+    r3 = await import_ledger_node(_resume(path, r2["preliminary_data"], "本页全补"))
+    reason3 = r3["pending_interrupt_reason"]
+    assert "已补记 2 笔" in reason3
+    assert "剩余可操作：漏记 3 笔" in reason3
+    assert "第 2/2 页" in reason3                      # clamped page of the remainder
+
+    db = SessionLocal()
+    try:
+        names = {t.merchant for t in db.query(Transaction).filter(
+            Transaction.user_id == UID,
+            Transaction.notes.like("导入对账补记%")).all()}
+        assert names == {"店2", "店3"}                 # exactly the page's entries
+    finally:
+        db.close()
 
 
 async def test_record_missing_stores_wall_clock_as_naive_utc(clean_db):
@@ -2080,3 +2149,33 @@ async def test_free_text_remap_via_llm_ops(clean_db, tmp_path, monkeypatch):
         db.commit()
     finally:
         db.close()
+
+
+async def test_nav_on_fixes_only_park_renders_no_zero_header():
+    # a park can carry fixes without missing; nav into it must not print
+    # a "疑似漏记 0 笔" header (regression: review nit on empty pages)
+    payload = {"stage": "import_actions", "source": None, "page": 1,
+               "missing": [],
+               "fixes": [{"key": "A", "kind": "amount", "txn_id": 1,
+                          "fix": {"original_amount": "5"}, "detail": "金额差 1"}],
+               "fills": []}
+    r = await import_ledger_node({
+        "user_id": UID, "text": "下页", "asked_count": 1,
+        "pending_question": "上一条追问", "hitl_data": payload,
+    })
+    reason = r["pending_interrupt_reason"]
+    assert "疑似漏记 0 笔" not in reason
+    assert "仍可操作：A" in reason
+
+
+def test_page_nav_tolerates_trailing_punctuation():
+    from app.agent.graphs.classifier import _statement_answer_shaped
+
+    assert li_mod._missing_page_lines([]) == ([], 1, 1)
+    two_pages = {"page": 1, "missing": [{"date": "2026-08-01"}, {"date": "2026-08-02"}]}
+    assert li_mod._page_nav_request("下页。", two_pages) == 2
+    assert li_mod._page_nav_request("第2页！", two_pages) == 2
+    assert li_mod._page_nav_request("下页", two_pages) == 2
+    assert li_mod._page_nav_request("不是下页的意思", two_pages) is None
+    # the zero-LLM bypass stays strict — punctuated nav rides the gate first
+    assert not _statement_answer_shaped("下页。")

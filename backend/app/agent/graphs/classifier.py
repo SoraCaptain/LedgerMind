@@ -41,12 +41,16 @@ _STATEMENT_ANSWER_WORDS = frozenset({
     "继续", "停", "停止", "到此为止", "结束", "忽略", "忽略本次", "全部补记",
     "全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射", "跳过", "按月",
     "按季度", "用", "不用", "新建",
+    # import report paging words; the 第N页 form is matched by the token
+    # regex below, not by this set
+    "下页", "下一页", "上页", "上一页", "首页", "末页", "尾页", "本页全补",
 })
 # token shapes the import rounds parse deterministically: 序号/区间/N=答案/
 # 改A/删B/填C/补YYYY-MM/bare latin-or-digit words (passwords, card numbers,
 # English account names)
 _STATEMENT_ANSWER_TOKEN_RE = re.compile(
     r"^(?:\d+(?:[-－–—~～〜至到]\d+)?(?:[=＝:：].+)?"
+    r"|第\d+页"
     r"|[改删转][A-Z]+|填[A-Z]+|补\d{4}-\d{2}"
     r"|[A-Za-z][A-Za-z0-9_-]*|\d+)$")
 

@@ -51,7 +51,7 @@ class AgentSettings(BaseSettings):
 
     # Ledger import (CSV/Excel) — per LEDGER_IMPORT_DESIGN §10
     import_max_rows: int = 5000          # parse cap, beyond = truncated
-    import_detail_limit: int = 50         # report missing detail cap
+    import_page_size: int = 10             # missing-detail page size in import reports
     import_chunk_trigger_rows: int = 500  # above → chunked walk (P6)
     merchant_fuzzy_threshold: float = 0.6
     # wall-clock timezone of imported bills / statements (source app's device

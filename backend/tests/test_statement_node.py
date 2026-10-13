@@ -310,6 +310,22 @@ def test_statement_answer_shaped_rejects_equals_prose():
     assert _statement_answer_shaped("2 = 跳过")
 
 
+async def test_classifier_page_nav_routes_back():
+    # report paging vocabulary (下页/第N页/本页全补 + compositions) must take
+    # the zero-LLM resume bypass — the gate misjudging it would drop the walk
+    from app.agent.graphs.classifier import intent_classifier_node
+
+    for text in ("下页", "第3页", "本页全补 改A"):
+        r = await intent_classifier_node({
+            "text": text, "user_id": UID, "intent": "parse_statement",
+            "pending_question": "…回复操作…",
+            "preliminary_data": {"stage": "import_actions"},
+        })
+        assert r["intent"] == "parse_statement"
+        assert r["answers_pending"] is True
+        assert r["preliminary_data"]["stage"] == "import_actions"
+
+
 async def test_classifier_pdf_forces_statement_over_text_intent(monkeypatch):
     from app.agent.graphs import classifier as clf
 

@@ -194,7 +194,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `RECONCILE_MAX_ENTRIES` | 100 | 单份月结单条目上限 |
 | `IMPORT_MAX_ROWS` | 5000 | 表格导入解析行数上限（超出截断） |
 | `IMPORT_CHUNK_TRIGGER_ROWS` | 500 | 行数超此值 → 分块对账（按月/季逐块走） |
-| `IMPORT_DETAIL_LIMIT` | 50 | 导入报告漏记明细条数上限（超出按月汇总） |
+| `IMPORT_PAGE_SIZE` | 10 | 导入报告漏记明细每页条数（分页翻看，导航词 下页/上页/第N页/本页全补） |
 | `RECONCILE_MAX_PAGES` | 12 | 扫描版逐页 OCR 页数上限 |
 | `MERCHANT_FUZZY_THRESHOLD` | 0.6 | 记错配对的商户模糊阈值 |
 | `ANALYST_MAX_TOOL_ROUNDS` | 8 | 分析节点工具调用轮数上限（只在 LLM 持续调工具时生效，简单问题首轮即出；同参数重复调用会提前断路。首轮零工具调用却报数字 → 注入一轮纠偏追问，仍不取数则拒答防幻觉） |
