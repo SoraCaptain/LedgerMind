@@ -7,9 +7,7 @@ round. Step 5b parses the user's action reply (补记/改/删/填) from that
 payload — every data change stays confirm-gated.
 """
 
-import json
 import os
-import re
 
 import httpx
 from datetime import datetime, time, timedelta
@@ -28,12 +26,26 @@ from app.agent.graphs.nodes.ledger_import import (
     _normalize_answers_llm,
     import_ledger_node,
 )
+from app.agent.graphs.nodes.reconcile_common import (
+    _action_round_interrupt,
+    _ledger_answer_or_rescan,
+    _ledger_ask_for,
+    _letter_keys,
+    _mixed_ignore_interrupt,
+    _num_key,
+    _parse_actions,
+    _remaining_items,
+    _remaining_parts,
+    _resolve_statement_ledgers,
+    _run_fill_actions,
+    _run_fix_actions,
+    _validate_fill_keys,
+    func_lower_name,
+)
 from app.agent.tools.transactions_tools import (
     RateFetchError,
     _compute_base,
     _get_session,
-    delete_transaction,
-    update_transaction,
 )
 from app.agent.tools.vision_tools import _ocr_via_vllm
 from app.models.account import Account
@@ -151,12 +163,6 @@ def _recent_file_offer(uid) -> tuple[str, str] | None:
     return None
 
 
-def _num_key(s: str | None) -> str:
-    """Comparison key for card/account numbers: spaces AND dashes out —
-    "123-456789-001" == "123456789001" == "4557 2810…" variants."""
-    return re.sub(r"[\s-]", "", (s or "").strip().upper())
-
-
 def _orphan_entries(entries, accounts_by_currency: dict[str, Account]) -> list:
     """Statement legs whose currency has no same-number account — 换汇腿:
     listed as un-reconciled, never recorded (no account would be right)."""
@@ -246,52 +252,6 @@ def _ask_account_interrupt(accounts: list, normalized) -> dict:
 _FX_DEPOSIT_LABELS = frozenset({"DEPOSIT", "存款", "存入", "CASH DEPOSIT"})
 
 
-def func_lower_name(text: str):
-    from sqlalchemy import func
-    return func.lower(Ledger.name) == (text or "").strip().lower()
-
-
-def _ledger_answer_or_rescan(db, uid: int, note: str, pending: str | None):
-    """Ledger named by the reply; on a name miss, a unique same-currency
-    ledger created AFTER the ask (「已新建」 via the UI) — name matching
-    alone can never discover it. Ambiguous (several same-currency) stays
-    None and keeps asking."""
-    answered = db.query(Ledger).filter(Ledger.owner_id == uid,
-                                       func_lower_name(note)).first()
-    if answered is None and pending:
-        same = [lg for lg in db.query(Ledger).filter(Ledger.owner_id == uid).all()
-                if (lg.currency or "").upper() == (pending or "").upper()]
-        if len(same) == 1:
-            answered = same[0]
-    return answered
-
-
-def _ledger_ask_for(db, uid: int, currencies: list[str]):
-    """Re-ask for the first still-unresolved currency in a ledger round."""
-    if not currencies:
-        return None
-    from collections import defaultdict
-    by_cur: dict[str, list[Ledger]] = defaultdict(list)
-    for lg in db.query(Ledger).filter(Ledger.owner_id == uid).all():
-        by_cur[(lg.currency or "").upper()].append(lg)
-    cur = currencies[0]
-    lgs = by_cur.get(cur, [])
-    all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).order_by(Ledger.id).all()
-    if lgs:
-        names = "、".join(l.name for l in lgs)
-        msg = f"月结单的 {cur} 交易记到哪个账本？（有 {names}）\n回复账本名即可。"
-        options = [{"label": l.name, "value": l.name} for l in lgs[:6]]
-    else:
-        names = "、".join(l.name for l in all_ledgers[:10]) or "（无账本）"
-        msg = f"月结单的 {cur} 交易记到哪个账本？你没有 {cur} 账本（可回复任一账本名，或先去新建）。\n现有账本：{names}"
-        options = [{"label": l.name, "value": l.name} for l in all_ledgers[:6]]
-    return {
-        "intent": "parse_statement",
-        "pending_interrupt_reason": msg,
-        "interrupt_payload": {"options": options},
-    }
-
-
 def _find_fx_pairs(
     db, uid: int, normalized: NormalizedStatement, match: MatchResult,
     accounts_by_currency: dict[str, Account],
@@ -356,73 +316,9 @@ def _find_fx_pairs(
     return suggestions, consumed
 
 
-def _resolve_statement_ledgers(
-    db, uid: int, currencies: list[str],
-) -> tuple[dict[str, int], dict | None]:
-    """Ledger per statement currency, decoupled from the ACTIVE ledger.
-
-    Unique same-currency ledger wins silently; zero or several → an ask
-    interrupt for the FIRST problem currency (asked_count loop covers the
-    rest). Returns (ledgers, interrupt_or_None)."""
-    from collections import defaultdict
-
-    by_cur: dict[str, list[Ledger]] = defaultdict(list)
-    for lg in db.query(Ledger).filter(Ledger.owner_id == uid).all():
-        by_cur[(lg.currency or "").upper()].append(lg)
-
-    ledgers: dict[str, int] = {}
-    for cur in currencies:
-        lgs = by_cur.get(cur, [])
-        if len(lgs) == 1:
-            ledgers[cur] = lgs[0].id
-        elif len(lgs) > 1:
-            names = "、".join(l.name for l in lgs)
-            return ledgers, {
-                "intent": "parse_statement",
-                "pending_interrupt_reason": (
-                    f"月结单的 {cur} 交易记到哪个账本？（有 {names}）\n回复账本名即可。"
-                ),
-                "interrupt_payload": {"options": [
-                    {"label": l.name, "value": l.name} for l in lgs[:6]
-                ]},
-            }
-    missing = [c for c in currencies if c not in ledgers]
-    if missing:
-        cur = missing[0]
-        all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).order_by(Ledger.id).all()
-        names = "、".join(l.name for l in all_ledgers[:10]) or "（无账本）"
-        return ledgers, {
-            "intent": "parse_statement",
-            "pending_interrupt_reason": (
-                f"月结单的 {cur} 交易记到哪个账本？你没有 {cur} 账本（可回复任一账本名，或先去新建）。\n"
-                f"现有账本：{names}"
-            ),
-            "interrupt_payload": {"options": [
-                {"label": l.name, "value": l.name} for l in all_ledgers[:6]
-            ]},
-        }
-    return ledgers, None
-
-
 def _entry_line(entry) -> str:
     date = entry.date.isoformat() if entry.date else "?"
     return f"{date} {entry_label(entry, '未知商户')} {entry.amount} {entry.currency or '?'}"
-
-
-def _letter_keys(count: int) -> list[str]:
-    """A..Z, AA..AZ, BA.. — spreadsheet columns; a busy month's fill
-    candidates alone can exceed 26, and an exhausted pool used to crash the
-    report (StopIteration)."""
-    keys = []
-    n = 0
-    while len(keys) < count:
-        n += 1
-        s, k = "", n
-        while k:
-            k, r = divmod(k - 1, 26)
-            s = chr(65 + r) + s
-        keys.append(s)
-    return keys
 
 
 def _serialize_payload(
@@ -876,50 +772,6 @@ async def parse_statement_node(state: dict) -> dict:
     }
 
 
-_ACTION_NUM = re.compile(r"^(\d+)(?:-(\d+))?$")
-_ACTION_FIX = re.compile(r"^([改删转]?)([A-Z]+)$")
-_ACTION_FILL = re.compile(r"^填([A-Z]+)$")
-_IGNORE_WORDS = frozenset({"忽略", "忽略本次", "不用了"})
-
-
-def _parse_actions(text: str, payload: dict) -> dict:
-    """Parse the user's action reply against the parked payload.
-
-    Returns {missing: set[int], fixes: dict[key→verb], fills: set[str],
-    ignore: bool, bad: list[str]} — indices are 1-based over payload["missing"].
-    """
-    missing: set[int] = set()
-    fixes: dict[str, str] = {}
-    fills: set[str] = set()
-    bad: list[str] = []
-    ignore = False
-    total = len(payload.get("missing") or [])
-
-    tokens = re.split(r"[\s,，]+", (text or "").strip())
-    for tok in tokens:
-        if not tok:
-            continue
-        if tok in _IGNORE_WORDS:
-            ignore = True
-        elif tok in ("全部补记", "全部"):
-            missing.update(range(1, total + 1))
-        elif m := _ACTION_NUM.match(tok):
-            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
-            if 1 <= a <= b <= total:
-                missing.update(range(a, b + 1))
-            else:
-                bad.append(tok)
-        elif m := _ACTION_FIX.match(tok):
-            # bare letter (no verb prefix) resolves to the item's suggested
-            # verb at execution — the report already prints 改A/删B/转C
-            fixes[m.group(2)] = m.group(1) or ""
-        elif m := _ACTION_FILL.match(tok):
-            fills.add(m.group(1))
-        else:
-            bad.append(tok)
-    return {"missing": missing, "fixes": fixes, "fills": fills, "ignore": ignore, "bad": bad}
-
-
 def _record_missing(db, item: dict, uid: int, ledger_id, account_id, ledger_currency: str):
     """Insert one confirmed missing entry via the standard recording shape.
     Category stays NULL (未分类) — the statement says nothing about it, and
@@ -947,47 +799,6 @@ def _record_missing(db, item: dict, uid: int, ledger_id, account_id, ledger_curr
     db.commit()
     db.refresh(tx)
     return tx
-
-
-def _apply_fix(fix: dict, uid: int) -> tuple[bool, str]:
-    """One confirm-gated fix. Amount/currency/date go through the standard
-    update tool (base recompute + ownership); account moves are a direct
-    column update; duplicates delete."""
-    def _tool_ok(raw: str) -> bool:
-        try:
-            return bool(json.loads(raw).get("ok"))
-        except (json.JSONDecodeError, AttributeError):
-            return False
-
-    if "delete" in fix:
-        r = delete_transaction.invoke({"tx_id": fix["delete"], "user_id": uid})
-        return _tool_ok(r), r
-    if "account_id" in fix:
-        db = _get_session()
-        try:
-            tx = db.get(Transaction, fix.get("txn_id"))
-            if not tx or tx.user_id != uid:
-                return False, f"Transaction not found"
-            tx.account_id = fix["account_id"]
-            db.commit()
-            return True, f"#{tx.id}"
-        except Exception as e:
-            db.rollback()
-            return False, str(e)
-        finally:
-            db.close()
-    args = {"tx_id": fix.get("txn_id"), "user_id": uid}
-    if "type" in fix:
-        args["tx_type"] = fix["type"]
-    if "currency" in fix:
-        args["currency"] = fix["currency"]
-    if "original_amount" in fix:
-        args["original_amount"] = float(fix["original_amount"])
-    if "txn_date" in fix:
-        args["txn_date"] = (fix["txn_date"].isoformat()
-                            if isinstance(fix["txn_date"], datetime) else fix["txn_date"])
-    r = update_transaction.invoke(args)
-    return _tool_ok(r), r
 
 
 def _record_fx_transfer(fix: dict, uid: int, ledger_for) -> tuple[bool, int]:
@@ -1043,26 +854,6 @@ def _record_fx_transfer(fix: dict, uid: int, ledger_for) -> tuple[bool, int]:
         db.close()
 
 
-def _apply_fill(fill: dict, uid: int) -> tuple[bool, int]:
-    db = _get_session()
-    try:
-        tx = db.get(Transaction, fill["txn_id"])
-        if not tx or tx.user_id != uid:
-            return False, 0
-        if fill["mode"] == "fill":
-            tx.merchant = fill["merchant"][:120]
-        else:  # keep both spellings — the record's own label stays untouched
-            extra = f"账单商户: {fill['merchant']}"
-            tx.notes = f"{tx.notes} | {extra}" if tx.notes else extra
-        db.commit()
-        return True, tx.id
-    except Exception:
-        db.rollback()
-        return False, 0
-    finally:
-        db.close()
-
-
 async def _execute_actions(state: dict, payload: dict) -> dict:
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
@@ -1086,28 +877,18 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     done_fixes: set[str] = set()
     done_fills: set[str] = set()
 
-    if parsed["ignore"] and (parsed["missing"] or parsed["fixes"] or parsed["fills"]):
-        return {
-            "intent": "parse_statement",
-            "asked_count": asked + 1,
-            "preliminary_data": payload,
-            "pending_interrupt_reason": "「忽略」不能与其他操作混用——本轮未执行任何操作。继续回复操作，或单独回复「忽略」结束。",
-        }
+    mixed = _mixed_ignore_interrupt(parsed, asked, payload)
+    if mixed:
+        return mixed
     if parsed["ignore"]:
         return {"reply": "已忽略本次对账。可删除原 PDF 消息以清理文件。", "intent": "parse_statement"}
 
     if not any((parsed["missing"], parsed["fixes"], parsed["fills"])):
         guidance = "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「改A」修正、「删B」删重复、「填C」补充商户，或「忽略」。"
-        return {
-            "intent": "parse_statement",
-            "asked_count": asked + 1,
-            "preliminary_data": payload,
-            "pending_interrupt_reason": guidance,
-            "interrupt_payload": {"options": [
-                {"label": "全部补记", "value": "全部补记"},
-                {"label": "忽略", "value": "忽略"},
-            ]},
-        }
+        return _action_round_interrupt(guidance, asked, payload, [
+            {"label": "全部补记", "value": "全部补记"},
+            {"label": "忽略", "value": "忽略"},
+        ])
 
     # validate references before executing anything
     for key, verb in parsed["fixes"].items():
@@ -1125,9 +906,7 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
             errors.append(f"「删」只用于重复记录，{key} 请用「改{key}」")
         elif verb == "改" and fixes[key]["kind"] == "duplicate":
             errors.append(f"{key} 是重复记录，请用「删{key}」")
-    for key in parsed["fills"]:
-        if key not in fills:
-            errors.append(f"没有 {key} 这一项")
+    _validate_fill_keys(parsed, fills, errors)
     if parsed["missing"] and not ledger_id:
         return {"reply": "找不到当前账本，无法补记。请先切换到目标账本再回复。", "intent": "parse_statement"}
 
@@ -1183,86 +962,35 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         finally:
             db.close()
 
-    for key, verb in parsed["fixes"].items():
-        item = fixes.get(key)
-        if item is None:
-            continue
-        kind = item["kind"]
-        valid = (
-            (verb == "改" and kind not in ("duplicate", "fx_transfer"))
-            or (verb == "删" and kind == "duplicate")
-            or (verb == "转" and kind == "fx_transfer")
-        )
-        if not valid:
-            continue  # already reported above
-        if verb == "转":
-            ok, tx_id = _record_fx_transfer(item["fix"], uid, _ledger_for)
-            if ok:
-                done_fixes.add(key)
-                lines.append(f"🔁 已记转账 {key}：#{tx_id} {item['detail']}")
-            else:
-                errors.append(f"{key} 转账失败")
-            continue
-        fix = dict(item["fix"])
-        fix["txn_id"] = item["txn_id"]
-        ok, detail = _apply_fix(fix, uid)
-        if ok:
-            done_fixes.add(key)
-            verb_cn = "已删除" if kind == "duplicate" else "已修正"
-            lines.append(f"{verb_cn} {key}：#{item['txn_id']} {item['detail']}")
-        else:
-            errors.append(f"{key} 执行失败: {detail}")
-
-    for key in parsed["fills"]:
-        item = fills.get(key)
-        if item is None:
-            continue
-        ok, tx_id = _apply_fill(item, uid)
-        if ok:
-            done_fills.add(key)
-            action = "已填入商户" if item["mode"] == "fill" else "已在备注追加账单商户"
-            lines.append(f"📄 {key} {action}（#{tx_id}）")
-        else:
-            errors.append(f"{key} 执行失败")
+    _run_fix_actions(parsed, fixes, uid, lines, errors, done_fixes,
+                     fx_recorder=_record_fx_transfer, fx_ledger_for=_ledger_for)
+    _run_fill_actions(parsed, fills, uid, lines, errors, done_fills)
 
     if errors:
         lines.append("❌ 未执行：" + "；".join(errors))
 
-    remaining_missing = [m for i, m in enumerate(missing, 1) if i not in done_missing]
-    remaining_fixes = [f for f in payload.get("fixes") or [] if f["key"] not in done_fixes]
-    remaining_fills = [f for f in payload.get("fills") or [] if f["key"] not in done_fills]
+    remaining_missing, remaining_fixes, remaining_fills = _remaining_items(
+        payload, done_missing, done_fixes, done_fills)
     remaining = bool(remaining_missing or remaining_fixes or remaining_fills)
 
     reply = "\n".join(lines)
     if not remaining:
         return {"reply": reply + "\n本次对账完成。可删除原 PDF 消息以清理文件。", "intent": "parse_statement"}
 
-    parts = []
-    if remaining_missing:
-        parts.append(f"漏记 {len(remaining_missing)} 笔（序号 1-{len(remaining_missing)}）")
-    if remaining_fixes:
-        parts.append("修正 " + "、".join(f["key"] for f in remaining_fixes))
-    if remaining_fills:
-        parts.append("补商户 " + "、".join(f["key"] for f in remaining_fills))
+    parts = _remaining_parts(remaining_missing, remaining_fixes, remaining_fills, numbered=True)
     reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
-    return {
-        "intent": "parse_statement",
-        "asked_count": asked + 1,
-        "preliminary_data": {
-            "stage": "actions",
-            "account_id": payload.get("account_id"),
-            "account_name": payload.get("account_name"),
-            "primary_id": payload.get("primary_id"),
-            "accounts": payload.get("accounts"),
-            "ledgers": payload.get("ledgers"),
-            "period": payload.get("period"),
-            "missing": remaining_missing,
-            "fixes": remaining_fixes,
-            "fills": remaining_fills,
-        },
-        "pending_interrupt_reason": reply,
-        "interrupt_payload": {"options": [
-            {"label": "全部补记", "value": "全部补记"},
-            {"label": "忽略", "value": "忽略"},
-        ]},
-    }
+    return _action_round_interrupt(reply, asked, {
+        "stage": "actions",
+        "account_id": payload.get("account_id"),
+        "account_name": payload.get("account_name"),
+        "primary_id": payload.get("primary_id"),
+        "accounts": payload.get("accounts"),
+        "ledgers": payload.get("ledgers"),
+        "period": payload.get("period"),
+        "missing": remaining_missing,
+        "fixes": remaining_fixes,
+        "fills": remaining_fills,
+    }, [
+        {"label": "全部补记", "value": "全部补记"},
+        {"label": "忽略", "value": "忽略"},
+    ])

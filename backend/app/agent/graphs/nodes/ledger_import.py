@@ -8,10 +8,10 @@ answers persist as account aliases) → ledger per currency → reconcile
 report → confirm-gated actions. P4 covers the non-chunked path; chunked
 walk and category mapping arrive with P5/P6.
 
-Shared helpers (_parse_actions/_apply_fix/_ledger_ask_for/…) live in the
-statement node and are imported lazily: statements imports this module at
-top level for the extension bypass, so a top-level import back would be
-circular.
+Shared helpers (_parse_actions/_apply_fix/_ledger_ask_for/…) live in
+reconcile_common (leaf module) and are imported at top level — statements
+still imports this module for the extension bypass, but the old
+lazy-import cycle is gone.
 """
 
 from __future__ import annotations
@@ -24,6 +24,21 @@ from decimal import Decimal
 import structlog
 
 from app.agent.config import settings as agent_settings
+from app.agent.graphs.nodes.reconcile_common import (
+    _action_round_interrupt,
+    _ledger_answer_or_rescan,
+    _ledger_ask_for,
+    _letter_keys,
+    _mixed_ignore_interrupt,
+    _num_key,
+    _parse_actions,
+    _remaining_items,
+    _remaining_parts,
+    _resolve_statement_ledgers,
+    _run_fill_actions,
+    _run_fix_actions,
+    _validate_fill_keys,
+)
 from app.agent.graphs.prompts import DIRECTION_GAP_PROMPT, IMPORT_SCHEMA_MAP_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import (
@@ -398,10 +413,6 @@ async def _parse_answers(text: str, items: list[str], kind: str,
     return answers, bad, False
 
 
-def _num_key(s: str | None) -> str:
-    return re.sub(r"[\s-]", "", (s or "").strip().upper())
-
-
 # ── account mapping (design §5) ────────────────────────────────────────
 
 def _resolve_one_label(db, label: str, uid: int, accounts: list[Account]):
@@ -719,10 +730,6 @@ async def _complete_direction_map(llm, prepared: PreparedTabular, mapping: dict)
 
 
 async def import_ledger_node(state: dict) -> dict:
-    from app.agent.graphs.nodes.statements import (   # lazy: statements imports us
-        _ledger_answer_or_rescan, _ledger_ask_for, _resolve_statement_ledgers,
-    )
-
     data = merge_resume_fields(state)
     stage = data.get("stage")
     if stage == "import_actions":
@@ -1222,8 +1229,6 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
     payload (stage "import_actions") carries parse_result plus the full
     mapping state so a mid-walk remap redo resumes without re-parsing the
     file or re-asking settled questions."""
-    from app.agent.graphs.nodes.statements import _letter_keys
-
     statement = chunk_view if chunk_view is not None else result.statement
     labels_of = lambda e: e.raw.get("account_label")
     acc_by_id = {a.id: a for a in db.query(Account).filter(Account.user_id == uid).all()}
@@ -1473,8 +1478,6 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
 
 def _parse_month_actions(text: str, payload: dict) -> tuple[dict, list[str]]:
     """Import grammar adds 补YYYY-MM on top of the statement token set."""
-    from app.agent.graphs.nodes.statements import _parse_actions
-
     month_indices: set[int] = set()
     rest = []
     for tok in re.split(r"[\s,，]+", (text or "").strip()):
@@ -1622,8 +1625,6 @@ async def _try_account_correction(state: dict, payload: dict) -> dict | None:
 
 
 async def _execute_actions(state: dict, payload: dict) -> dict:
-    from app.agent.graphs.nodes.statements import _apply_fill, _apply_fix
-
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
     text = (state.get("text") or "").strip()
@@ -1660,12 +1661,9 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     done_fixes: set[str] = set()
     done_fills: set[str] = set()
 
-    if parsed["ignore"] and (parsed["missing"] or parsed["fixes"] or parsed["fills"]):
-        return {
-            "intent": "parse_statement", "asked_count": asked + 1,
-            "preliminary_data": payload,
-            "pending_interrupt_reason": "「忽略」不能与其他操作混用——本轮未执行任何操作。继续回复操作，或单独回复「忽略」结束。",
-        }
+    mixed = _mixed_ignore_interrupt(parsed, asked, payload)
+    if mixed:
+        return mixed
     if parsed["ignore"]:
         if payload.get("chunk_keys"):
             walked = dict(payload)
@@ -1674,13 +1672,10 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         return {"reply": "已忽略本次导入对账。可删除原文件消息以清理文件。", "intent": "parse_statement"}
 
     if not any((parsed["missing"], parsed["fixes"], parsed["fills"])):
-        return {
-            "intent": "parse_statement", "asked_count": asked + 1,
-            "preliminary_data": payload,
-            "pending_interrupt_reason": "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「本页全补」、「下页」翻看、「补YYYY-MM」按月、「改A」修正、「删B」删重复、「填C」补商户，或「忽略」。",
-            "interrupt_payload": {"options": _page_options(payload.get("page") or 1,
-                                                             _missing_pages(missing))},
-        }
+        return _action_round_interrupt(
+            "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「本页全补」、「下页」翻看、「补YYYY-MM」按月、「改A」修正、「删B」删重复、「填C」补商户，或「忽略」。",
+            asked, payload,
+            _page_options(payload.get("page") or 1, _missing_pages(missing)))
 
     for key, verb in parsed["fixes"].items():
         if key not in fixes:
@@ -1693,9 +1688,7 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
             errors.append(f"「删」只用于重复记录，{key} 请用「改{key}」")
         elif verb == "改" and fixes[key]["kind"] == "duplicate":
             errors.append(f"{key} 是重复记录，请用「删{key}」")
-    for key in parsed["fills"]:
-        if key not in fills:
-            errors.append(f"没有 {key} 这一项")
+    _validate_fill_keys(parsed, fills, errors)
 
     if parsed["missing"]:
         # batched FX (design §9.4): one frankfurter timeseries per
@@ -1762,41 +1755,14 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         finally:
             db.close()
 
-    for key, verb in parsed["fixes"].items():
-        item = fixes.get(key)
-        if item is None:
-            continue
-        if not ((verb == "改" and item["kind"] != "duplicate")
-                or (verb == "删" and item["kind"] == "duplicate")):
-            continue
-        fix = dict(item["fix"])
-        fix["txn_id"] = item["txn_id"]
-        ok, detail = _apply_fix(fix, uid)
-        if ok:
-            done_fixes.add(key)
-            verb_cn = "已删除" if item["kind"] == "duplicate" else "已修正"
-            lines.append(f"{verb_cn} {key}：#{item['txn_id']} {item['detail']}")
-        else:
-            errors.append(f"{key} 执行失败: {detail}")
-
-    for key in parsed["fills"]:
-        item = fills.get(key)
-        if item is None:
-            continue
-        ok, tx_id = _apply_fill(item, uid)
-        if ok:
-            done_fills.add(key)
-            action = "已填入商户" if item["mode"] == "fill" else "已在备注追加账单商户"
-            lines.append(f"📄 {key} {action}（#{tx_id}）")
-        else:
-            errors.append(f"{key} 执行失败")
+    _run_fix_actions(parsed, fixes, uid, lines, errors, done_fixes)
+    _run_fill_actions(parsed, fills, uid, lines, errors, done_fills)
 
     if errors:
         lines.append("❌ 未执行：" + "；".join(errors))
 
-    remaining_missing = [m for i, m in enumerate(missing, 1) if i not in done_missing]
-    remaining_fixes = [f for f in payload.get("fixes") or [] if f["key"] not in done_fixes]
-    remaining_fills = [f for f in payload.get("fills") or [] if f["key"] not in done_fills]
+    remaining_missing, remaining_fixes, remaining_fills = _remaining_items(
+        payload, done_missing, done_fixes, done_fills)
     remaining = bool(remaining_missing or remaining_fixes or remaining_fills)
 
     reply = "\n".join(lines)
@@ -1818,13 +1784,7 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         return {"reply": reply + "\n本次导入对账完成。可删除原文件消息以清理文件。",
                 "intent": "parse_statement"}
 
-    parts = []
-    if remaining_missing:
-        parts.append(f"漏记 {len(remaining_missing)} 笔")
-    if remaining_fixes:
-        parts.append("修正 " + "、".join(f["key"] for f in remaining_fixes))
-    if remaining_fills:
-        parts.append("补商户 " + "、".join(f["key"] for f in remaining_fills))
+    parts = _remaining_parts(remaining_missing, remaining_fixes, remaining_fills)
     walked = dict(payload)
     stats_now = dict(payload.get("chunk_stats") or {})
     stats_now["recorded"] = stats_now.get("recorded", 0) + len(done_missing)
@@ -1854,13 +1814,7 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         reply += "\n继续回复，或「忽略」。"
     else:
         reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
-    return {
-        "intent": "parse_statement",
-        "asked_count": asked + 1,
-        "preliminary_data": repark,
-        "pending_interrupt_reason": reply,
-        "interrupt_payload": {"options": _page_options(page, pages)},
-    }
+    return _action_round_interrupt(reply, asked, repark, _page_options(page, pages))
 
 
 # ── category mapping (design §6) ───────────────────────────────────────
