@@ -1635,6 +1635,48 @@ async def test_source_ledger_named_wechat_asks_not_default(clean_db, tmp_path, m
     assert "微信→人民币日常(CNY)" in done["pending_interrupt_reason"]
 
 
+async def test_account_ask_parks_base_carry(clean_db, tmp_path):
+    """The account-mapping ask parks exactly the base walk carry (parse
+    result + account-mapping state) — the resume round replays from it
+    without re-parsing the file."""
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL])
+    r = await _run(path)
+    assert "支付账户还没对上" in r["pending_interrupt_reason"]
+    parked = r["preliminary_data"]
+    assert parked["stage"] == "account_map"
+    assert set(parked) == {"parse_result", "account_map", "skipped_labels",
+                           "created_labels", "mapped_provenance", "source_note",
+                           "stage", "unresolved_labels"}
+    assert parked["parse_result"] is not None
+    assert parked["account_map"] == {} and parked["source_note"] == ""
+
+
+async def test_ledger_map_ask_parks_settled_carry(clean_db, tmp_path, monkeypatch):
+    """The source-ledger ask parks the settled carry: base keys plus
+    category/source-ledger state, with category_proposals parked as the
+    consumed sentinel [] so a resume round never rebuilds the ask via
+    LLM."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(GENERIC_MAP))
+    _mk_account("八达通 w", atype=AccountType.other)
+    _mk_category("餐饮")
+    p = tmp_path / "carry.csv"
+    p.write_text("时间,金额,收支,分类,资产账户,账本,货币,备注\n"
+                 "2026-09-25 20:30:46,17.1,支出,餐饮,八达通 w,微信,人民币,tea\n",
+                 encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "源账本还没对上" in r["pending_interrupt_reason"]
+    parked = r["preliminary_data"]
+    assert parked["stage"] == "ledger_map"
+    assert set(parked) == {"parse_result", "account_map", "skipped_labels",
+                           "created_labels", "mapped_provenance", "source_note",
+                           "category_map", "category_proposals",
+                           "source_ledger_map", "skipped_ledgers", "created_ledgers",
+                           "stage", "ledger_unresolved"}
+    assert parked["category_proposals"] == []
+    assert list(parked["account_map"]) == ["八达通 w"]   # auto-resolved, no ask
+
+
 async def test_source_ledger_range_answer_skips_all(clean_db, tmp_path, monkeypatch):
     """「1-2=跳过」 resolves every unknown source ledger in one round;
     entries fall back to currency resolution."""

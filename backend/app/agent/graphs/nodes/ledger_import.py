@@ -781,6 +781,17 @@ async def import_ledger_node(state: dict) -> dict:
         file_currency = _dominant_currency(statement)
         label_currencies = _label_currencies(statement)
 
+        def _mapping_carry() -> dict:
+            """Base carry every walk interrupt parks: the parsed result plus
+            the account-mapping state. Round asks layer their stage keys on
+            top with dict-union; fresh dict per call so the ask helpers can
+            mutate their copy (stage cursor etc.) in place."""
+            return {
+                "parse_result": result, "account_map": account_map,
+                "skipped_labels": skipped_labels, "created_labels": created_labels,
+                "mapped_provenance": mapped_provenance, "source_note": source_note,
+            }
+
         # ── note account scope (§5.4): the first-round 附言 «仅导入X»
         # pre-skips labels outside the named accounts, so the merged ask
         # only covers what the user asked for. Once per parse: mid-walk
@@ -812,13 +823,8 @@ async def import_ledger_node(state: dict) -> dict:
                                                    mapped_provenance)
                 if asked < 3:
                     interrupt = _ask_accounts_interrupt(
-                        unresolved, accounts, asked, {
-                            "parse_result": result,
-                            "account_map": account_map, "skipped_labels": skipped_labels,
-                            "created_labels": created_labels,
-                            "mapped_provenance": mapped_provenance,
-                            "source_note": source_note,
-                        }, label_currencies, file_currency)
+                        unresolved, accounts, asked, _mapping_carry(),
+                        label_currencies, file_currency)
                     reason = interrupt["pending_interrupt_reason"]
                     interrupt["pending_interrupt_reason"] = reason + "\n❌ " + "；".join(errors)
                     return _annotate_note_scope(interrupt, result)
@@ -828,13 +834,8 @@ async def import_ledger_node(state: dict) -> dict:
                                            mapped_provenance)
         if unresolved and asked < 3:
             return _annotate_note_scope(_ask_accounts_interrupt(
-                unresolved, accounts, asked, {
-                    "parse_result": result,
-                    "account_map": account_map, "skipped_labels": skipped_labels,
-                    "created_labels": created_labels,
-                    "mapped_provenance": mapped_provenance,
-                    "source_note": source_note,
-                }, label_currencies, file_currency), result)
+                unresolved, accounts, asked, _mapping_carry(),
+                label_currencies, file_currency), result)
         # unresolved remains (gave up) → those labels' entries surface as 未核对
 
         # ── category mapping (design §6): exact name passthrough → one LLM
@@ -848,14 +849,8 @@ async def import_ledger_node(state: dict) -> dict:
             proposals = None      # consumed this round
             if errors and asked < 3:
                 ask = _ask_categories_interrupt(
-                    data.get("category_proposals") or [], asked, {
-                        "parse_result": result, "account_map": account_map,
-                        "skipped_labels": skipped_labels,
-                        "created_labels": created_labels,
-                        "mapped_provenance": mapped_provenance,
-                        "category_map": category_map,
-                        "source_note": source_note,
-                    })
+                    data.get("category_proposals") or [], asked,
+                    _mapping_carry() | {"category_map": category_map})
                 ask["pending_interrupt_reason"] += "\n❌ " + "；".join(errors)
                 return ask
             # over-threshold or clean: unanswered proposals stay unmapped
@@ -866,12 +861,8 @@ async def import_ledger_node(state: dict) -> dict:
             category_map.update(direct)
 
         if proposals and asked < 3:
-            return _ask_categories_interrupt(proposals, asked, {
-                "parse_result": result, "account_map": account_map,
-                "skipped_labels": skipped_labels, "created_labels": created_labels,
-                "mapped_provenance": mapped_provenance, "category_map": category_map,
-                "category_proposals": proposals, "source_note": source_note,
-            })
+            return _ask_categories_interrupt(
+                proposals, asked, _mapping_carry() | {"category_map": category_map})
 
         # ── source-ledger mapping (user-confirmed): the source app's own
         # ledger column outranks currency resolution ──
@@ -879,6 +870,17 @@ async def import_ledger_node(state: dict) -> dict:
         skipped_ledgers: list = list(data.get("skipped_ledgers") or [])
         created_ledgers: list = list(data.get("created_ledgers") or [])
         all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).all()
+
+        def _settled_carry() -> dict:
+            """Carry with every mapping round settled (category + source
+            ledger) — the shape all post-ledger-map interrupts and the chunk
+            walk park. The [] category_proposals sentinel marks that round
+            consumed: resume must not rebuild it via LLM."""
+            return _mapping_carry() | {
+                "category_map": category_map, "category_proposals": [],
+                "source_ledger_map": source_ledger_map,
+                "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
+            }
         if stage == "ledger_map":
             carry_unresolved = data.get("ledger_unresolved") or []
             errors = await _apply_ledger_answers(
@@ -891,15 +893,8 @@ async def import_ledger_node(state: dict) -> dict:
                          if src not in source_ledger_map and src not in skipped_ledgers
                          and _resolve_one_ledger(src, all_ledgers) is None]
                 if still:
-                    ask = _ask_ledgers_interrupt(still, all_ledgers, asked, {
-                        "parse_result": result, "account_map": account_map,
-                        "skipped_labels": skipped_labels, "created_labels": created_labels,
-                        "mapped_provenance": mapped_provenance, "category_map": category_map,
-                        "category_proposals": [],   # consumed: don't rebuild on resume
-                        "source_ledger_map": source_ledger_map,
-                        "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
-                        "source_note": source_note,
-                    })
+                    ask = _ask_ledgers_interrupt(still, all_ledgers, asked,
+                                                  _settled_carry())
                     ask["pending_interrupt_reason"] += "\n❌ " + "；".join(errors)
                     return ask
         ledger_unresolved = []
@@ -912,15 +907,8 @@ async def import_ledger_node(state: dict) -> dict:
             else:
                 ledger_unresolved.append((src, count))
         if ledger_unresolved and asked < 3:
-            return _ask_ledgers_interrupt(ledger_unresolved, all_ledgers, asked, {
-                "parse_result": result, "account_map": account_map,
-                "skipped_labels": skipped_labels, "created_labels": created_labels,
-                "mapped_provenance": mapped_provenance, "category_map": category_map,
-                "category_proposals": [],   # consumed: don't rebuild on resume
-                "source_ledger_map": source_ledger_map,
-                "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
-                "source_note": source_note,
-            })
+            return _ask_ledgers_interrupt(ledger_unresolved, all_ledgers, asked,
+                                          _settled_carry())
         # gave up / skipped → those entries fall back to currency resolution
 
         # ── ledger per currency (fallback for entries without a mapped
@@ -967,29 +955,14 @@ async def import_ledger_node(state: dict) -> dict:
             if ask is not None:
                 pending_all = [c for c in currencies if c not in ledgers] or [currencies[0]]
                 ask["asked_count"] = asked + 1
-                ask["preliminary_data"] = {
+                ask["preliminary_data"] = _settled_carry() | {
                     "stage": "ledger", "ledgers": ledgers,
                     "pending_currencies": pending_all, "pending_currency": pending_all[0],
-                    "parse_result": result, "account_map": account_map,
-                    "skipped_labels": skipped_labels, "created_labels": created_labels,
-                    "mapped_provenance": mapped_provenance, "category_map": category_map,
-                    "category_proposals": [],   # consumed: don't rebuild on resume
-                    "source_ledger_map": source_ledger_map,
-                    "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
-                    "source_note": source_note,
                 }
                 return ask
 
         # ── chunking (design §7): big files walk block by block ──
-        base_carry = {
-            "parse_result": result, "account_map": account_map,
-            "skipped_labels": skipped_labels, "created_labels": created_labels,
-            "mapped_provenance": mapped_provenance, "category_map": category_map,
-            "category_proposals": [],   # consumed: don't rebuild on re-entry
-            "source_ledger_map": source_ledger_map,
-            "skipped_ledgers": skipped_ledgers, "created_ledgers": created_ledgers,
-            "ledgers": ledgers, "source_note": source_note,
-        }
+        base_carry = _settled_carry() | {"ledgers": ledgers}
         span = (statement.period_start, statement.period_end)
         note_months = None
         if span[0] and span[1]:
