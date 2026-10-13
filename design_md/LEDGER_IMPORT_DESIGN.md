@@ -153,6 +153,7 @@
 ```
 
 - 用户逐条指认（`1=餐饮 3=跳过`）或整体「确认」；同样走 asked_count 上限，超限全按"不映射"继续（不阻塞对账主流程）。
+- **已答即终局（redo 安全）**：确认轮消费后不再重建建议——报告轮/分块 carry 一律带 `category_proposals: []` 哨兵（"该问已问过"），重建路径以 `settled=category_map` 过滤已答源分类（含显式跳过）。中途 remap 的 stage=None 重放因此不会重新追问，后续「确认」也无法覆盖用户先前的逐条答案。
 - **持久化**：确认的映射写入 `categories.aliases`（**新增 JSON 列**，完全对齐 `accounts.aliases` 模式 + alembic migration + models 三处导入不需要——Category 已在）——目标分类获得源分类名做 alias，下次导入同源分类 tier-2 直通免问。解析顺序：精确名 → alias（与账户一致：字面名永远赢，alias 不劫持真名）；两个分类抢同一 alias → 后到拒绝并当次按用户答案用，不静默改绑。
 - **只作用于补记**：matched/mismatch 的既有交易分类不动（改用户已记分类是另一个动作，不在导入范围）。未映射源分类的补记 → category NULL（未分类）。
 - 源分类含 `差额`/`借出` 这类对方 app 的特殊语义——不特殊处理，就是映射决策的一种（用户多半选跳过），prompt 里不替用户预设。

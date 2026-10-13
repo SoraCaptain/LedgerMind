@@ -819,7 +819,7 @@ async def import_ledger_node(state: dict) -> dict:
         elif proposals is None and any(e.raw.get("category") for e in statement.entries):
             categories = db.query(Category).filter(Category.user_id == uid).all()
             direct, proposals = await _build_category_proposals(
-                statement, categories, get_text_llm)
+                statement, categories, get_text_llm, settled=category_map)
             category_map.update(direct)
 
         if proposals and asked < 3:
@@ -1287,6 +1287,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
                    statement.period_end.isoformat() if statement.period_end else None],
         "account_map": dict(account_map),
         "category_map": dict(category_map),
+        "category_proposals": [],   # consumed: don't rebuild on re-entry
         "ledgers": dict(ledgers),
         "missing": payload_missing, "fixes": fixes, "fills": fills,
         # the redo path (mid-walk remap → flow re-run) resumes from this
@@ -1708,10 +1709,12 @@ def _persist_category_alias(db, uid: int, source_name: str, target) -> bool:
     return True
 
 
-async def _build_category_proposals(statement, categories, llm_fn):
+async def _build_category_proposals(statement, categories, llm_fn, settled=None):
     """Exact CI name passthrough (type-agreeing) maps directly — no LLM,
     no ask. The rest get ONE LLM proposal each, validated against the
     user's real same-type categories; invalid targets read as None.
+    Sources already in `settled` (a prior round's answers, including
+    explicit 跳过 → None) are final — skipped, never re-proposed.
     Returns (direct_map, proposals)."""
     src: dict[str, dict] = {}
     for e in statement.entries:
@@ -1732,6 +1735,8 @@ async def _build_category_proposals(statement, categories, llm_fn):
     direct: dict[str, int] = {}
     nonexact: list[tuple[str, int, str]] = []
     for name, info in src.items():
+        if name in (settled or {}):
+            continue
         hit = by_name.get(name.strip().lower()) or by_alias.get(name.strip().lower())
         direction = "expense" if info["expense"] >= info["income"] else "income"
         # type must agree: an expense source never maps onto an income category

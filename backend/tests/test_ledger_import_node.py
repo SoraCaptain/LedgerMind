@@ -794,6 +794,67 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
         db.close()
 
 
+async def test_remap_redo_keeps_settled_category_map(clean_db, tmp_path, monkeypatch):
+    """A mid-walk remap redo re-enters the node stage-less — the category
+    ask was already answered here (1=跳过), so the redo must go straight
+    back to the report; a later answer must never resurrect a mapping the
+    user explicitly declined."""
+    class _DualLLM:
+        def __init__(self):
+            self.category_calls = 0
+
+        async def ainvoke(self, messages):
+            class _Resp:
+                pass
+            resp = _Resp()
+            if "分类映射器" in messages[0]["content"]:
+                self.category_calls += 1
+                resp.content = json.dumps({"蔬菜": "餐饮"}, ensure_ascii=False)
+            else:
+                resp.content = json.dumps({
+                    "date_col": 0, "amount_col": 1, "direction_col": 2,
+                    "direction_map": {"支出": "expense", "收入": "income"},
+                    "account_col": 4, "currency_col": 5, "category_col": 3,
+                    "ledger_col": None, "merchant_col": None, "title_col": None,
+                    "notes_col": 6, "date_format": None,
+                }, ensure_ascii=False)
+            return resp
+
+    dual = _DualLLM()
+    monkeypatch.setattr(li_mod, "get_text_llm", lambda temperature=0.0: dual)
+    _mk_account("招行", number="6225 0000 0000 7211")
+    wechathk_id = _mk_account("WechatHK", atype=AccountType.wechat)
+    _mk_category("餐饮")
+    csv_text = (
+        "时间,金额,收支,分类,账户,货币,备注\n"
+        "2026-09-25 20:30:46,17.1,支出,蔬菜,招商银行储蓄卡(7211),CNY,晚饭买菜\n"
+    )
+    p = tmp_path / "remap-redo.csv"
+    p.write_text(csv_text, encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    assert dual.category_calls == 1
+
+    r = await import_ledger_node(
+        _resume(str(p), r["preliminary_data"], "1=跳过", asked=1))
+    rep = r.get("pending_interrupt_reason") or ""
+    assert "记到哪个账本" not in rep          # single CNY ledger auto-resolves
+    assert "漏记 1 笔" in rep
+    parked = r["preliminary_data"]
+    assert parked["category_map"]["蔬菜"] is None
+
+    redo = await import_ledger_node(_resume(
+        str(p), parked, "招商银行储蓄卡(7211) 对应的是 WechatHK"))
+    rep = redo.get("pending_interrupt_reason") or redo.get("reply") or ""
+    assert "已把「招商银行储蓄卡(7211)」改映射到「WechatHK」" in rep
+    assert "建议的分类映射" not in rep        # settled ask must not refire
+    assert dual.category_calls == 1           # and no rebuild LLM call either
+    reparked = redo["preliminary_data"]
+    assert reparked["account_map"]["招商银行储蓄卡(7211)"] == wechathk_id
+    assert reparked["category_map"]["蔬菜"] is None
+
+
 async def test_unknown_schema_fails_closed(clean_db, tmp_path, monkeypatch):
     class _Junk:
         async def ainvoke(self, messages):
