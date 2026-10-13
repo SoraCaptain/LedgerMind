@@ -67,6 +67,28 @@ _ACCOUNT_CORRECT_RE = re.compile(
 
 _ALL_SKIP_WORDS = frozenset({"全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射"})
 
+# first-round note account scope (§5.4):「仅导入招行的记录」「只导入支付宝和微信」
+# — inclusion filter on account labels. Month phrasing stays with
+# parse_month_range; digit-only candidates are rejected token-wise below.
+_SCOPE_TAIL_NOUNS = "记录|账单|流水|条目|交易|明细|部分|数据"
+_SCOPE_NOISE_TAIL = r"(?:就好|就行|而已)?"
+_NOTE_SCOPE_RE = re.compile(
+    r"(?:仅|只)(?:导入对账|对账|导入)"
+    r"(?P<names>[^，,。;；!！?？\n]+?)"
+    r"(?:的)?(?:" + _SCOPE_TAIL_NOUNS + r")?" + _SCOPE_NOISE_TAIL +
+    r"(?=[，,。;；!！?？\n]|$)"
+    r"|(?:仅要?|只要|只有)"
+    r"(?P<names2>[^，,。;；!！?？\n]+?)"
+    r"(?:的)?(?:" + _SCOPE_TAIL_NOUNS + r"|的)" + _SCOPE_NOISE_TAIL +
+    r"(?=[，,。;；!！?？\n]|$)")
+_NOTE_SCOPE_SPLIT_RE = re.compile(r"[和及与、,/／+＋]+")
+_MONTHISH_RE = re.compile(
+    r"^[\d\s.\-－–—~～至到年月日号第季度%％一两二三四五六七八九十〇]+$")
+_TOKEN_MONTH_TAIL_RE = re.compile(
+    r"的?\d{1,4}(?:年\d{1,2})?(?:[-－–—~～至到]\d{1,4})?月?$")
+_TOKEN_NOISE_TAIL_RE = re.compile(r"(?:就好|就行|而已)$")
+_TOKEN_TAIL_NOUN_RE = re.compile(r"(?:的)?(?:" + _SCOPE_TAIL_NOUNS + r")$")
+
 _ANSWER_NORM_PROMPT = """你是对账助手的追问答案归一化器。用户面对一个编号清单用自由文本回复，
 把回复翻译成严格的 JSON 操作列表，只输出 JSON，形如：
 {"ops": [{"op": "map", "index": 3, "value": "招行"},
@@ -487,6 +509,94 @@ def _labels_with_counts(result) -> dict[str | None, int]:
     return counts
 
 
+def _note_scope_names(text: str) -> list[str] | None:
+    """Account names from a first-round note («仅导入招行和零钱的记录»).
+
+    None when the note carries no account-scope phrasing — month notes
+    («只对5-7月») land here and are rejected token-wise: they belong to
+    parse_month_range. Verbless forms («只要零钱的») need an explicit
+    的/tail so ordinary sentences can't misfire.
+    """
+    m = _NOTE_SCOPE_RE.search(text or "")
+    if m is None:
+        return None
+    raw = (m.group("names") or m.group("names2") or "").strip()
+    names: list[str] = []
+    for tok in _NOTE_SCOPE_SPLIT_RE.split(raw):
+        tok = tok.strip().strip("「」『』“”\"'的").strip()
+        # layered tail peel to a fixpoint — a particle can sit between name
+        # and tail (「…的记录吧」) and tails can stack (「…的5-7月记录吧」)
+        prev = None
+        while prev != tok:
+            prev = tok
+            tok = tok.rstrip("吧啊呢呀嘛哈了")
+            tok = _TOKEN_MONTH_TAIL_RE.sub("", tok)
+            tok = _TOKEN_NOISE_TAIL_RE.sub("", tok)
+            tok = _TOKEN_TAIL_NOUN_RE.sub("", tok)
+            tok = tok.strip("的").strip()
+        if not tok or len(tok) > 30 or _MONTHISH_RE.fullmatch(tok):
+            continue
+        names.append(tok)
+    return names or None
+
+
+def _apply_note_account_scope(db, uid: int, names: list[str], result,
+                              accounts: list[Account]) -> dict:
+    """Pre-skip labels outside the mentioned accounts, exactly as a 跳过
+    answer in the merged ask would. A label is kept when it names the
+    account textually (CI contains either way / equal card last-4) or
+    resolves to one of the named accounts; the None label (no account
+    column) is never silently dropped. A note naming nothing present in
+    the file applies nothing — fail open, the ask proceeds unfiltered."""
+    name_accs: dict[str, Account] = {}
+    name_issues: dict[str, str] = {}
+    for name in names:
+        acc, reason = _resolve_account(db, name, uid)
+        if acc is not None:
+            name_accs[name] = acc
+        elif reason == "ambiguous":
+            name_issues[name] = f"「{name}」对应多个账户，已忽略"
+    name_ids = {a.id for a in name_accs.values()}
+
+    def _last4(s: str | None) -> str | None:
+        m = _CARD_RE.match(s or "")
+        return m.group(2) if m else None
+
+    label_counts = _labels_with_counts(result)
+    keep: set[str] = set()
+    matched: set[str] = set()
+    for label in label_counts:
+        if label is None:
+            continue
+        low = label.lower()
+        n4 = _last4(label)
+        for name in names:
+            if name.lower() in low or low in name.lower() \
+                    or (n4 and n4 == _last4(name)):
+                keep.add(label)
+                matched.add(name)
+        if label not in keep:
+            acc, _r = _resolve_one_label(db, label, uid, accounts)
+            if acc is not None and acc.id in name_ids:
+                keep.add(label)
+                matched.update(n for n, a in name_accs.items() if a.id == acc.id)
+
+    applied = [n for n in names if n in matched]
+    warn = []
+    for name in names:
+        if name in matched:
+            continue
+        if name in name_issues:
+            warn.append(name_issues[name])
+        elif name in name_accs:
+            warn.append(f"没在文件里找到账户「{name}」的记录")
+        else:
+            warn.append(f"没认出账户「{name}」")
+    skip = [l for l in label_counts if l is not None and l not in keep] \
+        if applied else []
+    return {"applied": applied, "warn": warn, "skip": skip}
+
+
 def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
                             accounts: list[Account], asked: int, carry: dict,
                             label_currencies: dict[str | None, str],
@@ -628,6 +738,20 @@ async def import_ledger_node(state: dict) -> dict:
         file_currency = _dominant_currency(statement)
         label_currencies = _label_currencies(statement)
 
+        # ── note account scope (§5.4): the first-round 附言 «仅导入X»
+        # pre-skips labels outside the named accounts, so the merged ask
+        # only covers what the user asked for. Once per parse: mid-walk
+        # remap redos re-enter stage-less, so the note_scope marker on the
+        # parse result — not the stage — guarantees no double apply. ──
+        if stage is None and getattr(result, "note_scope", None) is None:
+            names = _note_scope_names(source_note)
+            if names:
+                scope = _apply_note_account_scope(
+                    db, uid, names, result, all_accounts)
+                skipped_labels.extend(scope["skip"])
+                result.note_scope = {"applied": scope["applied"],
+                                     "warn": scope["warn"]}
+
         if stage == "account_map":
             carry_unresolved = data.get("unresolved_labels") or []
             errors = await _apply_account_answers(
@@ -654,19 +778,20 @@ async def import_ledger_node(state: dict) -> dict:
                         }, label_currencies, file_currency)
                     reason = interrupt["pending_interrupt_reason"]
                     interrupt["pending_interrupt_reason"] = reason + "\n❌ " + "；".join(errors)
-                    return interrupt
+                    return _annotate_note_scope(interrupt, result)
 
         unresolved = _recompute_unresolved(db, uid, _labels_with_counts(result),
                                            account_map, skipped_labels, all_accounts,
                                            mapped_provenance)
         if unresolved and asked < 3:
-            return _ask_accounts_interrupt(unresolved, accounts, asked, {
-                "parse_result": result,
-                "account_map": account_map, "skipped_labels": skipped_labels,
-                "created_labels": created_labels,
-                "mapped_provenance": mapped_provenance,
-                "source_note": source_note,
-            }, label_currencies, file_currency)
+            return _annotate_note_scope(_ask_accounts_interrupt(
+                unresolved, accounts, asked, {
+                    "parse_result": result,
+                    "account_map": account_map, "skipped_labels": skipped_labels,
+                    "created_labels": created_labels,
+                    "mapped_provenance": mapped_provenance,
+                    "source_note": source_note,
+                }, label_currencies, file_currency), result)
         # unresolved remains (gave up) → those labels' entries surface as 未核对
 
         # ── category mapping (design §6): exact name passthrough → one LLM
@@ -924,6 +1049,25 @@ def _recompute_unresolved(db, uid, label_counts, account_map, skipped_labels,
 
 # ── report + payload (design §9) ───────────────────────────────────────
 
+def _note_scope_lines(result) -> list[str]:
+    """Render lines for a first-round 附言 account scope — rides the parse
+    result through every pending round, so chunked re-renders keep it."""
+    scope = getattr(result, "note_scope", None) or {}
+    lines = []
+    if scope.get("applied"):
+        lines.append("📎 已按附言仅导入：" + "、".join(scope["applied"]))
+    lines.extend("⚠️ " + w for w in scope.get("warn") or [])
+    return lines
+
+
+def _annotate_note_scope(ask: dict, result) -> dict:
+    extra = _note_scope_lines(result)
+    if extra:
+        ask["pending_interrupt_reason"] = \
+            (ask.get("pending_interrupt_reason") or "") + "\n" + "\n".join(extra)
+    return ask
+
+
 def _report_and_park(db, uid, result, account_map, skipped_labels, created_labels,
                      mapped_provenance, ledgers, asked, category_map,
                      source_ledger_map, skipped_ledgers, created_ledgers,
@@ -1002,6 +1146,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
     if skipped_labels:
         lines.append("⏭️ 已跳过账户：" + "、".join(l or "（无账户列）" for l in skipped_labels)
                      + "（相关条目只列出不补记）")
+    lines.extend(_note_scope_lines(result))
     if source_ledger_map:
         lg_bits = []
         for src, lid in source_ledger_map.items():

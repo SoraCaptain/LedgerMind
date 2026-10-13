@@ -35,7 +35,7 @@ NEUTRAL = [46300.49, "转入零钱通-来自零钱", "/", "/", "/", 1207.67,
 MATCHED = [46268.5, "商户消费", "永辉超市", "买菜", "支出", 68.12,
            "零钱", "支付成功", "4200003225202610099", "/", "/"]
 
-_ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "现金钱包", "现金包", "招商银行储蓄卡", "不计入账户", "八达通 w", "日元现金"]
+_ACCOUNTS_MADE = ["招行", "招行二", "零钱", "零钱通", "WeChat Pay HK", "WechatHK", "现金钱包", "现金包", "招商银行储蓄卡", "不计入账户", "八达通 w", "日元现金"]
 _LEDGERS_MADE = ["第二人民币本", "旅行", "人民币日常", "人民币贷款", "港币本", "日常"]
 
 
@@ -542,6 +542,115 @@ async def test_offbook_label_prefers_offbook_account(clean_db, tmp_path):
                                 "不计入账户", "支付成功", "4200003225202610055", "/", "/"]])
     r = await _settle_ledger(path, await _run(path))
     assert "不计入账户→不计入账户（自动）" in r["pending_interrupt_reason"]
+
+
+# ── note account scope（附言「仅导入X的记录」）─────────────────────
+
+def test_note_scope_names_parsing():
+    f = li_mod._note_scope_names
+    assert f("仅导入支付宝的记录") == ["支付宝"]
+    assert f("只导入招行和微信") == ["招行", "微信"]
+    assert f("仅导入WeChat Pay HK的流水") == ["WeChat Pay HK"]
+    assert f("只要零钱的") == ["零钱"]
+    assert f("仅要零钱的") == ["零钱"]
+    assert f("只有支付宝的部分") == ["支付宝"]
+    assert f("帮我对账，只导入支付宝，谢谢") == ["支付宝"]
+    assert f("只导入支付宝的5-7月记录") == ["支付宝"]
+    assert f("仅导入招行(7211)的记录") == ["招行(7211)"]
+    assert f("只导入支付宝吧") == ["支付宝"]
+    assert f("只要零钱的记录就好") == ["零钱"]
+    assert f("只导入支付宝的记录吧") == ["支付宝"]
+    assert f("只导入支付宝的5-7月吧") == ["支付宝"]
+    assert f("只导入支付宝和微信的记录吧") == ["支付宝", "微信"]
+    assert f("只导入支付宝的5-7月记录吧") == ["支付宝"]
+    # month phrasing belongs to parse_month_range — never an account scope
+    assert f("只对5-7月") is None
+    assert f("只导入5-7月") is None
+    assert f("只要5-7月的记录") is None
+    assert f("只导入第三季度") is None
+    assert f("只导入3季度的记录") is None
+    # speculative verbs invite garbage objects — only 导入/对账 trigger
+    assert f("只处理一下这份文件") is None
+    assert f("仅统计本月支出就好") is None
+    assert f("导入这份账单") is None
+    assert f("只要记完就行") is None
+    assert f("") is None
+
+
+async def test_note_scope_prefills_skip_and_records_only_kept(
+        clean_db, tmp_path):
+    acc_card = _mk_account("招行", number="6225 0000 0000 7211")
+    acc_wallet = _mk_account("零钱", atype=AccountType.wechat)
+    _mk_txn(acc_wallet, Decimal("68.12"), "2026-09-03T12:00:00", "永辉超市")
+    path = _wechat_file(tmp_path, [CARD, WALLET_INCOME, NEUTRAL, MATCHED])
+
+    r = await _settle_ledger(path, await _run(path, text="仅导入招行的记录"))
+    reason = r.get("pending_interrupt_reason") or r.get("reply") or ""
+    # card label auto-maps via last-4 and stays; every other label pre-skipped
+    assert "已按附言仅导入：招行" in reason
+    assert "已跳过账户：零钱、零钱通" in reason
+    assert "还没对上" not in reason        # kept label resolved — no account ask
+    assert "疑似漏记 1 笔" in reason       # only the CARD entry actionable
+    assert "账户已跳过" in reason          # wallet entries → 未核对, not 补记
+
+    r2 = await import_ledger_node(_resume(path, r["preliminary_data"], "全部补记"))
+    db = SessionLocal()
+    try:
+        made = db.query(Transaction).filter(Transaction.user_id == UID).filter(
+            Transaction.merchant.in_(["株式会社ＮＡＡ", "唐敏 (饭)"])).all()
+        assert len(made) == 1 and made[0].merchant == "株式会社ＮＡＡ"
+        assert made[0].account_id == acc_card
+    finally:
+        db.close()
+    assert "补记" in (r2.get("reply") or r2.get("pending_interrupt_reason") or "")
+
+
+async def test_note_scope_partial_names_warn(clean_db, tmp_path):
+    _mk_account("招行", number="6225 0000 0000 7211")
+    _mk_account("零钱", atype=AccountType.wechat)
+    path = _wechat_file(tmp_path, [CARD, MATCHED])
+
+    r = await _settle_ledger(path, await _run(path, text="只导入招行和不存在账户的记录"))
+    reason = r.get("pending_interrupt_reason") or r.get("reply") or ""
+    assert "已按附言仅导入：招行" in reason
+    assert "⚠️ 没认出账户「不存在账户」" in reason
+    assert "已跳过账户：零钱" in reason
+
+
+async def test_note_scope_no_match_fails_open(clean_db, tmp_path):
+    _mk_account("零钱", atype=AccountType.wechat)
+    path = _wechat_file(tmp_path, [CARD, MATCHED])
+
+    r = await _run(path, text="仅导入支付宝")
+    reason = r.get("pending_interrupt_reason") or ""
+    # nothing matched → unfiltered ask proceeds as if there were no note
+    assert "还没对上" in reason
+    assert "1 个支付账户还没对上" in reason       # only the card label unresolved
+    assert "⚠️ 没认出账户「支付宝」" in reason
+    assert "已跳过账户" not in reason
+
+
+async def test_note_scope_survives_midwalk_remap(clean_db, tmp_path):
+    """The remap redo re-enters the node stage-less — the note scope must
+    not re-apply and re-skip a label the user just remapped back in. The
+    parked source_note simulates the payload carrying the note (today it
+    doesn't; the note_scope marker, not that accident, is the guard)."""
+    _mk_account("招行", number="6225 0000 0000 7211")
+    wechathk_id = _mk_account("WechatHK", currency="CNY")
+    path = _wechat_file(tmp_path, [CARD, MATCHED])
+
+    r = await _settle_ledger(path, await _run(path, text="仅导入招行的记录"))
+    assert "已跳过账户：零钱" in (r.get("pending_interrupt_reason") or "")
+    r["preliminary_data"]["source_note"] = "仅导入招行的记录"   # worst case
+
+    fixed = await import_ledger_node(
+        _resume(path, r["preliminary_data"], "零钱 对应的是 WechatHK"))
+    rep = fixed.get("pending_interrupt_reason") or ""
+    assert "已把「零钱」改映射到「WechatHK」" in rep
+    assert "零钱→WechatHK（映射）" in rep
+    assert "已跳过账户：零钱" not in rep        # remap won — no re-skip
+    assert "已按附言仅导入：招行" in rep          # scope line still rendered
+    assert fixed["preliminary_data"]["account_map"]["零钱"] == wechathk_id
 
 
 # ── ledger ask ─────────────────────────────────────────────────────────

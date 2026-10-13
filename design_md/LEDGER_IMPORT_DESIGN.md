@@ -124,6 +124,16 @@
 - mismatch 的"账户记错"降级作用域 = 全部已映射账户 id；
 - reverse-diff 关闭（§1），故映射不用于此。
 
+### 5.4 附言账户范围（v3 新增）
+
+首条消息附言可声明只要某些账户：`仅导入招行的记录`、`只导入支付宝和微信`。
+
+- **解析（`_note_scope_names`，纯 regex 零 LLM）**：P1 `仅/只 + 导入/对账 + 名单 + 可选尾巴名词`（处理/统计等泛动词不触发——普通句子垃圾宾语太多）；P2 无动词形态（`只要/仅要/只有 X 的/的记录`）必须有 `的`/尾巴名词，防止普通句子误触发。名单按 `和及与、,/／+＋` 切分（不切空白，保住 `WeChat Pay HK`）；token 级拒绝纯数字/月份/季度词（`5-7月`、`第三季度` 归 `parse_month_range`/分块粒度领地，两套话术不互窜），分层剥尾（语气词 → 月份段 → 就好/就行 → 尾巴名词，粒可夹在名与尾之间）。
+- **作用（`_apply_note_account_scope`，首轮 `stage is None` 且 `result.note_scope` 未标记时恰好执行一次）**：账户名过 `_resolve_account`（exact/fuzzy/similar/alias）；label 保留 = 名字与 label CI 互舍 / 双方尾号相等 / `_resolve_one_label` 落到命中账户。未保留的 label 预填 `skipped_labels` —— 与合并追问里答「跳过」完全同权（只列出不补记）。None label（无账户列）永不静默丢弃。**一次性由 note_scope 标记保证而非 stage**：走查中改映射的 redo 会以无 stage 重入节点，标记不重放（改回来的 label 不会被附言重新跳过，见回归测试 `test_note_scope_survives_midwalk_remap`）。
+- **fail-open**：附言所有名字都没命中（拼错/文件里没有）→ 不跳过任何 label，照常全量走，警告 ⚠️ 附在追问/报告里；部分命中 → 应用命中部分，未命中的逐名警告（含 ambiguous 提示）。
+- **渲染**：结果挂在 `result.note_scope`（随 parse_result 穿过所有 pending/chunk 轮），报告「⏭️ 已跳过账户」行后输出 `📎 已按附言仅导入：X、Y` + 警告；账户追问 interrupt 尾部同样附上。
+- **不做**：排除语义（`不要零钱通`）、英文附言（`only import alipay`）、动作轮按账户批量忽略。
+
 ## 6. 分类映射——精确同名直通，其余 LLM 建议 + 确认 + 持久化（v2 新增）
 
 源文件分类（团团 20+ 种）→ 该用户分类（per-user）的**语义**映射，三层：
@@ -260,7 +270,7 @@
 ## 12. 测试计划（与实现同批交付，SQLite + mock LLM）
 
 1. `tests/test_tabular_import.py`（纯函数）：wechat profile（serial 日期、中性交易按交易类型、红包提现记收入入零钱、收入行支付方式 `/`→零钱、退款行跳过、金额列头币种）；编码级联（utf-8-sig/gbk fixture）；LLM schema 映射 mock（列索引校验、坏映射拒收）；中文币词表；行数截断；分块切分（按月/按季边界、行数阈值不触发/触发）。
-2. `tests/test_ledger_import_node.py`：全流程（xlsx→映射→报告→「全部补记」落库断言 account/ledger/category/notes/txn_date 时分秒）；源账本同名直取/新建（众数币种）/跳过回退币种/alias 持久化重导直通；后四位唯一/多命中/零命中；账户合并追问（`1=招行 2=新建 3=跳过`、区间答案 `1=新建 2-3=跳过` 一轮清空、`_parse_indexed_answers` 纯解析含倒序/波浪/至/荒谬跨度/值中连字符、坏语法退化单问、aliases 持久化断言、重导入免问）；两层解析（L2 自由文本 mock：账户/分类/源账本各一例、`_validated_norm_answers` 越界/空值/非 JSON 过滤、LLM 抛异常退回没看懂、整句捷径零 LLM 调用）；走查中纠正（wechat→微信别名错配→「对应的是 WechatHK」改映射+别名搬家+当前块重渲染、未知标签落回没看懂、目标非账户具名报错）；分类映射（精确同名直通不过 LLM、LLM 建议 mock、「确认」与逐条改、区间 `1-3=跳过` 一轮清空、categories.aliases 持久化与重导直通、非法目标按跳过、补记分类落库断言）；源账本区间 `1-2=跳过`；账本轮重扫接住 UI 新建（「已新建」）；分块（4452 行 fixture → 粒度问 → 从最近块倒走、「继续」前进、「停」收尾汇总、无动作块自动跳过且合并一行、TTL 丢失后重发文件 → 已补记块自动跳过）；月份直达（`只对5-7月` 筛 3 块且正序、裸月份取最近年份、`去2026-03` 跳转后序作废、无效月份回复跨度、附言"对5-7月的"免粒度问、≤500 行文件的范围过滤）；跨币种补记 timeseries mock 成功/失败落未核对；`补2026-08` 月度语法；删除带 csv 的消息 → 文件清理。
+2. `tests/test_ledger_import_node.py`：全流程（xlsx→映射→报告→「全部补记」落库断言 account/ledger/category/notes/txn_date 时分秒）；源账本同名直取/新建（众数币种）/跳过回退币种/alias 持久化重导直通；后四位唯一/多命中/零命中；账户合并追问（`1=招行 2=新建 3=跳过`、区间答案 `1=新建 2-3=跳过` 一轮清空、`_parse_indexed_answers` 纯解析含倒序/波浪/至/荒谬跨度/值中连字符、坏语法退化单问、aliases 持久化断言、重导入免问）；两层解析（L2 自由文本 mock：账户/分类/源账本各一例、`_validated_norm_answers` 越界/空值/非 JSON 过滤、LLM 抛异常退回没看懂、整句捷径零 LLM 调用）；走查中纠正（wechat→微信别名错配→「对应的是 WechatHK」改映射+别名搬家+当前块重渲染、未知标签落回没看懂、目标非账户具名报错）；分类映射（精确同名直通不过 LLM、LLM 建议 mock、「确认」与逐条改、区间 `1-3=跳过` 一轮清空、categories.aliases 持久化与重导直通、非法目标按跳过、补记分类落库断言）；源账本区间 `1-2=跳过`；账本轮重扫接住 UI 新建（「已新建」）；分块（4452 行 fixture → 粒度问 → 从最近块倒走、「继续」前进、「停」收尾汇总、无动作块自动跳过且合并一行、TTL 丢失后重发文件 → 已补记块自动跳过）；月份直达（`只对5-7月` 筛 3 块且正序、裸月份取最近年份、`去2026-03` 跳转后序作废、无效月份回复跨度、附言"对5-7月的"免粒度问、≤500 行文件的范围过滤）；跨币种补记 timeseries mock 成功/失败落未核对；`补2026-08` 月度语法；附言账户范围（§5.4：`_note_scope_names` 纯解析矩阵含月份话术不互窜/泛动词不触发、预跳过后追问只问命中 label + 📎/⚠️ 渲染、部分命中警告、全未命中 fail-open 照常追问、改映射 redo 不重放）；删除带 csv 的消息 → 文件清理。
 3. `tests/test_reconciliation.py` 增补：`reverse_diff_account_ids=None` 不产 reverse-diff、PDF 路径行为回归不变。
 4. classifier eval：`eval_classifier.py --compare` 基线不回退（描述变更后）。
 5. migration：`Category.aliases` 升级/回滚冒烟（RUN_INTEGRATION）。
