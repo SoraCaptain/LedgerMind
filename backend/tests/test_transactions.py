@@ -783,7 +783,7 @@ class TestUpdateTransactionTool:
     def test_amount_edit_recalculates_base_amount_and_balance(self):
         account_name = "UpdateTxToolBank"
         r = json.loads(create_account_tool.invoke(
-            {"name": account_name, "acc_type": "bank", "currency": settings.BASE_CURRENCY}
+            {"user_id": 1, "name": account_name, "acc_type": "bank", "currency": settings.BASE_CURRENCY}
         ))
         assert r.get("ok"), r
         account_id = r["account_id"]

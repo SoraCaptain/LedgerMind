@@ -232,7 +232,9 @@ class LedgerGraphRuntime:
                     db.refresh(user)
                 user_id = user.id
             elif user_id is None:
-                user_id = 1
+                raise ValueError(
+                    "chat() requires user_id or sender — refusing to "
+                    "attribute the conversation to a fallback user")
         finally:
             db.close()
 

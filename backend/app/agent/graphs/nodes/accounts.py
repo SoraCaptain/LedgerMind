@@ -93,7 +93,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
         "currency": currency,
         "off_book": bool(data.get("off_book")),
         "number": (data.get("number") or "").strip() or None,
-        "user_id": state.get("user_id") or 1,
+        "user_id": state.get("user_id"),
     }))
     if r.get("ok"):
         off_note = "，表外账户：其交易不计入你的收支统计和资产" if r.get("off_book") else ""
@@ -480,7 +480,7 @@ async def tool_node(state: LedgerGraphState) -> dict:
                 "mode": mode,
                 "reason": data.get("reason"),
                 "adjusted_by": f"agent:user{state.get('user_id') or '?'}",
-                "user_id": state.get("user_id") or 1,
+                "user_id": state.get("user_id"),
             }))
             if acc is None and "not found" in str(r.get("error", "")):
                 return {"reply": _account_clarify_text(db, raw_name, state.get("user_id"), "not_found")}
@@ -613,7 +613,7 @@ async def tool_node(state: LedgerGraphState) -> dict:
                     return {"reply": _account_clarify_text(db, name, uid, rsn)}
                 r = json.loads(get_account_balance_tool.invoke({
                     "name": acc.name,
-                    "user_id": uid or 1,
+                    "user_id": uid,
                 }))
             finally:
                 db.close()

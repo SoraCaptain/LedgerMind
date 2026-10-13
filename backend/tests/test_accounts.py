@@ -138,14 +138,14 @@ class TestAdjustBalanceTool:
         # single-currency (no exchange-rate fetch); cross-currency behavior
         # is covered by test_cross_currency_add_mode below.
         r = json.loads(create_account_tool.invoke(
-            {"name": name, "acc_type": "bank", "currency": currency, "initial_balance": initial}
+            {"user_id": 1, "name": name, "acc_type": "bank", "currency": currency, "initial_balance": initial}
         ))
         assert r.get("ok"), r
 
     def test_positive_delta(self):
         self._create("AdjBankPos")
         r = json.loads(adjust_account_balance_tool.invoke(
-            {"name": "AdjBankPos", "amount": 30, "reason": "充值"}
+            {"user_id": 1, "name": "AdjBankPos", "amount": 30, "reason": "充值"}
         ))
         assert r.get("ok"), r
         assert r["previous_balance"] == 100.0
@@ -154,7 +154,7 @@ class TestAdjustBalanceTool:
     def test_negative_delta(self):
         self._create("AdjBankNeg")
         r = json.loads(adjust_account_balance_tool.invoke(
-            {"name": "AdjBankNeg", "amount": -30}
+            {"user_id": 1, "name": "AdjBankNeg", "amount": -30}
         ))
         assert r.get("ok"), r
         assert r["previous_balance"] == 100.0
@@ -162,7 +162,7 @@ class TestAdjustBalanceTool:
 
     def test_account_not_found(self):
         r = json.loads(adjust_account_balance_tool.invoke(
-            {"name": "NoSuchAccountAdj", "amount": 10}
+            {"user_id": 1, "name": "NoSuchAccountAdj", "amount": 10}
         ))
         assert "error" in r
         assert "not found" in r["error"]
@@ -170,7 +170,7 @@ class TestAdjustBalanceTool:
     def test_set_mode_without_flows(self):
         self._create("AdjBankSet")
         r = json.loads(adjust_account_balance_tool.invoke(
-            {"name": "AdjBankSet", "amount": 500, "mode": "set"}
+            {"user_id": 1, "name": "AdjBankSet", "amount": 500, "mode": "set"}
         ))
         assert r.get("ok"), r
         assert r["mode"] == "set"
@@ -184,7 +184,7 @@ class TestAdjustBalanceTool:
         balance never changes)."""
         name = "AdjBankSetFlows"
         r = json.loads(create_account_tool.invoke(
-            {"name": name, "acc_type": "bank", "currency": "CNY", "initial_balance": 100.0}
+            {"user_id": 1, "name": name, "acc_type": "bank", "currency": "CNY", "initial_balance": 100.0}
         ))
         assert r.get("ok"), r
         account_id = r["account_id"]
@@ -207,7 +207,7 @@ class TestAdjustBalanceTool:
 
             # visible = 100 stored + 50 income = 150 → set to 1000
             r2 = json.loads(adjust_account_balance_tool.invoke(
-                {"name": name, "amount": 1000, "mode": "set"}
+                {"user_id": 1, "name": name, "amount": 1000, "mode": "set"}
             ))
             assert r2.get("ok"), r2
             assert r2["previous_balance"] == 150.0    # visible before
@@ -216,7 +216,7 @@ class TestAdjustBalanceTool:
             assert r2["transaction_id"] > 0           # recorded as a txn
 
             # balance queries must agree with the set target
-            b = json.loads(get_account_balance_tool.invoke({"name": name}))
+            b = json.loads(get_account_balance_tool.invoke({"user_id": 1, "name": name}))
             assert b.get("ok"), b
             assert b["balance"] == 1000.0
             assert b["opening_balance"] == 100.0      # stored balance untouched
@@ -230,7 +230,7 @@ class TestAdjustBalanceTool:
         self._create("AdjBankJPY", initial=100.0, currency="JPY")
 
         r = json.loads(adjust_account_balance_tool.invoke(
-            {"name": "AdjBankJPY", "amount": 1000, "reason": "日元账户对账"}
+            {"user_id": 1, "name": "AdjBankJPY", "amount": 1000, "reason": "日元账户对账"}
         ))
         assert r.get("ok"), r
         assert r["currency"] == "JPY"
@@ -260,14 +260,14 @@ class TestAdjustBalanceTool:
         self._create("AdjBankJPYSet", initial=100.0, currency="JPY")
 
         r = json.loads(adjust_account_balance_tool.invoke(
-            {"name": "AdjBankJPYSet", "amount": 4000, "mode": "set"}
+            {"user_id": 1, "name": "AdjBankJPYSet", "amount": 4000, "mode": "set"}
         ))
         assert r.get("ok"), r
         assert r["currency"] == "JPY"
         assert r["delta"] == 3900.0
         assert r["previous_balance"] == 100.0
         assert r["new_balance"] == 4000.0
-        b = json.loads(get_account_balance_tool.invoke({"name": "AdjBankJPYSet"}))
+        b = json.loads(get_account_balance_tool.invoke({"user_id": 1, "name": "AdjBankJPYSet"}))
         assert b["balance"] == 4000.0
 
 
@@ -278,7 +278,7 @@ class TestListAccountsTool:
     def test_balance_is_opening_plus_transaction_flows(self):
         name = "ListUnifiedBank"
         r = json.loads(create_account_tool.invoke(
-            {"name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": 100.0}
+            {"user_id": 1, "name": name, "acc_type": "bank", "currency": "HKD", "initial_balance": 100.0}
         ))
         assert r.get("ok"), r
         account_id = r["account_id"]

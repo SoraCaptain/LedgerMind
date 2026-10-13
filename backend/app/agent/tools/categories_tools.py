@@ -19,7 +19,9 @@ def create_category_tool(name: str, cat_type: str, user_id: int | None = None, c
     """Create a new spending/income/transfer category. Pass user_id for per-user categories."""
     db = _sess()
     try:
-        owner_id = user_id or 1
+        if user_id is None:
+            return json.dumps({"error": "user_id is required"})
+        owner_id = user_id
         existing = db.query(Category).filter(Category.name == name, Category.user_id == owner_id).first()
         if existing:
             return json.dumps({"error": f"Category '{name}' already exists"})
@@ -36,8 +38,10 @@ def create_category_tool(name: str, cat_type: str, user_id: int | None = None, c
 
 
 @tool
-def list_categories_tool(user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def list_categories_tool(user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """List a user's categories."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         cats = db.query(Category).filter(Category.user_id == user_id).all()
@@ -47,10 +51,12 @@ def list_categories_tool(user_id: int = 1, config: RunnableConfig | None = None)
 
 
 @tool
-def update_category_tool(category_id: int, name: str | None = None, cat_type: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def update_category_tool(category_id: int, name: str | None = None, cat_type: str | None = None, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Update a category's name or type. Only categories owned by user_id can
     be updated. Error JSON for: unknown id, invalid cat_type (must be
     expense/income/transfer/adjustment), or a name another category holds."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         cat = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()
@@ -78,8 +84,10 @@ def update_category_tool(category_id: int, name: str | None = None, cat_type: st
 
 
 @tool
-def delete_category_tool(category_id: int, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def delete_category_tool(category_id: int, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Delete a category. Only categories owned by user_id can be deleted."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         cat = db.query(Category).filter(Category.id == category_id, Category.user_id == user_id).first()

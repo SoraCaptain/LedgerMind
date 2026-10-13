@@ -66,11 +66,13 @@ def _sess() -> Session:
 
 
 @tool
-def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, off_book: bool = False, number: str | None = None, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def create_account_tool(name: str, acc_type: str, currency: str | None = None, initial_balance: float = 0.0, notes: str | None = None, off_book: bool = False, number: str | None = None, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Create a new payment account (bank, alipay, wechat, cash, etc.) for a user.
     Optionally set an initial balance. off_book=True marks an off-book account
     (公司卡/代付 — funds not the user's): its txns are excluded from income/
     expense stats and asset totals unless explicitly requested."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         normalized_currency = _normalize_currency(currency)
@@ -96,12 +98,14 @@ def create_account_tool(name: str, acc_type: str, currency: str | None = None, i
 
 
 @tool
-def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_contains: str | None = None, min_balance: float | None = None, max_balance: float | None = None, config: RunnableConfig | None = None) -> str:
+def list_accounts_tool(user_id: int | None = None, acc_type: str | None = None, name_contains: str | None = None, min_balance: float | None = None, max_balance: float | None = None, config: RunnableConfig | None = None) -> str:
     """List a user's available payment accounts with their current balance
     (opening balance + recorded transactions) in each account's own currency.
     Optional filters: acc_type (e.g. credit_card, alipay — informal names like
     '信用卡' are accepted), name_contains (fuzzy name match),
     min_balance / max_balance (range on current balance)."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         q = db.query(Account).filter(Account.user_id == user_id)
@@ -127,10 +131,12 @@ def list_accounts_tool(user_id: int = 1, acc_type: str | None = None, name_conta
 
 
 @tool
-def get_account_balance_tool(name: str = "", user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def get_account_balance_tool(name: str = "", user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Query a single account's current balance (opening balance + recorded
     transaction flows) in the account's own currency. `name` accepts an exact account
     name or a unique partial match; returns error=ambiguous/not_found otherwise."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         needle = (name or "").strip()
@@ -172,10 +178,12 @@ def get_account_types_tool(config: RunnableConfig | None = None) -> str:
 
 
 @tool
-def delete_account_tool(account_id: int, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def delete_account_tool(account_id: int, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Delete an account. Transactions referencing it — as the payer
     (account_id) or the transfer destination (to_account_id) — block deletion;
     its balance-adjustment audit records are cascade-deleted in the same tx."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         acc = db.query(Account).filter(Account.id == account_id, Account.user_id == user_id).first()
@@ -207,7 +215,7 @@ def delete_account_tool(account_id: int, user_id: int = 1, config: RunnableConfi
 
 
 @tool
-def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", reason: str | None = None, adjusted_by: str = "agent", user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", reason: str | None = None, adjusted_by: str = "agent", user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Adjust an existing account's balance. The amount is denominated in the
     account's own currency (a 日元 account adjusts in JPY) — no exchange rate
     is involved, and the adjustment belongs to no ledger. mode='add': amount
@@ -220,6 +228,8 @@ def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", rea
     deleting that transaction reverts the adjustment. Returns
     previous_balance/new_balance as the visible (current) balance so replies
     match balance queries."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     db = _sess()
     try:
         acc = db.query(Account).filter(Account.user_id == user_id, Account.name == name).first()
@@ -254,7 +264,7 @@ def adjust_account_balance_tool(name: str, amount: float, mode: str = "add", rea
         db.close()
 
 @tool
-def merge_accounts_tool(source_id: int, target_id: int, execute: bool = False, keep_source: bool = False, user_id: int = 1, config: RunnableConfig | None = None) -> str:
+def merge_accounts_tool(source_id: int, target_id: int, execute: bool = False, keep_source: bool = False, user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Merge two accounts: transactions (payer and transfer destination)
     and balance-adjustment records move from source to target. With
     keep_source=False (standard merge) the aliases and card number move,
@@ -262,6 +272,8 @@ def merge_accounts_tool(source_id: int, target_id: int, execute: bool = False, k
     keep_source=True keeps the source account with its balance and aliases.
     Call WITHOUT execute first — the returned dry-run summary is what the
     user must confirm; execute=True performs the merge."""
+    if user_id is None:
+        return json.dumps({"error": "user_id is required"})
     from app.services.account_merge import merge_accounts
 
     db = _sess()
