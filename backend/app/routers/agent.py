@@ -103,9 +103,9 @@ async def delete_message(
 ):
     """Delete one chat message (scoped to the token's user). Its uploaded
     image file (and thumbnail) goes with it when no other message still
-    references the same URL — uploads are per-send, so an unreferenced file
-    is an orphan. Transaction attachments are separate copies and are never
-    touched."""
+    references the same URL — uploads are content-deduped, so several
+    messages can share one file; it dies with its last reference.
+    Transaction attachments are separate copies and are never touched."""
     row = db.query(ChatMessage).filter(
         ChatMessage.id == message_id, ChatMessage.user_id == user.id
     ).first()
@@ -125,7 +125,7 @@ async def delete_message(
 
             from app.routers.upload import UPLOAD_DIR
 
-            filename = os.path.basename(image_url)          # <uuid>.jpeg
+            filename = os.path.basename(image_url)          # <sha256>.jpeg
             base = filename.rsplit(".", 1)[0]
             for name in (filename, f"{base}.thumb.jpeg"):
                 try:

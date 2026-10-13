@@ -5,15 +5,19 @@ handed to the agent for OCR — the raw image bytes are discarded. Documents
 
 Why image normalization: uploads are iPhone photos (2-4MB). Serving the raw bytes as
 a chat thumbnail fails outright on tailscale/phone paths (frame renders, image
-never loads) and wastes disk. Stored variants:
-  <uuid>.jpeg        normalized original, shortest edge ≤1024 (~150-250KB)
-  <uuid>.thumb.jpeg  300px thumbnail (~10-20KB) — chat bubble src
-Legacy raw files are still served as-is when no variant exists.
+never loads) and wastes disk. Stored variants (filenames are the sha256
+of the stored bytes — identical re-uploads reuse the existing file; the
+new chat message just references the same URL, and the file dies with
+its last referencing message):
+  <sha256>.jpeg        normalized original, shortest edge ≤1024 (~150-250KB)
+  <sha256>.thumb.jpeg  300px thumbnail (~10-20KB) — chat bubble src
+Documents (PDF/CSV/Excel) are stored as-is under their content hash too.
+Legacy uuid-named files are still served as-is when no variant exists.
 """
 
+import hashlib
 import io
 import os
-import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
@@ -87,10 +91,10 @@ class UploadResponse(BaseModel):
     url: str        # browser-accessible URL for chat display
 
 
-def _variants(filename: str) -> tuple[str, str]:
-    """(display, thumb) file paths for an uploaded <uuid>.jpeg."""
-    base = filename.rsplit(".", 1)[0]
-    return f"{base}.jpeg", f"{base}.thumb.jpeg"
+def _content_digest(data: bytes) -> str:
+    """sha256 of the bytes as stored — content-addressed names make an
+    identical re-upload reuse the file instead of piling up copies."""
+    return hashlib.sha256(data).hexdigest()
 
 
 # Both paths must answer directly: a no-slash POST otherwise gets FastAPI's
@@ -112,11 +116,13 @@ async def upload_image(file: UploadFile = File(...), user: User = Depends(get_cu
             raise HTTPException(status_code=422, detail=f"文件内容不是有效的 {magic_label[1]}")
         if len(content) > DOC_MAX_BYTES:
             raise HTTPException(status_code=413, detail="文件太大（上限 20MB）")
-        name = f"{uuid.uuid4().hex}{ext}"
-        with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
-            f.write(content)
+        name = f"{_content_digest(content)}{ext}"
+        path = os.path.join(UPLOAD_DIR, name)
+        if not os.path.isfile(path):
+            with open(path, "wb") as f:
+                f.write(content)
         return UploadResponse(
-            path=os.path.abspath(os.path.join(UPLOAD_DIR, name)),
+            path=os.path.abspath(path),
             filename=name,
             url=f"/api/v1/upload/{name}",
         )
@@ -126,17 +132,24 @@ async def upload_image(file: UploadFile = File(...), user: User = Depends(get_cu
     except Exception:
         raise HTTPException(status_code=422, detail=f"文件 {file.filename!r} 无法解码为图片")
 
-    base = uuid.uuid4().hex
-    display_name, thumb_name = _variants(f"{base}.jpeg")
-    img.save(os.path.join(UPLOAD_DIR, display_name), "JPEG", quality=80)
-    thumb = img.copy()
-    thumb.thumbnail((THUMB_EDGE, THUMB_EDGE))
-    thumb.save(os.path.join(UPLOAD_DIR, thumb_name), "JPEG", quality=75)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=80)
+    display = buf.getvalue()
+    base = _content_digest(display)
+    display_path = os.path.join(UPLOAD_DIR, f"{base}.jpeg")
+    if not os.path.isfile(display_path):
+        with open(display_path, "wb") as f:
+            f.write(display)
+    thumb_path = os.path.join(UPLOAD_DIR, f"{base}.thumb.jpeg")
+    if not os.path.isfile(thumb_path):
+        thumb = img.copy()
+        thumb.thumbnail((THUMB_EDGE, THUMB_EDGE))
+        thumb.save(thumb_path, "JPEG", quality=75)
 
     return UploadResponse(
-        path=os.path.abspath(os.path.join(UPLOAD_DIR, display_name)),
-        filename=display_name,
-        url=f"/api/v1/upload/{display_name}",
+        path=os.path.abspath(display_path),
+        filename=f"{base}.jpeg",
+        url=f"/api/v1/upload/{base}.jpeg",
     )
 
 
@@ -150,7 +163,7 @@ def get_uploaded_image(filename: str, size: str = Query(default="display"), down
     download=1 → Content-Disposition: attachment, so the browser saves the
     file instead of displaying it (chat lightbox download button).
     """
-    # uuid filenames only — reject anything resembling a traversal attempt
+    # reject anything resembling a traversal attempt
     if "/" in filename or "\\" in filename or ".." in filename or filename.startswith("."):
         raise HTTPException(status_code=400, detail="Invalid filename")
 

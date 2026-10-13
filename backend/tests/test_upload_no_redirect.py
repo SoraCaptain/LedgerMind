@@ -86,6 +86,39 @@ def test_upload_compresses_into_display_and_thumb(client, db):
     assert kept.size == (600, 400)
 
 
+def test_upload_identical_image_dedups(client, db):
+    """Same photo re-sent → one display + one thumb on disk, same URL."""
+    raw = _jpeg(3000, 2000)
+    posts = [
+        client.post("/api/v1/upload/", files={"file": ("p.jpg", raw, "image/jpeg")}).json()
+        for _ in range(2)
+    ]
+    assert posts[0] == posts[1]
+
+    files = sorted(p.name for p in os.scandir(upload_mod.UPLOAD_DIR))
+    base = posts[0]["filename"].rsplit(".", 1)[0]
+    assert files == [f"{base}.jpeg", f"{base}.thumb.jpeg"]
+
+    disp = Image.open(os.path.join(upload_mod.UPLOAD_DIR, posts[0]["filename"]))
+    assert disp.size == (1536, 1024)
+
+
+def test_dedup_hit_regenerates_missing_thumb(client, db):
+    """A crash between the two writes leaves a thumbless pair — the next
+    identical upload must heal it, not ship a broken chat bubble src."""
+    raw = _jpeg(1200, 900)
+    up1 = client.post("/api/v1/upload/", files={"file": ("p.jpg", raw, "image/jpeg")}).json()
+    os.remove(os.path.join(upload_mod.UPLOAD_DIR,
+                           up1["filename"].rsplit(".", 1)[0] + ".thumb.jpeg"))
+
+    up2 = client.post("/api/v1/upload/", files={"file": ("p.jpg", raw, "image/jpeg")}).json()
+
+    assert up2 == up1
+    thumb = Image.open(os.path.join(
+        upload_mod.UPLOAD_DIR, up1["filename"].rsplit(".", 1)[0] + ".thumb.jpeg"))
+    assert max(thumb.size) == 300
+
+
 def test_get_serves_legacy_raw_file_without_variants(client, db, tmp_path):
     """Files uploaded before compression existed are served as-is."""
     legacy = "old-uuid.jpeg"

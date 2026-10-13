@@ -55,6 +55,35 @@ def test_upload_pdf_cap_boundary_passes(client, tmp_path, monkeypatch):
     assert _upload(client).status_code == 200
 
 
+def test_upload_pdf_dedup_reuses_file(client, tmp_path, monkeypatch):
+    """Identical content hashes to one filename — a re-upload (the classic
+    're-sent the same statement after a lost walk' case) must not pile up
+    copies; the new message simply references the same URL."""
+    monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
+
+    a = _upload(client).json()
+    b = _upload(client, filename="renamed.pdf").json()
+
+    assert a == b
+    assert len(list(tmp_path.iterdir())) == 1
+    assert (tmp_path / a["filename"]).read_bytes() == PDF_BYTES
+
+
+def test_delete_keeps_deduped_file_until_last_reference(client, db, tmp_path, monkeypatch):
+    """Dedup makes URL sharing the norm — the file survives while any
+    message still references it, and dies with the last one."""
+    monkeypatch.setattr(upload_mod, "UPLOAD_DIR", str(tmp_path))
+    url = _upload(client).json()["url"]
+    fname = url.rsplit("/", 1)[1]
+
+    m1 = _mk_msg(1, url)
+    m2 = _mk_msg(1, url)
+    assert client.delete(f"/api/v1/agent/messages/{m1}?user_id=1").status_code == 204
+    assert (tmp_path / fname).exists()
+    assert client.delete(f"/api/v1/agent/messages/{m2}?user_id=1").status_code == 204
+    assert not (tmp_path / fname).exists()
+
+
 def test_upload_fake_pdf_rejected(client, tmp_path, monkeypatch):
     """Bytes must actually be a PDF — a renamed arbitrary file doesn't get
     stored and served inline as application/pdf."""
