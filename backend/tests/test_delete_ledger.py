@@ -434,3 +434,22 @@ async def test_e2e_delete_ledger_confirm_flow(monkeypatch):
         finally:
             db.close()
         agent_runtime._pending.pop(str(uid), None)
+
+
+async def test_delete_ledger_resume_unresolved_target_clarifies():
+    """A resume round with a non-cancel, non-confirm answer and an
+    unresolved target lands on the same clarify as the first round — the
+    resume branch owns only the cancel check, everything else falls
+    through to the unconditional block."""
+    _cleanup_dl()
+    try:
+        # not_found: the saved target still doesn't resolve
+        r = await delete_ledger_node(_state(
+            {"target_name": "DL不存在XYZ"}, text="嗯那本吧", asked_count=1))
+        assert "未找到账本" in r["reply"], r
+        # no_target: nothing merged — explicit re-ask interrupt
+        r = await delete_ledger_node(_state({}, text="随便说点什么", asked_count=1))
+        assert "要删除哪个账本" in (r.get("pending_interrupt_reason") or ""), r
+        assert r["asked_count"] == 2
+    finally:
+        _cleanup_dl()

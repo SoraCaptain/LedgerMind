@@ -337,3 +337,19 @@ async def test_rest_delete_cascades_adjustments():
             db.close()
     finally:
         _cleanup()
+
+
+async def test_delete_account_resume_unresolved_target_clarifies():
+    """Mirror of the ledger case: resume round, non-cancel/non-confirm
+    answer, unresolved target → the unconditional clarify below."""
+    _cleanup()
+    _mk_account("DA某个")
+    try:
+        r = await delete_account_node(_state(
+            {"name": "DA不存在XYZ"}, text="嗯那个吧", asked_count=1))
+        assert "未找到账户" in r["reply"], r
+        r = await delete_account_node(_state({}, text="随便说点什么", asked_count=1))
+        assert "要删除哪个账户" in (r.get("pending_interrupt_reason") or ""), r
+        assert r["asked_count"] == 2
+    finally:
+        _cleanup()

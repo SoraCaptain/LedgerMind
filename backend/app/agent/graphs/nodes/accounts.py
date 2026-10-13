@@ -386,17 +386,8 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
         if asked >= 1 and not confirmed:
             if text in _ACC_DEL_NO:
                 return {"reply": "已取消删除账户。"}
-            if acc is None:
-                if reason == "ambiguous":
-                    return {"reply": f"「{name}」匹配到多个账户：{_acc_names_line(db, user_id)}。请用完整名称。"}
-                if reason == "not_found":
-                    hints = _suggest_entities(db, name, user_id)
-                    hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
-                    return {"reply": f"未找到账户「{name}」。{hint_line}\n你的账户：{available}"}
-                # no_target — the answer was probably the account name but the
-                # classifier failed to merge it; ask explicitly
-                return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
             # target resolved but no explicit yes — keep asking for confirmation
+            # (an unresolved target falls through to the identical clarify below)
 
         if acc is None:
             if reason == "ambiguous":
@@ -405,6 +396,8 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
                 hints = _suggest_entities(db, name, user_id)
                 hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
                 return {"reply": f"未找到账户「{name}」。{hint_line}\n你的账户：{available}"}
+            # no_target — the answer was probably the account name but the
+            # classifier failed to merge it; ask explicitly
             return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
 
         # Pre-flight: transactions referencing this account block deletion

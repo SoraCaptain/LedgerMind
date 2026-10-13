@@ -200,21 +200,16 @@ async def delete_ledger_node(state: LedgerGraphState) -> dict:
     if asked >= 1 and not confirmed:
         if text in _DEL_NO:
             return {"reply": "已取消删除账本。"}
-        if tgt is None:
-            if reason == "ambiguous":
-                return {"reply": f"「{(data.get('target_name') or '').strip()}」匹配到多个账本，请说完整名称。\n可用账本：{available}"}
-            if reason == "not_found":
-                return {"reply": f"未找到账本「{(data.get('target_name') or data.get('target_currency') or '').strip()}」。\n可用账本：{available}"}
-            # no_target — user's answer was probably the ledger name but the
-            # classifier failed to merge it; ask explicitly
-            return _delete_interrupt(f"要删除哪个账本？可用账本：{available}", data, asked)
         # target resolved but no explicit yes — keep asking for confirmation
+        # (an unresolved target falls through to the identical clarify below)
 
     if tgt is None:
         if reason == "ambiguous":
             return {"reply": f"「{(data.get('target_name') or '').strip()}」匹配到多个账本，请说完整名称。\n可用账本：{available}"}
         if reason == "not_found":
             return {"reply": f"未找到账本「{(data.get('target_name') or data.get('target_currency') or '').strip()}」。\n可用账本：{available}"}
+        # no_target — user's answer was probably the ledger name but the
+        # classifier failed to merge it; ask explicitly
         return _delete_interrupt(f"要删除哪个账本？可用账本：{available}", data, asked)
 
     # Pre-flight counts: transactions block, budgets go with the ledger

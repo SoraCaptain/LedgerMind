@@ -16,7 +16,7 @@ class AgentSettings(BaseSettings):
     llm_request_timeout: int = 120
 
     # Vision (AIDI servers)
-    cv_server: str = "http://10.6.88.52:8200"
+    cv_server: str = "http://127.0.0.1:8200"
     vlm_server: str = "https://api.deepseek.com/v1"  # OpenAI-style base URL incl. /v1
     vlm_model: str = "deepseek-flash"
     cv_timeout: int = 60

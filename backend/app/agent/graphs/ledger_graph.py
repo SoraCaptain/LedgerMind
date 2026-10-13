@@ -29,7 +29,7 @@ from app.agent.graphs.nodes.ledgers import (
     delete_ledger_node,
     update_ledger_node,
 )
-from app.agent.graphs.nodes.receipts import _build_receipt_clarify, parse_receipt_node
+from app.agent.graphs.nodes.receipts import parse_receipt_node
 from app.agent.graphs.nodes.statements import parse_statement_node
 from app.agent.graphs.nodes.reports import (
     budget_node,
@@ -82,7 +82,6 @@ __all__ = [
     "_normalize_account_currency",
     "_CURRENCY_ALIASES",
     "_build_entity_context",
-    "_build_receipt_clarify",
     "_resolve_account",
     "_resolve_category",
     "_resolve_ledger",

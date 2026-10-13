@@ -181,7 +181,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `MODEL_NAME` | deepseek-flash | Agent 主路径模型名 |
 | `LLM_MODEL` | deepseek-flash | Signal webhook fallback 路径的模型名（与主路径同端点时同值） |
 | `LLM_DISABLE_THINKING` | false | 本地 Qwen3 thinking 模型建议设 1：跳过 reasoning tokens（分类任务 16s → 1s）；网上 API 保持关闭 |
-| `CV_SERVER` | `http://10.6.88.17:8200` | AIDI CV server for OCR |
+| `CV_SERVER` | `http://127.0.0.1:8200` | PaddleOCR AIDI 服务地址；**仅 `OCR_BACKEND=cv` 时使用**（默认 vllm 路径不经过它），默认指本机 |
 | `VLM_SERVER` | `https://api.deepseek.com/v1` | VLM 图片问答端点（OpenAI-compatible base URL 含 /v1；原本地 Qwen3-VL 已退役，鉴权复用 LLM_API_KEY） |
 | `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing（agent graph 全链路，`observability/tracing.py`） |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |

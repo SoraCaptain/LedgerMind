@@ -210,7 +210,7 @@ backend/app/agent/
 | `model_name` | `deepseek-flash` | |
 | `llm_request_timeout` | 120 | |
 | `embed_api_url` | `http://10.6.88.13:8001/v1/embeddings` | **未使用** |
-| `cv_server` | `http://10.6.88.52:8200` | **与 AGENTS.md 的 10.6.88.17 不一致** |
+| `cv_server` | `http://127.0.0.1:8200` | 休眠旋钮：仅 `OCR_BACKEND=cv` 时使用（默认 vllm 不经过；2026-10-13 由 10.6.88.52 改为本机占位，旧 AIDI 盒均已不可达） |
 | `cv_timeout` | 60 | |
 | `vlm_server` / `vlm_model` / `vlm_timeout` | `https://api.deepseek.com/v1` / `deepseek-flash` / 120 | VLM 同走 DeepSeek，带 Bearer（复用 llm_api_key）；vlm_server 语义 = 含 /v1 的 base URL |
 | `memory_db_path` | `data/memory/ledger_memory.sqlite3` | PersistentMemory 用，当前死代码 |
@@ -586,7 +586,7 @@ Vite proxy 当前指向 :8008；nginx compose 段被注释。改端口时同步 
 3. ~~tool_registry skill 加载 import 不存在的模块，异常被裸 except 吞；get_tools() 无调用方~~（2026-10-13 已随桩拆除解决）
 4. **`update_transaction` / `delete_transaction` 无 user/ledger 校验**（越权风险）；`query_transactions` 也无 user 过滤
 5. **REST transactions/reports 用 `settings.BASE_CURRENCY`** 而非 `ledger.currency`（`transactions.py:58,79`）；reports 无 user 过滤；budgets DELETE 无归属校验
-6. **AgentSettings 默认值与 AGENTS.md 不一致**：LLM 8003 vs 8002、CV `10.6.88.52` vs `10.6.88.17`；`.env.example` 未同步 agent 变量
+6. **AgentSettings 默认值与 AGENTS.md 不一致**：LLM 8003 vs 8002；CV 地址已于 2026-10-13 统一为本机占位（cv_server 休眠，仅 OCR_BACKEND=cv 使用）；`.env.example` 未同步 agent 变量
 7. **死配置 / 死代码**：`embed_api_url`、`habit_cache_ttl_sec`、`pending_interrupt_ttl_min`、`PersistentMemory`（save_graph_result/build_memory_context）、`state.interrupt_payload`（`tool_execution_mode`/`enable_md_skills` 等已于 2026-10-13 随僵尸链拆除）
 8. **调试残留**：`ledger_graph.py:191` 的 `print('state conversation_history:', ...)`
 9. **置信度阈值文案不一致**：prompt 写 `< 0.5`，代码判 `< 0.4`
