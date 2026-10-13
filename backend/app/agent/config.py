@@ -8,33 +8,34 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class AgentSettings(BaseSettings):
     # LLM (any OpenAI-compatible endpoint: local vLLM or online token API)
-    llm_api_url: str = "http://10.6.88.13:8003/v1"
+    llm_api_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""  # empty → "dummy" (local vLLM); set for online APIs
     llm_disable_thinking: bool = False  # vLLM/Qwen3: skip reasoning tokens (16s → 1s)
     embed_api_url: str = "http://10.6.88.13:8001/v1/embeddings"
-    model_name: str = "Qwen/Qwen3.6-35B-A3B"
+    model_name: str = "deepseek-flash"
     llm_request_timeout: int = 120
 
     # Vision (AIDI servers)
     cv_server: str = "http://10.6.88.52:8200"
-    vlm_server: str = "http://10.6.88.13:8002"
-    vlm_model: str = "Qwen/Qwen3-VL-8B-Instruct"
+    vlm_server: str = "https://api.deepseek.com/v1"  # OpenAI-style base URL incl. /v1
+    vlm_model: str = "deepseek-flash"
     cv_timeout: int = 60
     vlm_timeout: int = 120
 
-    # OCR backend: "vllm" routes OCR through a vision-capable vLLM endpoint;
-    # "cv" keeps the original PaddleOCR AIDI server (cv_server). ocr_api_url /
-    # ocr_api_key default to the agent's llm_api_url / llm_api_key, but MUST
-    # point elsewhere when the agent LLM differs (e.g. local Qwen for chat +
-    # deepseek-flash for vision).
+    # OCR backend: "vllm" routes OCR through a vision-capable OpenAI-compatible
+    # endpoint; "cv" keeps the original PaddleOCR AIDI server (cv_server).
+    # ocr_api_url / ocr_api_key default to the agent's llm_api_url /
+    # llm_api_key, but MUST point elsewhere when the chat and vision
+    # endpoints differ.
     ocr_backend: str = "vllm"  # vllm | cv
     ocr_api_url: str = ""      # empty → llm_api_url
     ocr_api_key: str = ""      # empty → llm_api_key ("dummy" if both empty)
     ocr_model: str = ""        # empty → model_name
     ocr_timeout: int = 120
-    # vLLM-only OCR kwarg (skip Qwen3 reasoning tokens). Hosted
-    # OpenAI-compatible APIs reject unknown params → set OCR_SKIP_THINKING=0.
-    ocr_skip_thinking: bool = True
+    # vLLM-only OCR kwarg (skip Qwen3-style reasoning tokens); hosted
+    # OpenAI-compatible APIs (DeepSeek) reject unknown params — opt in via
+    # OCR_SKIP_THINKING=1 only when OCR runs on a local thinking vLLM.
+    ocr_skip_thinking: bool = False
 
     # Tool execution
     tool_execution_mode: str = "hybrid"       # mcp_only | native_only | hybrid

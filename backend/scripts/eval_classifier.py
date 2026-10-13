@@ -9,7 +9,6 @@ scores intent + field extraction leniently.
 Usage (from backend/):
     uv run python scripts/eval_classifier.py                          # ds-flash + ds-v4-pro
     uv run python scripts/eval_classifier.py --models ds-flash
-    uv run python scripts/eval_classifier.py --models local-nothink   # local vLLM reference
     uv run python scripts/eval_classifier.py --models ds-v4-pro --api-key sk-...
 
 Each run writes scripts/eval_results/<preset>-<ts>.json (per-case verdicts +
@@ -17,7 +16,6 @@ summary). Compare two runs (e.g. before/after a prompt change):
     uv run python scripts/eval_classifier.py --compare eval_results/a.json eval_results/b.json
 
 Presets:
-    local-nothink  local vLLM Qwen3.6, thinking disabled (fast)
     ds-flash       DeepSeek deepseek-flash (deployed main path)
     ds-v4-pro      DeepSeek top tier
 
@@ -357,14 +355,7 @@ def get_field(data, path):
 
 # ── model presets ───────────────────────────────────────────────────
 
-LOCAL_VLLM = "http://10.6.88.13:8003/v1"
-LOCAL_MODEL = "Qwen/Qwen3.6-35B-A3B"
-
 PRESETS = {
-    "local-nothink": dict(llm_api_url=LOCAL_VLLM, model_name=LOCAL_MODEL,
-                          llm_api_key="", llm_disable_thinking=True),
-    "local-think": dict(llm_api_url=LOCAL_VLLM, model_name=LOCAL_MODEL,
-                        llm_api_key="", llm_disable_thinking=False),
     "ds-flash": dict(llm_api_url="https://api.deepseek.com/v1", model_name="deepseek-flash",
                      llm_disable_thinking=False, needs_key=True),
     "ds-v4-pro": dict(llm_api_url="https://api.deepseek.com/v1", model_name="deepseek-v4-pro",

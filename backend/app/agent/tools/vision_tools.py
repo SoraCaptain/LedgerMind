@@ -26,7 +26,8 @@ def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
     """OCR through a vision-capable vLLM (OpenAI-compatible, image input).
 
     Endpoint: ocr_api_url (defaults to the agent's llm_api_url — set
-    OCR_API_URL separately when the agent LLM is text-only, e.g. DeepSeek).
+    OCR_API_URL separately when the vision endpoint differs from the agent
+    chat endpoint).
     Raises on transport/HTTP errors — the caller converts them to the tool's
     {"error": ...} shape."""
     mime = _MIME_MAP.get(os.path.splitext(image_path)[1].lower(), "image/jpeg")
@@ -50,7 +51,8 @@ def _ocr_via_vllm(image_bytes: bytes, image_path: str) -> str:
     }
     # chat_template_kwargs is a vLLM-only extension (skips Qwen3-style
     # reasoning tokens, 16s → ~1s); hosted OpenAI-compatible APIs (DeepSeek
-    # etc.) reject unknown params — OCR_SKIP_THINKING=0 drops it there.
+    # etc.) reject unknown params — OCR_SKIP_THINKING=1 opts in for a local
+    # thinking vLLM.
     if agent_settings.ocr_skip_thinking:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
 
@@ -140,7 +142,7 @@ def vlm_understand_image_tool(
     question: str = "请描述这张图片的内容",
     config: RunnableConfig | None = None,
 ) -> str:
-    """Analyze an image using VLM (Qwen3-VL) to answer questions about it.
+    """Analyze an image using VLM (vision LLM) to answer questions about it.
     Use this when OCR text is unclear or the user asks about the scene/context.
 
     Args:
@@ -176,11 +178,13 @@ def vlm_understand_image_tool(
             "temperature": 0.1,
         }
 
-        url = f"{agent_settings.vlm_server}/v1/chat/completions"
+        url = f"{agent_settings.vlm_server.rstrip('/')}/chat/completions"
+        # hosted APIs need the agent key; local vLLM gets the harmless dummy
+        headers = {"Authorization": f"Bearer {agent_settings.llm_api_key or 'dummy'}"}
 
         try:
             with httpx.Client(timeout=agent_settings.vlm_timeout) as client:
-                resp = client.post(url, json=payload)
+                resp = client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
         except (httpx.HTTPStatusError, httpx.RequestError, httpx.ConnectError) as e:
             return json.dumps({"error": f"VLM分析失败: {e}"})

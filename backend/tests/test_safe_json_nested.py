@@ -1,6 +1,6 @@
 """_safe_json must parse fenced LLM JSON with NESTED objects.
 
-Regression: local Qwen fences its receipt-extraction JSON (```json ... ```);
+Regression: the LLM fences its receipt-extraction JSON (```json ... ```);
 the fence regex was non-greedy, so {"amount":1,"item_lines":[{...}]} matched
 only up to the first inner "}" — returning one item line as the whole
 payload. Amount went missing and the agent asked the user for it although

@@ -13,9 +13,9 @@ class Settings(BaseSettings):
     # when the backend is reachable solely from the internal docker network.
     ENABLE_SIGNAL_WEBHOOK: bool = False
 
-    LLM_API_URL: str = "http://10.6.88.13:8003/v1"
+    LLM_API_URL: str = "https://api.deepseek.com/v1"
     LLM_API_KEY: str = ""   # online token APIs; empty = no auth (local vLLM)
-    LLM_MODEL: str = ""     # model name for the Signal webhook fallback path
+    LLM_MODEL: str = "deepseek-flash"  # Signal webhook fallback path
 
     LOG_LEVEL: str = "INFO"
 

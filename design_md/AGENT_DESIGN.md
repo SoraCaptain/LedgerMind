@@ -209,13 +209,13 @@ backend/app/agent/
 
 | 字段 | 默认值 | 备注 |
 |---|---|---|
-| `llm_api_url` | `http://10.6.88.13:8003/v1` | **与 AGENTS.md 的 8002 不一致** |
-| `model_name` | `Qwen/Qwen3.6-35B-A3B` | |
+| `llm_api_url` | `https://api.deepseek.com/v1` | DeepSeek；本地 Qwen vLLM（10.6.88.13:8003）已退役 |
+| `model_name` | `deepseek-flash` | |
 | `llm_request_timeout` | 120 | |
 | `embed_api_url` | `http://10.6.88.13:8001/v1/embeddings` | **未使用** |
 | `cv_server` | `http://10.6.88.52:8200` | **与 AGENTS.md 的 10.6.88.17 不一致** |
 | `cv_timeout` | 60 | |
-| `vlm_server` / `vlm_model` / `vlm_timeout` | `http://10.6.88.13:8002` / `Qwen/Qwen3-VL-8B-Instruct` / 120 | |
+| `vlm_server` / `vlm_model` / `vlm_timeout` | `https://api.deepseek.com/v1` / `deepseek-flash` / 120 | VLM 同走 DeepSeek，带 Bearer（复用 llm_api_key）；vlm_server 语义 = 含 /v1 的 base URL |
 | `tool_execution_mode` | `hybrid` | **未使用**（registry 不过滤） |
 | `vision_source` | `mcp` | MCP 为 stub，实际走 native |
 | `enable_skills` / `enable_md_skills` / `md_skills_dir` | True / False / `app/agent/skills/md_skills` | 目录不存在；skill 加载 import 失败被吞 |

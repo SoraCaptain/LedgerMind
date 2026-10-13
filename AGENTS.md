@@ -114,7 +114,7 @@ cd backend && uv run uvicorn app.main:app --reload
 cd backend && uv run pytest -v
 
 # Eval candidate LLMs for the intent classifier (20-case quality/latency benchmark)
-cd backend && uv run python scripts/eval_classifier.py --models local-nothink ds-flash
+cd backend && uv run python scripts/eval_classifier.py --models ds-flash
 
 # Single test file
 cd backend && uv run pytest -v tests/test_transactions.py
@@ -179,13 +179,13 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `BASE_CURRENCY` | HKD | Global fallback; per-user via `users.base_currency` |
 | `SIGNAL_API_URL` | `http://signal-cli:8080` | Docker service name |
 | `SIGNAL_PHONE_NUMBER` | (empty) | Required for Signal replies (E.164) |
-| `LLM_API_URL` | `http://10.6.88.13:8003/v1` | LLM endpoint（agent 主路径 + Signal fallback，本地 vLLM 或网上 OpenAI-compatible API） |
+| `LLM_API_URL` | `https://api.deepseek.com/v1` | LLM endpoint（agent 主路径 + Signal fallback，DeepSeek 或其他 OpenAI-compatible API；本地 Qwen vLLM 已退役） |
 | `LLM_API_KEY` | (empty) | 网上 token API 的密钥；空 = 不带认证（本地 vLLM） |
-| `MODEL_NAME` | Qwen3.6-35B-A3B | Agent 主路径模型名 |
-| `LLM_MODEL` | (empty) | Signal webhook fallback 路径的模型名（网上 API 必填，本地 vLLM 可留空） |
+| `MODEL_NAME` | deepseek-flash | Agent 主路径模型名 |
+| `LLM_MODEL` | deepseek-flash | Signal webhook fallback 路径的模型名（与主路径同端点时同值） |
 | `LLM_DISABLE_THINKING` | false | 本地 Qwen3 thinking 模型建议设 1：跳过 reasoning tokens（分类任务 16s → 1s）；网上 API 保持关闭 |
 | `CV_SERVER` | `http://10.6.88.17:8200` | AIDI CV server for OCR |
-| `VLM_SERVER` | `http://10.6.88.13:8002` | AIDI VLM server |
+| `VLM_SERVER` | `https://api.deepseek.com/v1` | VLM 图片问答端点（OpenAI-compatible base URL 含 /v1；原本地 Qwen3-VL 已退役，鉴权复用 LLM_API_KEY） |
 | `ENABLE_LANGFUSE` | false | Toggle Langfuse tracing（agent graph 全链路，`observability/tracing.py`） |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |
 | `LANGFUSE_HOST` | (empty) | Langfuse server 地址；空 = https://cloud.langfuse.com |

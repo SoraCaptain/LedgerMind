@@ -1,6 +1,7 @@
 """LLM endpoint wiring — api_key propagation to both call paths.
 
 Covers:
+- endpoint defaults point at DeepSeek (local Qwen vLLM retired)
 - get_text_llm (agent main path): key from agent settings, "dummy" fallback
 - classify_message (Signal webhook fallback): Bearer header only when key set
 """
@@ -73,6 +74,37 @@ class TestDisableThinking:
         assert not getattr(llm, "extra_body", None)
 
 
+class TestEndpointDefaults:
+    """Class defaults must point at DeepSeek — the local Qwen vLLM box
+    (10.6.88.13) is retired; a silent default flip back would send requests
+    to a dead endpoint. Env vars are cleared first because login shells can
+    carry stale MODEL_NAME/LLM_MODEL exports that outrank .env."""
+
+    _AGENT_VARS = ("LLM_API_URL", "MODEL_NAME", "VLM_SERVER", "VLM_MODEL",
+                   "OCR_SKIP_THINKING")
+
+    def test_agent_settings_defaults(self, monkeypatch):
+        from app.agent.config import AgentSettings
+
+        for var in self._AGENT_VARS:
+            monkeypatch.delenv(var, raising=False)
+        s = AgentSettings(_env_file=None)
+        assert s.llm_api_url == "https://api.deepseek.com/v1"
+        assert s.model_name == "deepseek-flash"
+        assert s.vlm_server == "https://api.deepseek.com/v1"
+        assert s.vlm_model == "deepseek-flash"
+        assert s.ocr_skip_thinking is False  # vLLM-only kwarg stays opt-in
+
+    def test_core_settings_defaults(self, monkeypatch):
+        from app.core.config import Settings
+
+        for var in ("LLM_API_URL", "LLM_MODEL"):
+            monkeypatch.delenv(var, raising=False)
+        s = Settings(_env_file=None)
+        assert s.LLM_API_URL == "https://api.deepseek.com/v1"
+        assert s.LLM_MODEL == "deepseek-flash"
+
+
 class TestClassifyMessageAuth:
     @pytest.fixture(autouse=True)
     def _fake_http(self, monkeypatch):
@@ -89,5 +121,5 @@ class TestClassifyMessageAuth:
         assert sent["headers"]["Authorization"] == "Bearer sk-1"
 
     def test_no_auth_header_without_key(self):
-        llm_agent.classify_message("hi", "http://10.6.88.13:8002/v1")
+        llm_agent.classify_message("hi", "http://localhost:8003/v1")
         assert _FakeClient.last["headers"] is None
