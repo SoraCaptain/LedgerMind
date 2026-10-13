@@ -109,6 +109,34 @@ _PENDING_GATE_PROMPT = """你是追问应答判定模块。系统正在等待用
 严格 JSON：{{"answers":true,"intent":"","data":{{}}}}"""
 
 
+_GATE_CTX_FULL_MAX = 2000   # at/below this the payload rides through untouched
+_GATE_CTX_BUDGET = 2500      # hard cap after shrinking
+
+
+def _gate_hitl_json(data) -> str:
+    """hitl_data for the gate prompt, bounded. The gate judges relevance
+    (and merges thin-intent slots) — it never needs the full parked payload:
+    a 97-entry import block serializes to ~54KB / ~18k tokens of prefill.
+    Small payloads pass through byte-identical so thin-intent merges keep
+    exact values; big ones shrink to keys, counts and a few samples."""
+    s = json.dumps(data or {}, ensure_ascii=False, default=str)
+    if len(s) <= _GATE_CTX_FULL_MAX:
+        return s
+
+    def shrink(node):
+        if isinstance(node, dict):
+            return {str(k): shrink(v) for k, v in list(node.items())[:40]}
+        if isinstance(node, (list, tuple)):
+            head = [shrink(v) for v in node[:3]]
+            return head + [f"…共 {len(node)} 项"] if len(node) > 3 else head
+        if isinstance(node, str) and len(node) > 120:
+            return node[:120] + "…"
+        return node
+
+    s = json.dumps(shrink(data), ensure_ascii=False, default=str)
+    return s[:_GATE_CTX_BUDGET] + ("…（已截断）" if len(s) > _GATE_CTX_BUDGET else "")
+
+
 async def _pending_gate(state: LedgerGraphState) -> dict:
     """Small dedicated relevance call: does this message answer the pending
     question? Thin intents get their merge done here too (schema from
@@ -122,7 +150,7 @@ async def _pending_gate(state: LedgerGraphState) -> dict:
         template = template.replace("{{", "{").replace("}}", "}")
     prompt = _PENDING_GATE_PROMPT.format(
         question=(state.get("pending_question") or "").strip(),
-        hitl_data=json.dumps(state.get("hitl_data") or {}, ensure_ascii=False, default=str),
+        hitl_data=_gate_hitl_json(state.get("hitl_data")),
         intent=intent or "（空）",
         template=template or "（无字段模板，data 输出 {}）",
     )

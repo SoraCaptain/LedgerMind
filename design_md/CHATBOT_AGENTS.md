@@ -23,7 +23,8 @@
    ├─ L2 专职小调用（extractors.py + classifier 内 gate）
    │   ├─ pending gate（pending 窗口时最先跑）
    │   │   ├─ 是回答 → 按挂起意图续走（瘦意图 gate 内合并 / 肥意图交 extractor 合并）
-   │   │   └─ 新话题 → 落回 L1 全新分类，answers_pending=false 丢弃旧字段
+   │   │   ├─ 新话题 → 落回 L1 全新分类，answers_pending=false 丢弃旧字段
+   │   │   └─ prompt 内 hitl_data 有界（≤2KB 原样，超出缩为键+计数+样本，硬项 2.5KB）：97 条导入块的完整 payload ≈54KB 会把每次散文判定变成 ~18k token 的大 prefill
    │   ├─ 肥意图 extractor ×5（槽位规则 + resume 合并 + 省略继承 + 确定性日期规则*)
    │   │   record / query_transactions / report_summary / report_period / update_or_delete
    │   ├─ dispatch_family("manage") → 13 成员 + 瘦槽位（一次调用）

@@ -151,3 +151,83 @@ async def test_gate_prompt_fat_intent_has_no_template():
         ))
 
     assert "无字段模板" in captured["system"]
+
+
+async def test_gate_prompt_bounds_huge_import_payload():
+    """A parked import_actions round carries the full statement + missing
+    list (~54KB serialized) — the gate prompt must shrink it to samples and
+    counts instead of paying ~18k tokens of prefill per prose reply."""
+    from app.agent.graphs import classifier
+    from app.agent.graphs.classifier import _pending_gate
+
+    entry = {"type": "expense", "amount": "30.2", "currency": "HKD",
+             "date": "2026-08-26T12:00:00", "merchant": "(无商户)",
+             "title": "x", "notes": "导入对账补记", "ref": "42" * 10,
+             "label": "八达通", "account_id": 3, "account_name": "八达通",
+             "ledger_id": 2, "ledger_currency": "HKD", "line": "(无商户)"}
+    parse_entry = {"date": "2026-08-31", "type": "expense", "amount": "8",
+                   "currency": "CNY", "merchant": "饮料", "label": "招商银行(7211)",
+                   "raw": {"ref": "x" * 40, "txn_dt": "2026-08-31T02:00:00",
+                           "category": "餐饮", "ledger": None, "title": "饮料"},
+                   "notes": ""}
+    hitl = {"stage": "import_actions",
+            "missing": [dict(entry) for _ in range(90)],
+            "parse_result": {"entries": [dict(parse_entry) for _ in range(97)],
+                             "excluded": [], "skipped_status": 3,
+                             "bad_rows": 0, "truncated": False},
+            "account_map": {"八达通": 3}, "fixes": [], "fills": []}
+
+    captured = {}
+
+    class _CaptureLLM:
+        async def ainvoke(self, messages):
+            captured["system"] = messages[0]["content"]
+
+            class _Resp:
+                content = '{"answers": true, "data": {}}'
+
+            return _Resp()
+
+    with patch("app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _CaptureLLM()):
+        await _pending_gate(_base_state(
+            intent="parse_statement",
+            pending_question="…回复操作…",
+            hitl_data=hitl,
+        ))
+
+    import json
+    full = len(json.dumps(hitl, ensure_ascii=False, default=str))
+    sys_prompt = captured["system"]
+    assert full > 50_000                       # the payload really is huge
+    assert len(sys_prompt) < 5_000             # …but the prompt stays small
+    assert "import_actions" in sys_prompt      # stage survives
+    assert "…共 90 项" in sys_prompt and "…共 97 项" in sys_prompt
+
+
+async def test_gate_prompt_small_payload_untouched():
+    """Thin-intent slots ride through byte-identical — the gate merges them
+    into data, so shrinking must never touch values below the threshold."""
+    from app.agent.graphs import classifier
+    from app.agent.graphs.classifier import _pending_gate
+
+    hitl = {"name": "招商银行", "type": "bank", "notes": "工资卡"}
+    captured = {}
+
+    class _CaptureLLM:
+        async def ainvoke(self, messages):
+            captured["system"] = messages[0]["content"]
+
+            class _Resp:
+                content = '{"answers": true, "data": {}}'
+
+            return _Resp()
+
+    with patch("app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _CaptureLLM()):
+        await _pending_gate(_base_state(
+            intent="create_account",
+            pending_question="账户「招商银行」使用哪种货币？",
+            hitl_data=hitl,
+        ))
+
+    import json
+    assert json.dumps(hitl, ensure_ascii=False) in captured["system"]
