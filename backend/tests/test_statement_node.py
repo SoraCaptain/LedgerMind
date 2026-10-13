@@ -284,6 +284,32 @@ async def test_classifier_statement_answer_routes_back():
     assert r["preliminary_data"]["stage"] == "actions"
 
 
+async def test_classifier_spaced_equals_answer_routes_back():
+    # regression (chat 2026-10-13 msg 989): "22 = 奖金" whitespace used to
+    # break the shape check, the pending gate then misjudged an obvious
+    # mapping answer and the whole walk was dropped
+    from app.agent.graphs.classifier import intent_classifier_node
+
+    r = await intent_classifier_node({
+        "text": "2=银行利息，22 = 奖金 ，8=生活，10=医保报销， 15=工作",
+        "user_id": UID, "intent": "parse_statement",
+        "pending_question": "建议的分类映射…序号=你的分类名 / 序号=跳过",
+        "preliminary_data": {"stage": "category_map"},
+    })
+    assert r["intent"] == "parse_statement"
+    assert r["answers_pending"] is True
+    assert r["preliminary_data"]["stage"] == "category_map"
+
+
+def test_statement_answer_shaped_rejects_equals_prose():
+    # prose that merely contains '=' still fails the grammar and goes to
+    # the pending gate — collapsing separators must not over-capture
+    from app.agent.graphs.classifier import _statement_answer_shaped
+
+    assert not _statement_answer_shaped("今天的开销 = 500 吗")
+    assert _statement_answer_shaped("2 = 跳过")
+
+
 async def test_classifier_pdf_forces_statement_over_text_intent(monkeypatch):
     from app.agent.graphs import classifier as clf
 
@@ -1436,6 +1462,18 @@ async def test_recent_upload_yes_resumes_import(recover_env):
          "hitl_data": {"stage": "file_recover", "recover_candidate": recover_env}})
     reason = r.get("pending_interrupt_reason") or r.get("reply", "")
     assert "还没对上" in reason            # the recovered file really ran through import
+
+
+async def test_recent_upload_replay_resets_ask_budget(recover_env):
+    """Regression (chat 2026-10-13, msgs 989-994): the recover replay carried
+    the dead walk's asked_count; at 3 the fresh walk skipped its account ask,
+    fell through every give-up gate and silently dropped the mapping rounds."""
+    r = await parse_statement_node(
+        {"user_id": UID, "text": "用", "asked_count": 3,
+         "pending_question": "要用它继续对账吗？",
+         "hitl_data": {"stage": "file_recover", "recover_candidate": recover_env}})
+    reason = r.get("pending_interrupt_reason") or r.get("reply", "")
+    assert "支付账户还没对上" in reason      # the fresh walk asks instead of giving up
 
 
 async def test_recent_upload_declined(recover_env):

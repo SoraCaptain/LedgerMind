@@ -26,7 +26,9 @@ import structlog
 from app.agent.config import settings as agent_settings
 from app.agent.graphs.prompts import IMPORT_SCHEMA_MAP_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
-from app.agent.graphs.utils import _safe_json, merge_resume_fields
+from app.agent.graphs.utils import (
+    _compact_answer_separators, _safe_json, merge_resume_fields,
+)
 from app.agent.local_models import get_text_llm
 from app.agent.tools.transactions_tools import _compute_base, _get_session
 from app.models.account import Account, AccountType
@@ -142,7 +144,8 @@ def _parse_indexed_answers(text: str) -> tuple[dict[int, str], list[str]]:
     """
     answers: dict[int, str] = {}
     bad: list[str] = []
-    for tok in re.split(r"[\s,，、;；]+", (text or "").strip()):
+    for tok in re.split(r"[\s,，、;；]+",
+                         _compact_answer_separators((text or "").strip())):
         if not tok:
             continue
         m = _ANSWER_RANGE_RE.match(tok)
@@ -1235,7 +1238,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
                          + (f" → {acc.name}" if acc else ""))
         if len(actionable_missing) > limit:
             by_month: dict[str, list] = {}
-            for e in actionable_missing:
+            for e in actionable_missing[limit:]:
                 k = f"{e.currency or '?'} {e.date.strftime('%Y-%m')}" if e.date else "无日期"
                 by_month.setdefault(k, []).append(e)
             summary = "、".join(

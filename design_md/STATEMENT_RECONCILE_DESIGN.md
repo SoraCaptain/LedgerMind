@@ -174,7 +174,7 @@ PDF 文件
 2. **账户**（§3.2b）：`statement_meta.account_number` 卡号精确匹配（空格/横线归一）→ 同号多账户按条目币种分流 → 匹配不到 → 反问 + 账户按钮 options。账户决定补记的 account（逐币种）、reverse-diff 范围（账户集合），不影响匹配。账本轮回答匹配不到账本名时重扫该币种唯一账本（`_ledger_answer_or_rescan`，「已新建」场景，chat 2026-10-12 回归）。
 3. **操作选择**（§5）。
 
-**0. 断线找回（前置段，stage=file_recover）**：裸文本命中 parse_statement 且无附件时，查 `chat_messages`（role=user、`image_url` 非空、`FILE_RECOVER_WINDOW_H`（默认 24h）窗口内、id 倒序前 10 条），扩展名 ∈ {.pdf,.csv,.xlsx,.xls} 且文件仍在 UPLOAD_DIR → 发确认问「检测到你 N 分钟前上传过…要用它继续对账吗？」（按钮 用/不用）；仅明确肯定词（`_RECOVER_YES_WORDS`）才把该文件当重发重放（yes 词不落附言），其余任何回复回到常规"请发送文件"。收据图片永不触发；pending TTL 断掉后的续接靠持久状态（aliases/已补记块）自动跳过已完成部分，只有当轮"跳过"类决定需要重答。resume 时若用户已带新 file_path → 新文件优先，不劫持。**重放的 file_path 必须随中断结果返回并进 runtime 挂起状态**（节点局部注入无效：后续 HITL 轮 resume 看不到文件会整体掉回"请发送文件"，chat 2026-10-12 939→940 回归）。
+**0. 断线找回（前置段，stage=file_recover）**：裸文本命中 parse_statement 且无附件时，查 `chat_messages`（role=user、`image_url` 非空、`FILE_RECOVER_WINDOW_H`（默认 24h）窗口内、id 倒序前 10 条），扩展名 ∈ {.pdf,.csv,.xlsx,.xls} 且文件仍在 UPLOAD_DIR → 发确认问「检测到你 N 分钟前上传过…要用它继续对账吗？」（按钮 用/不用）；仅明确肯定词（`_RECOVER_YES_WORDS`）才把该文件当重发重放（yes 词不落附言），其余任何回复回到常规"请发送文件"。收据图片永不触发；pending TTL 断掉后的续接靠持久状态（aliases/已补记块）自动跳过已完成部分，只有当轮"跳过"类决定需要重答。resume 时若用户已带新 file_path → 新文件优先，不劫持。**重放的 file_path 必须随中断结果返回并进 runtime 挂起状态**（节点局部注入无效：后续 HITL 轮 resume 看不到文件会整体掉回"请发送文件"，chat 2026-10-12 939→940 回归）。重放是全新走查，asked_count 归零——不继承死走查的追问预算，否则叠加 runtime 已知的每次保存 +1（阈值 3 实际只剩两问），重走后第二个映射追问轮就被放弃阈值静默吞掉（chat 2026-10-13 989→994 回归：分类映射轮被吞、38 类全部落 NULL）。
 
 账户轮/账本轮两层（P1c）：散文附言（首跑 hint）与散文回答（resume）在确定性解析落空后经 `_normalize_answers_llm`（复用 P1a 映射归一化）映射到账户/账本名，miss 走原重问/放弃；密码轮本身即裸文本。
 操作轮两层（P1b）：正则动作语法全空时走与 import 相同的 flash op 归一化（record/fix/fill/ignore，无 remap），校验后翻译进现有 parsed 形状，执行器不变。

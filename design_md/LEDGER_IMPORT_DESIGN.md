@@ -107,7 +107,7 @@
 ```
 
 - 答案解析（两层，账户/分类/源账本三处共用 `_parse_answers`）：
-  - **L1 正则**：`_parse_indexed_answers` 接受 `N=答案` 与区间形 `N-M=答案`（分隔符 `-－–—~～〜至到`，倒序自动交换，跨度 >200 按坏 token 处理）；语法内回复零成本零延迟。识别不了的 token 回显「未理解：…」而不是静默丢弃。
+  - **L1 正则**：`_parse_indexed_answers` 接受 `N=答案` 与区间形 `N-M=答案`（分隔符 `-－–—~～〜至到`，倒序自动交换，跨度 >200 按坏 token 处理）；等号/冒号两侧的空白先经 `_compact_answer_separators` 坍缩再切分（classifier 的 `_statement_answer_shaped` 同源），`22 = 奖金` 不再散成孤立 token（chat 2026-10-13 989 回归：散开后形状判定失败 → gate 误判非答案 → 走查被重置、答案蒸发）；区间号两侧空白（`2 - 6 = 跳过`）仍不属 L1——坍缩连字符空白会改写名称值，坏 token 走 L2 归一化兑底；语法内回复零成本零延迟。识别不了的 token 回显「未理解：…」而不是静默丢弃。
   - **L2 LLM 归一化兜底**：L1 留下坏 token 或零答案时，一次 flash 调用（`_normalize_answers_llm`）把自由文本（「除了1都跳过」「2-4 6-7=跳过」「剩下的不用管」）翻译成声明式 **op 列表** `{ops:[{op,index,to,value}]}`（P1a，菜单 map/create/skip 按轮次子集，category 无 create；remap 属动作轮 P1b）；`_validated_norm_ops` 逐项校验（op∈菜单、序号在清单内、跨度≤200、to 超界截断、map 必须有非空名，截 120），非法项丢弃并 logger.warning；旧 flat `{序号:答案}` schema 兼容；op→answers 翻译后喂给确定性 applier，合并时正则赢冲突，LLM 生效时抑制「未理解」回显（未答项由下一轮重问兜底可见）。LLM 只翻译不决策——建户/映射/alias 持久化仍走确定性 applier。API 挂/超时退回 L1 行为不阻塞。改 prompt/菜单必跑 `scripts/eval_phrasing.py --compare`（基线 phrasing-ds-flash-20261012-2050.json，17/17）。
   - **整句捷径**（零成本，优先于两层）：`全部跳过/都跳过/全部忽略/都忽略/都不映射` 三处追问通用；单问裸答退化（accounts/ledgers）优先于 L2，按钮点击不产生 LLM 调用。
 - **走查中纠正（任意 import_actions 报告轮，分块或单份）**：「标签 对应的是 账户名」（`=`／`→`／记到／用…同义）→ 改映射 + **别名搬家**（从错占账户移除、加到新账户——种子别名错配的根因修复，chat 2026-10-12 954-956 回归）+ 携带原 carry 重跑流程，当前块按新映射重新核对渲染；左侧不是本次导入的标签 → 原样落回动作解析，目标不是真实账户 → 具名报错不消费。
@@ -229,7 +229,7 @@
 
 ### 9.2 大批量渲染与月度语法
 
-块内 missing > `IMPORT_DETAIL_LIMIT`（默认 50）→ 明细只列前 50 条，其余按 `币种+月` 汇总行（`2026-03 CNY 共 14 笔 ¥1,234.56`）；`_parse_actions` 新增 token `补YYYY-MM` → 选中该月全部 missing（按季分块时块内跨 3 个月，该语法即按月批量）。首次迁移进空系统的极端块（整块皆 missing）也由此兜住。
+块内 missing > `IMPORT_DETAIL_LIMIT`（默认 50）→ 明细只列前 50 条，其余按 `币种+月` 汇总行（`2026-03 CNY 共 14 笔 ¥1,234.56`，汇总只统计被隐藏的尾部而非全部 missing——994 回归曾打印“其余 40 笔”下挂 13+77=90 的分布）；`_parse_actions` 新增 token `补YYYY-MM` → 选中该月全部 missing（按季分块时块内跨 3 个月，该语法即按月批量）。首次迁移进空系统的极端块（整块皆 missing）也由此兜住。
 
 ### 9.3 补记字段细则（确认后执行，每笔回显 #ID）
 

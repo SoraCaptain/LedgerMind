@@ -5,6 +5,13 @@ import re
 from datetime import datetime, timezone
 
 
+def _compact_answer_separators(text: str) -> str:
+    """Collapse whitespace around N=答案 assignment separators before any
+    whitespace tokenization — "22 = 奖金" must stay one token or the shape
+    check and the answer parser both see bare "22"/"="/"奖金" instead."""
+    return re.sub(r"\s*([=＝:：])\s*", r"\1", text or "")
+
+
 def merge_resume_fields(state: dict) -> dict:
     """hitl_data (fields saved at HITL interrupt time) is the base; the fresh
     classifier extraction only fills/overrides with NON-EMPTY values — the

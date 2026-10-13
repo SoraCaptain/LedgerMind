@@ -579,10 +579,13 @@ async def parse_statement_node(state: dict) -> dict:
             real = _validate_upload_path(cand) if text in _RECOVER_YES_WORDS and cand else None
             if real is not None:
                 # replay the recovered upload as if freshly sent; the yes-word
-                # itself must not leak in as a file note
+                # itself must not leak in as a file note. asked_count resets —
+                # the replay is a NEW walk and must not inherit the dead
+                # walk's ask budget (which suppressed its mapping rounds)
                 inner = await parse_statement_node(
                     {**state, "file_path": real, "text": "",
-                     "hitl_data": None, "preliminary_data": None})
+                     "hitl_data": None, "preliminary_data": None,
+                     "asked_count": 0})
                 # the file must ride the returned interrupt into the parked
                 # state — later HITL rounds resume from that state, not here
                 return {**inner, "file_path": real}

@@ -216,6 +216,22 @@ async def test_month_action_records_only_that_month(clean_db, tmp_path):
         db.close()
 
 
+async def test_report_tail_summary_counts_only_hidden_items(clean_db, tmp_path, monkeypatch):
+    # regression (chat 2026-10-13 msg 994): the …其余 N 笔 summary grouped ALL
+    # missing entries (13+77=90 under a “其余 40 笔” header) instead of the
+    # hidden tail beyond the detail limit
+    monkeypatch.setattr(li_mod.agent_settings, "import_detail_limit", 2)
+    _mk_account("零钱", atype=AccountType.wechat)
+    rows = [[46300.5 - i * 0.1, "商户消费", f"店{i}", "东西", "支出", 10.0 + i,
+             "零钱", "支付成功", f"42000032252026100{i:02d}", "/", "/"]
+            for i in range(5)]
+    path = _wechat_file(tmp_path, rows)
+    r = await _settle_ledger(path, await _run(path))
+    reason = r["pending_interrupt_reason"]
+    assert "疑似漏记 5 笔" in reason
+    assert "…其余 3 笔：CNY 2026-10 3 笔" in reason
+
+
 async def test_record_missing_stores_wall_clock_as_naive_utc(clean_db):
     """Regression: source bills carry the device's local wall clock; storing
     it verbatim made the frontend (naive-UTC + local render) show evening
@@ -310,6 +326,17 @@ def test_parse_indexed_answers_range_forms():
     assert a == {1: "WeChat-Pay"} and bad == []
     a, bad = li_mod._parse_indexed_answers("1-5000=跳过 随便")    # absurd span
     assert a == {} and bad == ["1-5000=跳过", "随便"]
+
+
+def test_parse_indexed_answers_spaced_separators():
+    # regression (chat 2026-10-13 msg 989): whitespace around '=' split every
+    # token ("22", "=", "奖金") so the whole answer landed in the bad list and,
+    # one layer up, the shape check fell to the pending gate which dropped
+    # the walk entirely
+    a, bad = li_mod._parse_indexed_answers("2=银行利息，22 = 奖金 ，8=生活")
+    assert a == {2: "银行利息", 22: "奖金", 8: "生活"} and bad == []
+    a, bad = li_mod._parse_indexed_answers("10=新建 : USD")
+    assert a == {10: "新建:USD"} and bad == []
 
 
 async def test_account_range_answer_creates_and_skips(clean_db, tmp_path):

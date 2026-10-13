@@ -16,7 +16,7 @@ from app.agent.graphs.extractors import (
     sanitize_budget_period,
     sanitize_date_fields,
 )
-from app.agent.graphs.utils import _safe_json
+from app.agent.graphs.utils import _compact_answer_separators, _safe_json
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 
@@ -55,7 +55,8 @@ def _statement_answer_shaped(text: str) -> bool:
     """Every token matches the import grammar or its whole-word answers —
     the zero-LLM resume bypass may fire. Any prose token fails and the
     message goes to the pending gate instead."""
-    toks = [t for t in re.split(r"[\s,，、;；]+", (text or "").strip()) if t]
+    toks = [t for t in re.split(r"[\s,，、;；]+",
+                                 _compact_answer_separators(text or "")) if t]
     if not toks:
         return False
     if len(toks) > 1 and all(re.fullmatch(r"[A-Za-z]+", t) for t in toks):
