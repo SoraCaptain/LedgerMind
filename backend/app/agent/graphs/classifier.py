@@ -232,25 +232,25 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     ])
     p = _safe_json(resp.content)
     confidence = p.get("confidence", 0.0)
-    if confidence < 0.4:
+    intent = p.get("intent", "help")
+    data = p.get("data") or {}
+
+    # Attachment overrides BEFORE the confidence gate — a decisive file must
+    # survive a hedging router JSON (online models rate correct answers 0.3).
+    if state.get("file_path") and intent != "parse_statement":
+        intent = "parse_statement"
+        data = {}
+    elif state.get("image_path") and intent in _PHOTO_FORCED_RECEIPT_INTENTS:
+        intent = "parse_receipt"
+        data = {}
+
+    if confidence < 0.4 and intent not in ("parse_statement", "parse_receipt"):
         return {
             "intent": "help",
             "intent_confidence": confidence,
             "answers_pending": not pending_question,
             "reply": "抱歉我没太理解，能换个说法吗？你是要：\n💸 记账\n🔍 查账\n📊 报告\n💰 预算\n🔄 更新/删除",
         }
-    intent = p.get("intent", "help")
-    data = p.get("data") or {}
-
-    # Attachment overrides BEFORE extraction — a forced receipt/statement
-    # intent must not pay for a wasted extractor call. The LLM keeps picking
-    # record-flavored intents for photo-accompanied texts without this.
-    if state.get("image_path") and intent in _PHOTO_FORCED_RECEIPT_INTENTS:
-        intent = "parse_receipt"
-        data = {}
-    if state.get("file_path") and intent != "parse_statement":
-        intent = "parse_statement"
-        data = {}
 
     # Fat-intent slots come from the per-intent extractor. The skip when the
     # router already produced usable data is the unit-test seam: canned router

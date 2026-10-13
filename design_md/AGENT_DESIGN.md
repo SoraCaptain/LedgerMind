@@ -335,7 +335,7 @@ entry → intent_classifier
 {"intent": "<意图>", "confidence": 0.0, "data": {...}, "detected_currency": "CNY|null", "currency_mismatch": false}
 ```
 
-- 代码阈值：`confidence < 0.4` → 强制 `help` + 兜底话术（prompt 里写的是 0.5，**文案与代码不一致**）
+- 代码阈值：`confidence < 0.4` → 强制 `help` + 兜底话术（prompt 里写的是 0.5，**文案与代码不一致**）；附件改写在门之前——`file_path` 在场先定性改写为 `parse_statement` 再过门（文件本身即决定性证据，附言只是账户提示，模型自评 0.3 或输出不可解析都拦不住）；`image_path` 在场时记账类意图先改写为 `parse_receipt` 再过门，明确的其他意图（查询/分析等）低置信仍落 `help`（防 OCR 意外入账）。门豁免按意图键生效：无附件但模型低置信直选 `parse_statement`/`parse_receipt` 的也放行，由对应节点自行索要文件/图片
 - `data` 预填充给下游 handler；`detected_currency` / `currency_mismatch` 驱动货币子流
 
 ### 6.3 意图清单（18 个）
