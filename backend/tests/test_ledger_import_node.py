@@ -6,6 +6,7 @@ node's import site. wechat_pay files parse deterministically with no LLM.
 """
 
 import json
+import re
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -866,7 +867,8 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
     assert "疑似漏记 2 笔" in r["pending_interrupt_reason"]
     # notes surface in the missing list — no counterparty column in this export
     assert "1. 09-25 JR 东日本周游券 17.1" in r["pending_interrupt_reason"]
-    assert "2. 09-25 (无商户) 4.9" in r["pending_interrupt_reason"]
+    # notes-empty row falls back to its source category (交通), not (无商户)
+    assert "2. 09-25 交通 4.9" in r["pending_interrupt_reason"]
     parked = r["preliminary_data"]
     item = parked["missing"][0]
     assert item["txn_dt"] == "2026-09-25T20:30:46"
@@ -888,6 +890,54 @@ async def test_generic_csv_via_llm_mapping(clean_db, tmp_path, monkeypatch):
         assert "导入补记" in by_title            # no-notes row keeps the fallback title
     finally:
         db.close()
+
+
+# real-world shape: the schema mapper only sees the first 3 rows (all
+# 支出), so its direction_map legitimately omits 收入 — every income row
+# then parses with an unmapped direction and lands in 未核对
+MAP_NO_INCOME = {
+    "date_col": 0, "amount_col": 1, "direction_col": 2,
+    "direction_map": {"支出": "expense"},
+    "account_col": 4, "currency_col": 6, "category_col": 3, "ledger_col": 5,
+    "merchant_col": None, "title_col": None, "notes_col": 7, "date_format": None,
+}
+
+
+async def test_uncertain_itemized_and_category_label_fallback(
+        clean_db, tmp_path, monkeypatch):
+    """未核对 entries are listed item-by-item (not a bare count), and a
+    分类-only row — no counterparty column, empty 备注 — displays its
+    source category instead of "(无商户)" in the missing list and the
+    batch-record echo."""
+    monkeypatch.setattr(li_mod, "get_text_llm", _mock_llm(MAP_NO_INCOME))
+    _mk_account("八达通 w", atype=AccountType.other)
+    rows = ["时间,金额,收支,分类,资产账户,账本,货币,备注",
+            "2026-09-25 20:30:46,428.32,支出,生活,八达通 w,人民币,人民币,"]
+    rows += [
+        f"2026-09-25 1{h}:00:00,{100 + h},收入,银行利息,八达通 w,人民币,人民币,"
+        for h in range(9)
+    ]
+    p = tmp_path / "no-income-key.csv"
+    p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    r = await _run(str(p))
+    assert "建议的分类映射" in r["pending_interrupt_reason"]
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "确认"))
+    r = await import_ledger_node(_resume(str(p), r["preliminary_data"], "1=TestLedger"))
+    report = r["pending_interrupt_reason"]
+    assert "🕳 疑似漏记 1 笔" in report
+    assert "1. 09-25 生活 428.32 CNY → 八达通 w" in report
+    assert "❓ 未核对 9 笔：方向信号冲突 9 笔" in report
+    assert "· 09-25 银行利息 100 CNY → 八达通 w（方向信号冲突）" in report
+    assert "· 09-25 银行利息 107 CNY" in report   # 8 listed…
+    assert "108" not in report                    # …the 9th only in the tail count
+    assert "…另有 1 笔" in report
+
+    parked = r["preliminary_data"]
+    done = await import_ledger_node(_resume(str(p), parked, "全部补记"))
+    out = done.get("reply") or done["pending_interrupt_reason"]
+    assert "已补记 1 笔" in out
+    assert re.search(r"#\d+ 生活", out)       # echo label falls back to the category
 
 
 async def test_remap_redo_keeps_settled_category_map(clean_db, tmp_path, monkeypatch):

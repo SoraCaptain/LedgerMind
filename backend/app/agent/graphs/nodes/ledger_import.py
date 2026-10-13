@@ -38,7 +38,7 @@ from app.models.transaction import Transaction
 from app.schemas.transaction import normalize_txn_date, to_storage_utc
 from app.services.exchange_rate import get_rate_series
 from app.services.reconciliation import (
-    MatchPair, NormalizedStatement, entry_label, match_statement,
+    MatchPair, NormalizedStatement, StmtEntry, entry_label, match_statement,
 )
 from app.services.tabular_import import (
     CURRENCY_WORDS,
@@ -1082,6 +1082,15 @@ def _missing_pages(missing: list) -> int:
     return max(1, -(-len(missing) // size))
 
 
+UNCERTAIN_LIST_MAX = 8   # 未核对 itemized head; tail collapses to …另有 N 笔
+
+
+def _entry_display_label(e: StmtEntry) -> str:
+    """Report label — a 分类-only export row (no counterparty column,
+    empty 备注) carries its only row semantics in the source category."""
+    return entry_label(e, (e.raw.get("category") or "").strip() or "(无商户)")
+
+
 def _missing_page_lines(missing: list[dict], page: int | None = None) -> tuple[list[str], int, int]:
     """One page of the missing list — global 1-based indices, so replies
     composed on any page（「1 3-5」/「本页全补」展开）address the same payload.
@@ -1347,7 +1356,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             "account_name": acc.name if acc else None,
             "ledger_id": lg.id if lg else None,
             "ledger_currency": lg.currency if lg else None,
-            "line": entry_label(e, "(无商户)"),
+            "line": _entry_display_label(e),
         })
     missing_pages = 1
     page = 1
@@ -1370,6 +1379,14 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             grouped[reason] = grouped.get(reason, 0) + 1
         lines.append("❓ 未核对 " + str(len(uncertain_all)) + " 笔：" +
                      "、".join(f"{r} {c} 笔" for r, c in grouped.items()))
+        for e, reason in uncertain_all[:UNCERTAIN_LIST_MAX]:
+            acc = acc_by_id.get(account_map.get(labels_of(e)) or -1)
+            when = e.date.strftime("%m-%d") if e.date else "?"
+            lines.append(f"  · {when} {_entry_display_label(e)} {e.amount} "
+                         f"{e.currency or '?'}"
+                         + (f" → {acc.name}" if acc else "") + f"（{reason}）")
+        if len(uncertain_all) > UNCERTAIN_LIST_MAX:
+            lines.append(f"  …另有 {len(uncertain_all) - UNCERTAIN_LIST_MAX} 笔")
 
     actionable = bool(payload_missing or fixes or fills)
     if not actionable:
