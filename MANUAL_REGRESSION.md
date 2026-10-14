@@ -123,7 +123,7 @@ cd ../frontend && npm run test                      # 前端组件测试（vites
 
 ## 9. 月结单 PDF 对账
 
-> 已用四份真实月结单验证过抽取质量（HSBC Red / 恒生 Enjoy 信用卡双日期列、恒生综合收支分列、HSBC One 多币种），设计见 `design_md/STATEMENT_RECONCILE_DESIGN.md`。
+> 已用四份真实月结单验证过抽取质量（HSBC Red / 恒生 Enjoy 信用卡双日期列、恒生综合收支分列、HSBC One 多币种），设计见 `design/STATEMENT_RECONCILE_DESIGN.md`。
 
 在聊天页逐项验证：
 

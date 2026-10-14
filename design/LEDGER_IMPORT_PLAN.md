@@ -85,7 +85,7 @@
 
 - [x] INTENT_PROMPT parse_statement 描述 +「账单/账本导出文件（CSV/Excel…）或导入账本」→ eval（ds-flash，89 case）：首轮 88/89（唯一 miss `qacc-types` 重跑复现 89/89，确系采样 flaky 非描述引起）；基线 85/85（85 case）→ 89/89（89 case，另一会话加了 case），无回退
 - [x] 全量 `uv run pytest -q`：**879 passed**；`RUN_INTEGRATION=1 tests_integration`：7 failed 均为既有失败（stash 对照验证：另一会话 transfer/tracing 领域，与本特性无关）；前端上传/chip/删除已有测试覆盖（P1）
-- [x] 文档：AGENTS.md 导入管线段落（入口/映射层/分块/微信必问/红包提现）+ 3 个 IMPORT_* 旋钮入 env 表；设计稿移入 `design_md/`（跟随另一会话的归档）并标记已实现
+- [x] 文档：AGENTS.md 导入管线段落（入口/映射层/分块/微信必问/红包提现）+ 3 个 IMPORT_* 旋钮入 env 表；设计稿移入 `design/`（跟随另一会话的归档）并标记已实现
 
 ## 特性完成 ✅ P0-P7 全部落地（2026-10-09 ~ 10-12）。
 

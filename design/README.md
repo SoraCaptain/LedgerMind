@@ -1,4 +1,4 @@
-# design_md/ — 设计稿归档
+# design/ — 设计稿归档
 
 **已实现功能的设计稿正本放这里。** 根目录不留副本，进行中的设计稿留在根目录、完成后再归档。
 
@@ -16,4 +16,5 @@
 | CHATBOT_AGENTS.md | 聊天管线分流流程图（前门 11 意图） | 已实现 |
 | HARNESS_PLAN.md | agent 测试 harness 工程计划 | 已实现（2026-10-12 归档） |
 | LEDGER_IMPORT_DESIGN.md | 外部账本导入对账（CSV/Excel，P0-P7） | 已实现（2026-10-12） |
+| LEDGER_IMPORT_PLAN.md | 外部账本导入对账执行记录（P0-P7 落地过程） | 已实现（2026-10-12 归档） |
 | STATEMENT_RECONCILE_DESIGN.md | 月结单 PDF 对账 | 已实现（2026-10-12 归档） |
