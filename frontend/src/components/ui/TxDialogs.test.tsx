@@ -331,3 +331,70 @@ describe('AddTxDialog category options follow the picked type', () => {
     expect(body.category_id).toBeUndefined();
   });
 });
+
+/**
+ * AddTxDialog cross-currency rate block (ported from the edit dialog via the
+ * shared useRateInput/RateFields): auto-fetch on a foreign currency, manual
+ * rate, dual-currency compute — and the payload carries exchange_rate.
+ */
+
+describe('AddTxDialog rate block (cross-currency)', () => {
+  const addProps = {
+    accounts: [{ id: 3, name: 'Cash' }],
+    categories: [],
+    ledgers: [{ id: 2, name: 'Daily', currency: 'HKD' }],
+    saving: false,
+    error: null as string | null,
+    onClose: () => {},
+  };
+  const rateEl = () => screen.getByLabelText('汇率（1 USD = ? HKD）') as HTMLInputElement;
+  const baseEl = () => screen.getByLabelText('账本货币金额（HKD）') as HTMLInputElement;
+
+  const pickForeign = async () => {
+    await act(async () => {}); // flush the /currencies/ fetch's state update
+    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    await waitFor(() => expect(rateEl().value).toBe('7.8'));
+    fireEvent.change(screen.getByLabelText('Amount (USD)'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '3' } });
+  };
+
+  it('shows no rate block while the currency equals the ledger currency', async () => {
+    render(<AddTxDialog {...addProps} onSave={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: '自动获取' })).toBeNull();
+    expect(screen.queryByLabelText('账本货币金额（HKD）')).toBeNull();
+  });
+
+  it('auto-fetches the rate on a foreign currency and previews the converted amount', async () => {
+    render(<AddTxDialog {...addProps} onSave={vi.fn()} />);
+    await pickForeign();
+    expect(baseEl().value).toBe('780');
+  });
+
+  it('manual rate typing and dual-currency compute both reach the payload', async () => {
+    const onSave = vi.fn();
+    render(<AddTxDialog {...addProps} onSave={onSave} />);
+    await pickForeign();
+    // method 2: manual rate wins over the fetched one
+    fireEvent.change(rateEl(), { target: { value: '7.5' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ currency: 'USD', exchange_rate: 7.5 }));
+    // method 3: both amounts → rate = 800 / 100
+    fireEvent.change(baseEl(), { target: { value: '800' } });
+    expect(rateEl().value).toBe('8');
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ currency: 'USD', exchange_rate: 8 }));
+  });
+
+  it('same-currency save carries no exchange_rate', async () => {
+    const onSave = vi.fn();
+    render(<AddTxDialog {...addProps} onSave={onSave} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByLabelText('Amount (HKD)'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    const body = onSave.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.currency).toBe('HKD');
+    expect(body.exchange_rate).toBeUndefined();
+  });
+});

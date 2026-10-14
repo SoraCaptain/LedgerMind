@@ -4,7 +4,7 @@ import { Trash2, SlidersHorizontal } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
 import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
 import { MobileRow, TypeBadge } from './dashboard';
-import { Input, Select, EditTxDialog } from '../components/ui/TxDialogs';
+import { Input, Select, EditTxDialog, RateFields, useRateInput } from '../components/ui/TxDialogs';
 
 const WEEKDAYS = '日一二三四五六';
 
@@ -62,6 +62,13 @@ export function Transactions() {
   }, []);
   const currencyOpts = Array.from(new Set([form.currency, ...currencyCodes])).map(c => ({ value: c, label: c }));
   const ledgerCurrencyById = Object.fromEntries((ledgers || []).map((l: any) => [String(l.id), String(l.currency || '').toUpperCase()]));
+
+  // cross-currency add: the same three rate modes as the edit dialog (auto /
+  // manual / dual amounts), against the picked ledger's currency
+  const addLedgerCur = ledgerCurrencyById[form.ledger_id] ?? '';
+  const addNeedsRate = !!addLedgerCur && form.currency !== addLedgerCur;
+  const addRate = useRateInput({ active: addNeedsRate, from: form.currency, to: addLedgerCur, date: form.txn_date, amount: form.original_amount });
+  const onAddAmount = (v: string) => { setForm(f => ({ ...f, original_amount: v })); addRate.onForeignAmt(v); };
 
   const createTx = useMutation({
     mutationFn: (body: any) => api.post('/transactions/', body),
@@ -271,9 +278,24 @@ export function Transactions() {
         <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v, category_id: '' }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
-          <Select label="Ledger" value={form.ledger_id} onChange={(v) => setForm(f => ({ ...f, ledger_id: v, currency: ledgerCurrencyById[v] ?? f.currency }))} options={ledgerOpts} />
-          <Input label="Amount" value={form.original_amount} onChange={(v) => setForm(f => ({ ...f, original_amount: v }))} type="number" />
-          <Select label="Currency" value={form.currency} onChange={(v) => setForm(f => ({ ...f, currency: v }))} options={currencyOpts} />
+          <Select label="Ledger" value={form.ledger_id} onChange={(v) => { setForm(f => ({ ...f, ledger_id: v, currency: ledgerCurrencyById[v] ?? f.currency })); addRate.goAuto(); }} options={ledgerOpts} />
+          <Input label="Amount" value={form.original_amount} onChange={onAddAmount} type="number" />
+          <Select label="Currency" value={form.currency} onChange={(v) => { setForm(f => ({ ...f, currency: v })); addRate.goAuto(); }} options={currencyOpts} />
+          {addNeedsRate && (
+            <div className="md:col-span-2 space-y-3">
+              <RateFields
+                input={addRate}
+                amount={form.original_amount}
+                onAmountChange={onAddAmount}
+                label={`汇率（1 ${form.currency} = ? ${addLedgerCur}）`}
+                caption="双币金额（两种都填好，自动算出汇率）"
+                foreignAria={`原币金额（${form.currency}）`}
+                pairedAria={`账本货币金额（${addLedgerCur}）`}
+                from={form.currency}
+                to={addLedgerCur}
+              />
+            </div>
+          )}
           <Select label="Account" value={form.account_id} onChange={(v) => setForm(f => ({ ...f, account_id: v }))} options={[{ value: '', label: '--' }, ...(accounts || []).map((a: any) => ({ value: String(a.id), label: a.name }))]} />
           <Select label="Category" value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).filter((c: any) => c.type === form.type).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
           <Input label="Title" value={form.title} onChange={(v) => setForm(f => ({ ...f, title: v }))} />
@@ -281,7 +303,7 @@ export function Transactions() {
           <Input label="Date" value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />
           <Input label="Notes" value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
         </div>
-        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, category_id: form.category_id || undefined, txn_date: form.txn_date || undefined })}>Record</button>
+        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, category_id: form.category_id || undefined, txn_date: form.txn_date || undefined, exchange_rate: addNeedsRate && addRate.rateN != null ? addRate.rateN : undefined })}>Record</button>
       </details>
     </div>
   );
