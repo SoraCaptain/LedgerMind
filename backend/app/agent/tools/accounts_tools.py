@@ -133,8 +133,10 @@ def list_accounts_tool(user_id: int | None = None, acc_type: str | None = None, 
 @tool
 def get_account_balance_tool(name: str = "", user_id: int | None = None, config: RunnableConfig | None = None) -> str:
     """Query a single account's current balance (opening balance + recorded
-    transaction flows) in the account's own currency. `name` accepts an exact account
-    name or a unique partial match; returns error=ambiguous/not_found otherwise."""
+    transaction flows) in the account's own currency. `name` must be the
+    canonical account name — graph nodes resolve conversational references
+    (fuzzy/typo/alias) via the shared resolver first; this tool only does an
+    exact lookup and returns error=not_found otherwise."""
     if user_id is None:
         return json.dumps({"error": "user_id is required"})
     db = _sess()
@@ -142,12 +144,6 @@ def get_account_balance_tool(name: str = "", user_id: int | None = None, config:
         needle = (name or "").strip()
         q = db.query(Account).filter(Account.user_id == user_id)
         acc = q.filter(Account.name == needle).first() if needle else None
-        if acc is None and needle:
-            matches = q.filter(Account.name.contains(needle)).all()
-            if len(matches) == 1:
-                acc = matches[0]
-            elif len(matches) >= 2:
-                return json.dumps({"error": "ambiguous", "candidates": [m.name for m in matches]}, ensure_ascii=False)
         if acc is None:
             available = [a.name for a in q.order_by(Account.id).limit(10).all()]
             return json.dumps({"error": "not_found", "available": available}, ensure_ascii=False)

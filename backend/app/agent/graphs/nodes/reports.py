@@ -28,6 +28,7 @@ from app.models.account import Account
 from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
 from app.services.exchange_rate import get_rate
+from app.services.expense_stats import category_display_name
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
@@ -404,10 +405,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
         cat_spending = defaultdict(float)
         for t in txs:
             if t.type == TransactionType.expense:
-                # NULL category is 未分类, NOT 其它 — 其它 is a real user
-                # category; lumping NULL into it made report lines unqueryable
-                cat_name = t.category.name if t.category else "未分类"
-                cat_spending[cat_name] += float(t.base_amount) * fx
+                cat_spending[category_display_name(t.category)] += float(t.base_amount) * fx
 
         lc = display_cur
         avg_by_cat = {name: avg * fx for name, avg in _category_monthly_avg(db, led_id, start_dt).items()}

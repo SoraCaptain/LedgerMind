@@ -18,6 +18,7 @@ from app.agent.tools.transactions_tools import (
     RateFetchError,
     _compute_base,
     _get_session,
+    _parse_to_amount,
     delete_transaction,
     query_transactions as qt,
     update_transaction,
@@ -573,12 +574,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             # differs; to_currency is derived from the account, never modeled.
             raw_to_amount = data.get("to_amount")
             if raw_to_amount is not None and dest_cur != cur:
-                try:
-                    to_amount_val = Decimal(str(raw_to_amount))
-                except Exception:
-                    to_amount_val = None
-                if to_amount_val is not None and (not to_amount_val.is_finite() or to_amount_val <= 0):
-                    to_amount_val = None
+                to_amount_val = _parse_to_amount(raw_to_amount)
                 if to_amount_val is not None:
                     to_currency_val = dest_cur
                 else:

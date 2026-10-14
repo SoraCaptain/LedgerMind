@@ -52,6 +52,32 @@ def _compute_base(original_amount: Decimal, currency: str, ledger_currency: str,
     return rate, original_amount * rate
 
 
+def _transfer_currency_error(cur: str, account: Account | None) -> str | None:
+    """A transfer leaves the from-account in its own currency — any other
+    corrupts the from-side balance. Returns the JSON error payload on
+    mismatch; None when valid, or when the account row is gone (a legacy
+    transfer must stay correctable)."""
+    if account is None:
+        return None
+    from_cur = (account.default_currency or settings.BASE_CURRENCY).upper()
+    if cur == from_cur:
+        return None
+    return json.dumps({
+        "error": f"transfer currency must equal the from-account's currency {from_cur} (got {cur})"
+    })
+
+
+def _parse_to_amount(raw) -> Decimal | None:
+    """The received amount of a cross-currency transfer: finite and strictly
+    positive, else None — a garbage value records no amount rather than a
+    wrong one."""
+    try:
+        val = Decimal(str(raw))
+    except Exception:
+        return None
+    return val if val.is_finite() and val > 0 else None
+
+
 @tool
 def record_transaction(
     tx_type: str,
@@ -85,6 +111,10 @@ def record_transaction(
     txn_date is the ACTUAL occurrence time (ISO string "YYYY-MM-DD" or full datetime).
     Set it when the user mentions when it happened (e.g. "昨天", "上周二", "8月3号");
     omit it (None) when recording something that just happened.
+
+    Production note: the agent records via record_transaction_node; this tool
+    has no production caller — it is the REST-semantics twin and the test
+    harness for the record path's invariants.
     """
     db = _get_session()
     try:
@@ -116,19 +146,13 @@ def record_transaction(
             ).first()
             if not to_account:
                 return json.dumps({"error": f"To-account {to_account_id} not found"})
-            # a transfer leaves the from-account in its own currency — any
-            # other corrupts the from-side balance
-            from_cur = (account.default_currency or settings.BASE_CURRENCY).upper()
-            if cur != from_cur:
-                return json.dumps({
-                    "error": f"transfer currency must equal the from-account's currency {from_cur} (got {cur})"
-                })
+            err = _transfer_currency_error(cur, account)
+            if err:
+                return err
             dest_cur = (to_account.default_currency or settings.BASE_CURRENCY).upper()
             if to_amount is not None and dest_cur != cur:
-                tx_to_amount = Decimal(str(to_amount))
-                if not tx_to_amount.is_finite() or tx_to_amount <= 0:
-                    tx_to_amount = None
-                else:
+                tx_to_amount = _parse_to_amount(to_amount)
+                if tx_to_amount is not None:
                     tx_to_currency = dest_cur
             if tx_to_amount is None and dest_cur != cur:
                 # cross-currency snapshot even without a known amount
@@ -297,15 +321,11 @@ def update_transaction(
         if original_amount is not None:
             tx.original_amount = Decimal(str(original_amount))
         if currency:
-            # same invariant as record: a transfer stays in the from-account's
-            # own currency — validate BEFORE mutating
+            # same invariant as record — validate BEFORE mutating
             if (tx_type or tx.type) == "transfer":
-                acct = db.get(Account, tx.account_id)
-                acc_cur = (acct.default_currency or settings.BASE_CURRENCY).upper() if acct else None
-                if acc_cur and currency.upper() != acc_cur:
-                    return json.dumps({
-                        "error": f"transfer currency must equal the from-account's currency {acc_cur} (got {currency.upper()})"
-                    })
+                err = _transfer_currency_error(currency.upper(), db.get(Account, tx.account_id))
+                if err:
+                    return err
             tx.currency = currency.upper()
 
         if original_amount is not None or currency:

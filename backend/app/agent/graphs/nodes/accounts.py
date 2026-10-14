@@ -614,8 +614,6 @@ async def tool_node(state: LedgerGraphState) -> dict:
                 reply = (f"💰 账户「{r['name']}」[{r['type_label']}] 余额：{r['balance']:.2f} {r['balance_currency']}"
                          f"（期初 {r['opening_balance']:.2f} + 交易流水 {r['transaction_flow']:+.2f}）")
                 return {"reply": reply}
-            if r.get("error") == "ambiguous":
-                return {"reply": f"「{name}」匹配到多个账户：{'、'.join(r.get('candidates', []))}。请用完整名称。"}
             return {"reply": f"查询失败: {r.get('error')}"}
         # action=list — conditional query over the user's accounts
         def _num(key: str) -> float | None:

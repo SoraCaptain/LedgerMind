@@ -20,6 +20,7 @@ from app.models.budget import Budget
 from app.models.category import Category
 from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
+from app.services.expense_stats import expense_breakdown
 from app.services.suggestions import strong_suggestion, suggest_category
 
 # A double-send lands seconds after its twin; anything at least this many
@@ -140,42 +141,6 @@ def _month_bounds(month: str) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _expense_by(
-    db: Session, ledger_id: int, start: datetime, end: datetime, group_by: str
-) -> list[tuple[str, float, int]]:
-    """Expense sums in ledger base currency grouped by category or account
-    name, off-book payers excluded (not the user's spending — mirrors the
-    report nodes). Returns [(name, amount, count)] sorted by amount desc."""
-    if group_by == "account":
-        dimension = Account.name
-        q = (
-            db.query(dimension, func.sum(Transaction.base_amount), func.count(Transaction.id))
-            .join(Account, Transaction.account_id == Account.id)
-        )
-    else:
-        dimension = Category.name
-        q = (
-            db.query(dimension, func.sum(Transaction.base_amount), func.count(Transaction.id))
-            .join(Account, Transaction.account_id == Account.id)
-            .outerjoin(Category, Transaction.category_id == Category.id)
-        )
-    rows = (
-        q.filter(
-            Transaction.ledger_id == ledger_id,
-            Transaction.type == TransactionType.expense,
-            Transaction.txn_date >= start,
-            Transaction.txn_date < end,
-            Account.off_book.is_(False),
-        )
-        .group_by(dimension)
-        .all()
-    )
-    # NULL category is 未分类, NOT 其它 — same bucket as the report nodes;
-    # lumping NULL into 其它 made analyst summaries disagree with follow-up queries
-    out = [(name or "未分类", float(amt or 0), cnt) for name, amt, cnt in rows]
-    return sorted(out, key=lambda r: -r[1])
-
-
 def _ledger_currency(db: Session, ledger_id: int) -> str:
     ledger = db.get(Ledger, ledger_id)
     return (ledger.currency if ledger else "") or ""
@@ -208,7 +173,7 @@ def monthly_summary_tool(
     try:
         start, end = _month_bounds(month)
         group_by = group_by if group_by in ("category", "account") else "category"
-        groups = _expense_by(db, ledger_id, start, end, group_by)
+        groups = expense_breakdown(db, ledger_id, start, end, group_by)
         off_book_ids = {
             a.id for a in db.query(Account)
             .filter(Account.user_id == user_id, Account.off_book.is_(True)).all()
@@ -267,8 +232,8 @@ def compare_periods_tool(
     db = _sess()
     try:
         group_by = group_by if group_by in ("category", "account") else "category"
-        a = {n: amt for n, amt, _c in _expense_by(db, ledger_id, *_month_bounds(month_a), group_by)}
-        b = {n: amt for n, amt, _c in _expense_by(db, ledger_id, *_month_bounds(month_b), group_by)}
+        a = {n: amt for n, amt, _c in expense_breakdown(db, ledger_id, *_month_bounds(month_a), group_by)}
+        b = {n: amt for n, amt, _c in expense_breakdown(db, ledger_id, *_month_bounds(month_b), group_by)}
         rows = []
         for name in sorted(set(a) | set(b), key=lambda n: -abs(b.get(n, 0) - a.get(n, 0))):
             va, vb = a.get(name, 0.0), b.get(name, 0.0)
@@ -311,7 +276,7 @@ def spend_forecast_tool(
         start, end = _month_bounds(month)
         days_in_month = (end - start).days
         day_of_month = max(1, now.day)
-        groups = _expense_by(db, ledger_id, start, end, "category")
+        groups = expense_breakdown(db, ledger_id, start, end, "category")
         budget = (
             db.query(Budget)
             .filter(Budget.user_id == user_id, Budget.ledger_id == ledger_id, Budget.period == month)

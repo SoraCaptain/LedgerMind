@@ -89,26 +89,18 @@ async def test_tool_exact_name_with_transaction_flows():
         _cleanup()
 
 
-async def test_tool_fuzzy_unique_match():
+async def test_tool_partial_name_not_found():
+    """工具只收规范名（exact-only）：唯一子串/多命中子串都不再内层模糊解析，
+    一律 not_found——模糊解析属图层 resolvers（见节点级用例）。"""
     _cleanup()
     _mk_account("QB招商银行", "bank", "500.00")
-    try:
-        r = json.loads(get_account_balance_tool.invoke({"name": "招商", "user_id": _UID}))
-        assert r.get("ok"), r
-        assert r["name"] == "QB招商银行"
-        assert r["balance"] == 500.0
-    finally:
-        _cleanup()
-
-
-async def test_tool_ambiguous_returns_candidates():
-    _cleanup()
     _mk_account("QB招行储蓄卡", "savings_card")
     _mk_account("QB招行信用卡", "credit_card")
     try:
-        r = json.loads(get_account_balance_tool.invoke({"name": "QB招行", "user_id": _UID}))
-        assert r.get("error") == "ambiguous", r
-        assert set(r["candidates"]) == {"QB招行储蓄卡", "QB招行信用卡"}
+        for partial in ("招商", "QB招行"):
+            r = json.loads(get_account_balance_tool.invoke({"name": partial, "user_id": _UID}))
+            assert r.get("error") == "not_found", (partial, r)
+        assert "QB招商银行" in r["available"]
     finally:
         _cleanup()
 

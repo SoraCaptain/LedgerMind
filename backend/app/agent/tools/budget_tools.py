@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models.budget import Budget
-from app.models.transaction import Transaction, TransactionType
+from app.services.expense_stats import expense_breakdown
 
 
 def _get_session() -> Session:
@@ -84,7 +84,8 @@ def get_budget_status_tool(
     period: str,
     config: RunnableConfig | None = None,
 ) -> str:
-    """Get budget vs actual spending for a given period.
+    """Get budget vs actual spending for a given period. Off-book payer
+    expenses are excluded — company-card spend is not the user's budget.
 
     Args:
         user_id: The user's ID.
@@ -107,32 +108,16 @@ def get_budget_status_tool(
 
         year = int(period[:4])
         month = int(period[4:6])
-        from calendar import monthrange
-        end_day = monthrange(year, month)[1]
         start_dt = datetime(year, month, 1)
-        end_dt = datetime(year, month, end_day, 23, 59, 59)
+        end_dt = datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)
 
-        txs = (
-            db.query(Transaction)
-            .filter(
-                Transaction.ledger_id == ledger_id,
-                Transaction.txn_date >= start_dt,
-                Transaction.txn_date <= end_dt,
-                Transaction.type == TransactionType.expense,
-            )
-            .all()
-        )
+        cat_spending = {
+            name: amt
+            for name, amt, _cnt in expense_breakdown(db, ledger_id, start_dt, end_dt, "category")
+        }
+        total_spent = sum(cat_spending.values())
 
-        total_spent = sum(float(t.base_amount) for t in txs)
-
-        # Per-category breakdown
         categories_data = []
-        # 未分类 = NULL category (报告/预算同口径)；其它 is a real category
-        cat_spending = {}
-        for t in txs:
-            cat_name = t.category.name if t.category else "未分类"
-            cat_spending[cat_name] = cat_spending.get(cat_name, 0.0) + float(t.base_amount)
-
         cat_limits = budget.per_category_limits or {}
         for cat_name, spent in sorted(cat_spending.items(), key=lambda x: -x[1]):
             limit = float(cat_limits.get(cat_name, 0))
@@ -173,7 +158,9 @@ def recommend_category_split_tool(
     total_limit: float = 10000,
     config: RunnableConfig | None = None,
 ) -> str:
-    """Recommend a budget split across categories based on past 90 days of spending habits.
+    """Recommend a budget split across categories based on past 90 days of
+    spending habits. Off-book payer expenses are excluded — the split tracks
+    the user's own spending.
 
     Args:
         user_id: The user's ID.
@@ -183,21 +170,10 @@ def recommend_category_split_tool(
     db = _get_session()
     try:
         cutoff = datetime.utcnow() - timedelta(days=90)
-        txs = (
-            db.query(Transaction)
-            .filter(
-                Transaction.ledger_id == ledger_id,
-                Transaction.txn_date >= cutoff,
-                Transaction.type == TransactionType.expense,
-            )
-            .all()
-        )
-
-        cat_spending = {}
-        for t in txs:
-            cat_name = t.category.name if t.category else "未分类"
-            cat_spending[cat_name] = cat_spending.get(cat_name, 0.0) + float(t.base_amount)
-
+        cat_spending = {
+            name: amt
+            for name, amt, _cnt in expense_breakdown(db, ledger_id, cutoff, None, "category")
+        }
         total_historical = sum(cat_spending.values())
         if total_historical == 0:
             return json.dumps({
