@@ -1,5 +1,5 @@
 /// <reference types="vitest/globals" />
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TopBar } from './TopBar';
@@ -98,5 +98,18 @@ describe('TopBar', () => {
     // the border belongs to the header, outside the fixed-height bar
     expect(bar.className).not.toMatch(/\bborder-b\b/);
     expect(document.querySelector('header')?.className).toMatch(/\bborder-b\b/);
+  });
+
+  // Language toggle — tooltip names the NEXT language; aria names the action
+  it('renders a language toggle whose tooltip flips after clicking', () => {
+    renderTopBar();
+    const btn = screen.getByRole('button', { name: '切换语言' });
+    expect(btn.getAttribute('title')).toBe('切换到 English');
+    fireEvent.click(btn);
+    // re-query: same action name, tooltip now offering to switch back
+    const back = screen.getByRole('button', { name: 'Switch language' });
+    expect(back.getAttribute('title')).toBe('Switch to 中文');
+    // restore for other tests in this file (module store is file-scoped)
+    fireEvent.click(back);
   });
 });

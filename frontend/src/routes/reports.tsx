@@ -4,6 +4,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { api } from '../lib/api';
 import { useIsMobile } from '../lib/hooks';
 import { useTheme } from '../lib/theme';
+import { useT } from '../lib/i18n';
 import {
   SummaryCards,
   initialDisplayCurrency,
@@ -25,6 +26,7 @@ const YEAR = new Date().getFullYear();
 export function Reports() {
   const isMobile = useIsMobile();
   const { mode: resolvedTheme } = useTheme();
+  const tr = useT();
   const [display, setDisplay] = useState(initialDisplayCurrency);
   const [convertTo, setConvertTo] = useState(initialConvertCurrency);
   const showAll = display === '';
@@ -75,26 +77,26 @@ export function Reports() {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">📈 Reports</h2>
+      <h2 className="text-2xl font-bold">{tr('report.title')}</h2>
       <SummaryCards
         display={display}
         onDisplayChange={setDisplay}
         extraCurrencies={currencyOptions}
-        allLabel="所有"
+        allLabel={tr('report.all')}
         convertTo={convertTo}
         onConvertToChange={setConvertTo}
         convertCurrencies={currencyOptions}
       />
       {monthlyError && <p className="text-red-400 text-sm">{extractDetail(monthlyError as Error)}</p>}
       {balancesError && <p className="text-red-400 text-sm">{extractDetail(balancesError as Error)}</p>}
-      {monthSeries.length === 0 && !monthlyError && <p className="text-gray-500 text-sm">No data.</p>}
+      {monthSeries.length === 0 && !monthlyError && <p className="text-gray-500 text-sm">{tr('common.noData')}</p>}
       {monthSeries.map((s: any) => (
-        <ChartCard key={s.currency} title={`Monthly Breakdown · ${s.currency}${showAll ? '（折算）' : ''}`} height={isMobile ? 240 : 300}>
+        <ChartCard key={s.currency} title={`${tr('report.monthly', { c: s.currency })}${showAll ? tr('report.convertedSuffix') : ''}`} height={isMobile ? 240 : 300}>
           <MonthlyBars months={s.months} chart={chart} tickStyle={tickStyle} isMobile={isMobile} />
         </ChartCard>
       ))}
       {onBook.length > 0 && (
-        <ChartCard key={chartCurrency} title={`Account Balances · ${chartCurrency}${showAll ? '（折算）' : ''}`} height={200}>
+        <ChartCard key={chartCurrency} title={`${tr('report.balancesChart', { c: chartCurrency })}${showAll ? tr('report.convertedSuffix') : ''}`} height={200}>
           <BalanceBars rows={onBook} chart={chart} tickStyle={tickStyle} isMobile={isMobile} />
         </ChartCard>
       )}
@@ -122,6 +124,7 @@ function MonthlyBars({ months, chart, tickStyle, isMobile, width, height }: {
   width?: number;
   height?: number;
 }) {
+  const tr = useT();
   const data = months.map((m: any) => ({ name: `M${m.month}`, income: m.income, expense: m.expense }));
   return (
     <BarChart data={data} width={width} height={height} margin={isMobile ? { left: -12, right: 4 } : undefined}>
@@ -129,8 +132,8 @@ function MonthlyBars({ months, chart, tickStyle, isMobile, width, height }: {
       <XAxis dataKey="name" tick={tickStyle as any} />
       <YAxis tick={tickStyle as any} width={isMobile ? 44 : 60} />
       <Tooltip contentStyle={chart.tooltip as any} />
-      <Bar dataKey="income" fill="#22C55E" name="Income" />
-      <Bar dataKey="expense" fill="#EF4444" name="Expense" />
+      <Bar dataKey="income" fill="#22C55E" name={tr('report.income')} />
+      <Bar dataKey="expense" fill="#EF4444" name={tr('report.expense')} />
     </BarChart>
   );
 }
@@ -144,6 +147,7 @@ function BalanceBars({ rows, chart, tickStyle, isMobile, width, height }: {
   width?: number;
   height?: number;
 }) {
+  const tr = useT();
   const data = rows.map((b: any) => ({ name: b.account_name, balance: b.balance }));
   return (
     <BarChart data={data} width={width} height={height} margin={isMobile ? { left: -12, right: 4 } : undefined}>
@@ -151,7 +155,7 @@ function BalanceBars({ rows, chart, tickStyle, isMobile, width, height }: {
       <XAxis dataKey="name" tick={{ ...tickStyle, fontSize: 9 } as any} interval={0} angle={isMobile ? -30 : 0} textAnchor={isMobile ? 'end' : 'middle'} height={isMobile ? 40 : 30} />
       <YAxis tick={tickStyle as any} width={isMobile ? 44 : 60} />
       <Tooltip contentStyle={chart.tooltip as any} />
-      <Bar dataKey="balance" fill={rows[0]?.balance >= 0 ? '#22C55E' : '#EF4444'} name="Balance" />
+      <Bar dataKey="balance" fill={rows[0]?.balance >= 0 ? '#22C55E' : '#EF4444'} name={tr('report.balance')} />
     </BarChart>
   );
 }

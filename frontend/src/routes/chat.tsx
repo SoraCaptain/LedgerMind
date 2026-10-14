@@ -21,6 +21,8 @@ import { useAuth } from '../lib/auth';
 import { ImageViewer } from '../components/ui/ImageViewer';
 import { cn, toLocalDate } from '../lib/utils';
 import { useVisualViewport } from '../lib/hooks';
+import { useT } from '../lib/i18n';
+import type { TfKey, TfTranslator } from '../lib/i18n';
 
 // ─── Types ───────────────────────────────────────────────────────────
 
@@ -119,8 +121,6 @@ const DOC_MIME_TYPES = [
 const isDocFile = (f: File | null | undefined): boolean =>
   !!f && (DOC_EXT_RE.test(f.name) || DOC_MIME_TYPES.includes(f.type));
 
-const WEEKDAYS = '日一二三四五六';
-
 /** Local calendar date key 'YYYY-MM-DD' of a Date. */
 function localDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -141,17 +141,17 @@ function fmtSessionLabel(key: string): string {
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
-function relativeTime(ts: number): string {
+function relativeTime(tr: TfTranslator, ts: number): string {
   const diff = Date.now() - ts;
   const sec = Math.floor(diff / 1000);
-  if (sec < 10) return 'just now';
-  if (sec < 60) return `${sec}s ago`;
+  if (sec < 10) return tr('chat.justNow');
+  if (sec < 60) return tr('chat.secAgo', { n: sec });
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return tr('chat.minAgo', { n: min });
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
+  if (hr < 24) return tr('chat.hrAgo', { n: hr });
   const day = Math.floor(hr / 24);
-  if (day < 30) return `${day}d ago`;
+  if (day < 30) return tr('chat.dayAgo', { n: day });
   return new Date(ts).toLocaleDateString();
 }
 
@@ -171,12 +171,12 @@ function generateId(): string {
 
 // ─── Constants ───────────────────────────────────────────────────────
 
-const SUGGESTIONS = [
-  { label: '支出 饮食 50 HKD 支付宝', text: '支出 饮食 50 HKD 支付宝', icon: Wallet },
-  { label: '本月汇总', text: '本月汇总', icon: BarChart3 },
-  { label: '我的账户', text: '我的账户', icon: Search },
-  { label: '最近的交易', text: '最近的交易', icon: Image },
-  { label: '支出 交通 100 HKD 八达通', text: '支出 交通 100 HKD 八达通', icon: Wallet },
+const SUGGESTIONS: { key: TfKey; icon: React.ElementType }[] = [
+  { key: 'chat.sug1', icon: Wallet },
+  { key: 'chat.sug2', icon: BarChart3 },
+  { key: 'chat.sug3', icon: Search },
+  { key: 'chat.sug4', icon: Image },
+  { key: 'chat.sug5', icon: Wallet },
 ];
 
 /** Icons cycled over personalized suggestion chips. */
@@ -200,25 +200,25 @@ const AGENT_DATA_QUERY_KEYS = [
 
 const INTENT_BADGES: Record<
   string,
-  { label: string; color: string; icon: React.ElementType }
+  { labelKey: TfKey; color: string; icon: React.ElementType }
 > = {
   record: {
-    label: 'recorded',
+    labelKey: 'chat.intent.recorded',
     color: 'text-emerald-400 border-emerald-500/30',
     icon: CheckCircle2,
   },
   query: {
-    label: 'query',
+    labelKey: 'chat.intent.query',
     color: 'text-blue-400 border-blue-500/30',
     icon: Search,
   },
   report: {
-    label: 'report',
+    labelKey: 'chat.intent.report',
     color: 'text-amber-400 border-amber-500/30',
     icon: BarChart3,
   },
   clarify: {
-    label: 'clarify',
+    labelKey: 'chat.intent.clarify',
     color: 'text-purple-400 border-purple-500/30',
     icon: AlertCircle,
   },
@@ -231,6 +231,7 @@ export function Chat() {
   const { user, updateUser } = useAuth();
   const userId = user?.id ?? 0;
   const { keyboardOpen } = useVisualViewport();
+  const tr = useT();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -413,14 +414,14 @@ export function Chat() {
     const isDoc = isDocFile(file);
     const isImage = ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
     if (!isDoc && !isImage) {
-      alert('Please select a JPEG, PNG, or WebP image, or a PDF/CSV/Excel bill file.');
+      alert(tr('chat.badFileType'));
       return;
     }
 
     // Validate size (images 10 MB, documents 20 MB)
     const maxBytes = (isDoc ? 20 : 10) * 1024 * 1024;
     if (file.size > maxBytes) {
-      alert(isDoc ? 'File must be smaller than 20 MB.' : 'Image must be smaller than 10 MB.');
+      alert(isDoc ? tr('chat.fileTooLarge') : tr('chat.imageTooLarge'));
       return;
     }
 
@@ -473,7 +474,7 @@ export function Chat() {
     const userMessage: Message = {
       id: generateId(),
       role: 'user',
-      content: text || (sendingDoc ? '(sent a file)' : '(sent an image)'),
+      content: text || (sendingDoc ? tr('chat.sentFile') : tr('chat.sentImage')),
       timestamp: Date.now(),
       imageUrl: captureImageUrl ?? undefined,
     };
@@ -510,7 +511,7 @@ export function Chat() {
         const uploadErr: Message = {
           id: generateId(),
           role: 'assistant',
-          content: `⚠️ Image upload failed: ${e.message}. Try sending without the image.`,
+          content: tr('chat.uploadFail', { msg: e.message }),
           timestamp: Date.now(),
         };
         setMessages((m) => (stillToday() ? [...m, uploadErr] : m));
@@ -562,7 +563,7 @@ export function Chat() {
       const errMsg: Message = {
         id: generateId(),
         role: 'assistant',
-        content: `Error: ${e.message}`,
+        content: tr('chat.errorMsg', { msg: e.message }),
         timestamp: Date.now(),
       };
       if (stillToday()) setMessages((m) => [...m, errMsg]);
@@ -643,10 +644,11 @@ export function Chat() {
   const isPastSession = activeDate !== todayKey;
 
   // One button per session — shared by the desktop sidebar and mobile strip
+  const weekdayNames = tr('chat.weekdays').split(',');
   const sessionButton = (s: ChatSession, compact: boolean) => {
     const isToday = s.date === todayKey;
     const active = s.date === activeDate;
-    const weekday = `周${WEEKDAYS[dateKeyToDate(s.date).getDay()]}`;
+    const weekday = tr('chat.weekdayLabel', { d: weekdayNames[dateKeyToDate(s.date).getDay()] });
     if (compact) {
       return (
         <button
@@ -659,7 +661,7 @@ export function Chat() {
               : 'border-border text-gray-400 active:bg-surface-muted',
           )}
         >
-          {isToday ? `今天 · ${s.count}` : `${fmtSessionLabel(s.date)} · ${s.count}`}
+          {isToday ? `${tr('common.today')} · ${s.count}` : `${fmtSessionLabel(s.date)} · ${s.count}`}
         </button>
       );
     }
@@ -675,8 +677,8 @@ export function Chat() {
         )}
       >
         <span className="min-w-0">
-          <span className="block truncate">{isToday ? '今天' : fmtSessionLabel(s.date)}</span>
-          <span className="block text-[10px] text-gray-600">{isToday ? '当前会话' : weekday}</span>
+          <span className="block truncate">{isToday ? tr('common.today') : fmtSessionLabel(s.date)}</span>
+          <span className="block text-[10px] text-gray-600">{isToday ? tr('chat.currentSession') : weekday}</span>
         </span>
         <span className="text-[10px] text-gray-600 tabular-nums flex-shrink-0">{s.count}</span>
       </button>
@@ -689,11 +691,11 @@ export function Chat() {
       <aside className="hidden md:flex w-48 flex-shrink-0 flex-col gap-1 overflow-y-auto pr-2 border-r border-border">
         <div className="flex items-center gap-1.5 px-2 pt-1 pb-2 text-xs font-medium text-gray-500 uppercase tracking-wide select-none">
           <CalendarDays className="w-3.5 h-3.5" />
-          历史会话
+          {tr('chat.history')}
         </div>
         {sessions.map((s) => sessionButton(s, false))}
         {!datesLoading && sessions.length === 0 && (
-          <p className="px-2 text-xs text-gray-600">暂无历史会话</p>
+          <p className="px-2 text-xs text-gray-600">{tr('chat.noHistory')}</p>
         )}
       </aside>
 
@@ -705,9 +707,9 @@ export function Chat() {
             <Bot className="w-4 h-4 md:w-5 md:h-5 text-blue-400" />
           </div>
           <div>
-            <h1 className="text-base md:text-lg font-semibold text-gray-100">AI Assistant</h1>
+            <h1 className="text-base md:text-lg font-semibold text-gray-100">{tr('chat.title')}</h1>
             <p className="text-xs text-gray-500 hidden sm:block">
-              {isPastSession ? `历史会话 · ${fmtSessionLabel(activeDate)}` : 'Ask me anything about your finances'}
+              {isPastSession ? tr('chat.pastSession', { label: fmtSessionLabel(activeDate) }) : tr('chat.subtitle')}
             </p>
           </div>
         </div>
@@ -716,26 +718,26 @@ export function Chat() {
           <div className="relative">
             {showClearConfirm ? (
               <div className="flex items-center gap-2">
-                <span className="text-xs text-gray-400">Clear all?</span>
+                <span className="text-xs text-gray-400">{tr('chat.clearAsk')}</span>
                 <button
                   onClick={clearConversation}
                   className="px-2.5 py-1 text-xs bg-red-500/20 text-red-400 rounded-md hover:bg-red-500/30 transition-colors"
                 >
-                  Yes
+                  {tr('chat.yes')}
                 </button>
                 <button
                   onClick={() => setShowClearConfirm(false)}
                   className="px-2.5 py-1 text-xs bg-surface-muted text-gray-300 rounded-md hover:bg-surface-light transition-colors"
                 >
-                  No
+                  {tr('chat.no')}
                 </button>
               </div>
             ) : (
               <button
                 onClick={() => setShowClearConfirm(true)}
                 className="p-2 text-gray-500 hover:text-gray-300 hover:bg-surface-muted rounded-lg transition-colors"
-                title="Clear conversation"
-                aria-label="Clear conversation"
+                title={tr('chat.clearTitle')}
+                aria-label={tr('chat.clearTitle')}
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -753,7 +755,7 @@ export function Chat() {
               onClick={() => selectDate(todayKey)}
               className="flex-shrink-0 px-3 py-1.5 rounded-full text-xs whitespace-nowrap border border-blue-500/40 bg-blue-600/25 text-blue-300"
             >
-              ↩ 回到今天
+              {tr('chat.backToToday')}
             </button>
           )}
           {sessions.map((s) => sessionButton(s, true))}
@@ -772,16 +774,15 @@ export function Chat() {
               <Bot className="w-8 h-8 text-blue-400" />
             </div>
             <h2 className="text-xl font-semibold text-gray-100 mb-2">
-              How can I help you today?
+              {tr('chat.greeting')}
             </h2>
             <p className="text-sm text-gray-500 mb-8 max-w-md leading-relaxed">
-              Ask me about your expenses, accounts, or just type naturally like
-              you're chatting with your bookkeeper.
+              {tr('chat.blurb')}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-lg">
               {(suggestions.length > 0
-                ? suggestions.map((s, i) => ({ ...s, icon: CHIP_ICONS[i % CHIP_ICONS.length] }))
-                : SUGGESTIONS
+                ? suggestions.map((s, i) => ({ label: s.label, text: s.text, icon: CHIP_ICONS[i % CHIP_ICONS.length] }))
+                : SUGGESTIONS.map((s) => ({ label: tr(s.key), text: tr(s.key), icon: s.icon }))
               ).map((s) => {
                 const Icon = s.icon;
                 return (
@@ -813,7 +814,7 @@ export function Chat() {
                   {isNewGroup && (
                     <div className="flex justify-center my-2">
                       <span className="text-[10px] text-gray-600 bg-surface-light px-2.5 py-1 rounded-full select-none">
-                        {relativeTime(msg.timestamp)}
+                        {relativeTime(tr, msg.timestamp)}
                       </span>
                     </div>
                   )}
@@ -856,7 +857,7 @@ export function Chat() {
                                 )}
                               >
                                 <BadgeIcon className="w-3 h-3" />
-                                {badge.label}
+                                {tr(badge.labelKey)}
                               </span>
                             </div>
                           );
@@ -881,15 +882,15 @@ export function Chat() {
                               className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface-light text-sm hover:bg-surface-hover transition-colors"
                             >
                               <span>{msg.imageUrl.endsWith('.pdf') ? '📄' : '📊'}</span>
-                              <span className="text-blue-400">{msg.imageUrl.endsWith('.pdf') ? '月结单 PDF' : '账单文件'}</span>
-                              <span className="text-xs text-gray-400">{msg.imageUrl.endsWith('.pdf') ? '点击打开' : '点击下载'}</span>
+                              <span className="text-blue-400">{msg.imageUrl.endsWith('.pdf') ? tr('chat.statementPdf') : tr('chat.billFile')}</span>
+                              <span className="text-xs text-gray-400">{msg.imageUrl.endsWith('.pdf') ? tr('chat.clickOpen') : tr('chat.clickDownload')}</span>
                             </a>
                           </div>
                         ) : msg.imageUrl && (
                           <div className="mb-2">
                             <img
                               src={`${msg.imageUrl}${msg.imageUrl.includes('?') ? '&' : '?'}size=thumb`}
-                              alt="Attached receipt"
+                              alt={tr('chat.receiptAlt')}
                               className="w-32 h-32 object-cover rounded-lg border border-border cursor-zoom-in hover:opacity-90 transition-opacity"
                               loading="lazy"
                               onClick={() => setViewingImage(msg.imageUrl!)}
@@ -926,11 +927,11 @@ export function Chat() {
                             'text-gray-600 hover:text-red-400 transition-colors p-0.5 self-end',
                             msg.role === 'user' ? 'mr-14' : 'ml-14',
                           )}
-                          title="删除这条消息"
-                          aria-label="删除这条消息"
+                          title={tr('chat.deleteMsg')}
+                          aria-label={tr('chat.deleteMsg')}
                           disabled={delMsg.isPending}
                           onClick={() => {
-                            if (window.confirm('删除这条消息？')) delMsg.mutate(msg);
+                            if (window.confirm(tr('chat.deleteMsgConfirm'))) delMsg.mutate(msg);
                           }}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1011,8 +1012,8 @@ export function Chat() {
               <button
                 onClick={() => setHintsDismissed(true)}
                 className="p-1 text-gray-600 hover:text-gray-400 transition-colors"
-                aria-label="Dismiss time hints"
-                title="本次会话不再提示"
+                aria-label={tr('chat.hintsOffAria')}
+                title={tr('chat.hintsOff')}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1026,7 +1027,7 @@ export function Chat() {
             {imagePreview ? (
               <img
                 src={imagePreview}
-                alt="Preview"
+                alt={tr('chat.previewAlt')}
                 className="h-11 w-11 rounded-md object-cover border border-border flex-shrink-0"
               />
             ) : (
@@ -1056,14 +1057,14 @@ export function Chat() {
                     d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                   />
                 </svg>
-                <span>Uploading…</span>
+                <span>{tr('chat.uploading')}</span>
               </div>
             ) : (
               <button
                 onClick={clearSelectedFile}
                 className="p-1 text-gray-500 hover:text-red-400 hover:bg-surface-muted rounded transition-colors flex-shrink-0"
-                title="Remove image"
-                aria-label="Remove attached image"
+                title={tr('chat.removeImageTitle')}
+                aria-label={tr('chat.removeImageAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1083,8 +1084,8 @@ export function Chat() {
                 ? 'text-gray-700 cursor-not-allowed'
                 : 'text-gray-500 hover:text-blue-400 hover:bg-surface-muted',
             )}
-            title="Attach image or bill file"
-            aria-label="Attach image or bill file"
+            title={tr('chat.attachAria')}
+            aria-label={tr('chat.attachAria')}
           >
             <Paperclip className="w-4 h-4" />
           </button>
@@ -1103,11 +1104,11 @@ export function Chat() {
             placeholder={
               isBusy
                 ? uploading
-                  ? 'Uploading image…'
-                  : 'Waiting for response…'
+                  ? tr('chat.phUploading')
+                  : tr('chat.phWaiting')
                 : isPastSession
-                  ? '回复将发送到今天的会话…'
-                  : 'Type a message… (Shift+Enter for new line)'
+                  ? tr('chat.phPast')
+                  : tr('chat.phIdle')
             }
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1126,7 +1127,7 @@ export function Chat() {
                 ? 'bg-blue-600 text-white hover:bg-blue-500 shadow-lg shadow-blue-600/20 active:scale-95'
                 : 'text-gray-600',
             )}
-            aria-label="Send message"
+            aria-label={tr('chat.sendAria')}
           >
             {uploading ? (
               <svg
@@ -1158,7 +1159,7 @@ export function Chat() {
             input pill sits flush on top of the keyboard */}
         {!keyboardOpen && (
           <p className="text-[10px] text-gray-600 text-center select-none">
-            AI responses are generated — please verify important information.
+            {tr('chat.disclaimer')}
           </p>
         )}
       </div>

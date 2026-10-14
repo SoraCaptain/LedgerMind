@@ -21,6 +21,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { GripVertical, Trash2 } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
 import { useIsMobile } from '../lib/hooks';
+import { useT } from '../lib/i18n';
 
 type Account = {
   id: number;
@@ -83,11 +84,12 @@ function SortableAccountItem({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: account.id,
   });
+  const tr = useT();
 
   const dragHandle = (className: string) => (
     <td
       className={className}
-      title="拖拽调整顺序"
+      title={tr('acct.dragReorder')}
       {...attributes}
       {...listeners}
     >
@@ -103,18 +105,18 @@ function SortableAccountItem({
         className={`border-t border-border ${isDragging ? 'opacity-60 relative z-10 shadow-lg bg-surface-light' : ''}`}
       >
         {dragHandle('w-8 px-2 py-2 text-center text-gray-600 hover:text-gray-300 cursor-grab active:cursor-grabbing select-none')}
-        <td className="px-3 py-2">
-          <Link to={`/accounts/${account.id}`} className="text-blue-400 hover:text-blue-300 hover:underline" title="查看账户交易详情">
+        <td className="px-3 py-2 truncate">
+          <Link to={`/accounts/${account.id}`} className="text-blue-400 hover:text-blue-300 hover:underline" title={tr('acct.viewDetail')}>
             {account.name}
           </Link>
-          {account.off_book && <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30" title="表外账户：不计入你的统计和资产">表外</span>}
+          {account.off_book && <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30" title={tr('acct.offBookTitle')}>{tr('acct.offBookLabel')}</span>}
         </td>
         <td className="px-3 py-2">{account.type}</td>
         <td className="px-3 py-2">{account.default_currency}</td>
-        <td className={`px-3 py-2 text-right tabular-nums ${balance !== null && balance < 0 ? 'text-red-400' : ''}`}>
+        <td className={`px-3 py-2 text-right tabular-nums truncate ${balance !== null && balance < 0 ? 'text-red-400' : ''}`}>
           {balance !== null ? formatAmount(balance, currency) : <span className="text-gray-500">—</span>}
         </td>
-        <td className="px-3 py-2">{account.notes}</td>
+        <td className="px-3 py-2 break-words">{account.notes}</td>
         <td className="px-3 py-2"><button className="text-red-400 text-xs p-1" onClick={() => onDelete(account.id)}>🗑</button></td>
       </tr>
     );
@@ -130,16 +132,16 @@ function SortableAccountItem({
     >
       <button
         className="p-1.5 -ml-1 text-gray-600 active:text-gray-300 cursor-grab active:cursor-grabbing select-none touch-none"
-        title="拖拽调整顺序"
+        title={tr('acct.dragReorder')}
         {...attributes}
         {...listeners}
       >
         <GripVertical className="w-4 h-4" />
       </button>
-      <Link to={`/accounts/${account.id}`} className="flex-1 min-w-0" title="查看账户交易详情">
+      <Link to={`/accounts/${account.id}`} className="flex-1 min-w-0" title={tr('acct.viewDetail')}>
         <p className="text-blue-400 truncate">
           {account.name}
-          {account.off_book && <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30">表外</span>}
+          {account.off_book && <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30">{tr('acct.offBookLabel')}</span>}
         </p>
         <p className="text-xs text-gray-500 truncate">
           {account.type} · {account.default_currency}
@@ -151,7 +153,7 @@ function SortableAccountItem({
       </span>
       <button
         className="p-2 -mr-1 text-gray-500 active:text-red-400"
-        aria-label="删除"
+        aria-label={tr('acct.deleteAria')}
         onClick={() => onDelete(account.id)}
       >
         <Trash2 className="w-4 h-4" />
@@ -163,6 +165,7 @@ function SortableAccountItem({
 export function Accounts() {
   const qc = useQueryClient();
   const isMobile = useIsMobile();
+  const tr = useT();
   const { data: accounts } = useQuery<Account[]>({ queryKey: ['accounts'], queryFn: () => api.get('/accounts/') });
   const { data } = useQuery<BalanceRow[]>({ queryKey: ['balances'], queryFn: () => api.get<BalanceRow[]>('/reports/balance') });
   const [form, setForm] = useState({ name: '', type: 'bank', default_currency: 'HKD', balance: '', notes: '', number: '', off_book: false });
@@ -241,14 +244,14 @@ export function Accounts() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h2 className="text-2xl font-bold">🏦 Accounts</h2>
+        <h2 className="text-2xl font-bold">{tr('acct.title')}</h2>
         {hasManualOrder && (
           <button
             className="px-3 py-2 border border-border rounded text-xs text-gray-300 hover:text-gray-100 hover:border-gray-500"
-            title="清除手动排序，恢复按名称字母/拼音顺序"
+            title={tr('acct.resetOrderTitle')}
             onClick={resetToAlphabetical}
           >
-            ↕ 重置为字母序
+            {tr('acct.resetOrder')}
           </button>
         )}
       </div>
@@ -256,7 +259,7 @@ export function Accounts() {
         <div className="flex flex-wrap gap-3">
           {[...totalsByCurrency.entries()].map(([currency, total]) => (
             <div key={currency} className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-              <p className="text-sm text-gray-400">Total ({currency})</p>
+              <p className="text-sm text-gray-400">{tr('acct.total', { c: currency })}</p>
               <p className={`text-2xl font-bold ${total < 0 ? 'text-red-400' : 'text-gray-100'}`}>{formatAmount(total, currency)}</p>
             </div>
           ))}
@@ -283,18 +286,35 @@ export function Accounts() {
               })}
             </SortableContext>
             {accounts && accounts.length === 0 && (
-              <p className="px-4 py-3 text-gray-500">No accounts.</p>
+              <p className="px-4 py-3 text-gray-500">{tr('acct.none')}</p>
             )}
           </div>
         ) : (
-          /* Desktop: sortable table */
+          /* Desktop: sortable table — table-fixed + colgroup: column widths
+           * are declared, not measured from content, so switching language
+           * (labels 名称↔Name, 表外↔Off-book …) can't reflow the list.
+           * Percent widths spread surplus space evenly instead of letting
+           * one flex column absorb it all. */
           <div className="overflow-x-auto border border-border rounded-lg">
-            <table className="w-full text-sm">
+            <table className="w-full table-fixed min-w-[52rem] text-sm">
+              <colgroup>
+                <col className="w-10" />
+                <col className="w-[26%]" />
+                <col className="w-[13%]" />
+                <col className="w-[10%]" />
+                <col className="w-[15%]" />
+                <col className="w-[21%]" />
+                <col className="w-10" />
+              </colgroup>
               <thead className="bg-surface-muted">
                 <tr>
-                  {['', 'Name', 'Type', 'Currency', 'Balance', 'Notes', ''].map((c, i) => (
-                    <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Balance' ? 'text-right' : 'text-left'}`}>{c}</th>
-                  ))}
+                  <th className="px-2 py-2" />
+                  <th className="px-3 py-2 text-left text-gray-400">{tr('acct.colName')}</th>
+                  <th className="px-3 py-2 text-left text-gray-400">{tr('acct.colType')}</th>
+                  <th className="px-3 py-2 text-left text-gray-400">{tr('acct.colCurrency')}</th>
+                  <th className="px-3 py-2 text-right text-gray-400">{tr('acct.colBalance')}</th>
+                  <th className="px-3 py-2 text-left text-gray-400">{tr('acct.colNotes')}</th>
+                  <th className="px-2 py-2" />
                 </tr>
               </thead>
               <tbody>
@@ -314,7 +334,7 @@ export function Accounts() {
                   })}
                 </SortableContext>
                 {accounts && accounts.length === 0 && (
-                  <tr className="border-t border-border"><td colSpan={7} className="px-3 py-2 text-gray-500">No accounts.</td></tr>
+                  <tr className="border-t border-border"><td colSpan={7} className="px-3 py-2 text-gray-500">{tr('acct.none')}</td></tr>
                 )}
               </tbody>
             </table>
@@ -323,23 +343,23 @@ export function Accounts() {
       </DndContext>
 
       <details className="bg-surface-light border border-border rounded-lg p-4">
-        <summary className="cursor-pointer font-medium">➕ Add Account</summary>
+        <summary className="cursor-pointer font-medium">{tr('acct.addTitle')}</summary>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder={tr('acct.namePh')} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
           <select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value }))}>{types.map(t => <option key={t} value={t}>{t}</option>)}</select>
           <select className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" value={form.default_currency} onChange={e => setForm(f => ({ ...f, default_currency: e.target.value }))}>
             {currencies.map(c => <option key={c} value={c}>{c}</option>)}
           </select>
           <input
             className={`bg-surface border rounded px-3 py-2 md:py-1.5 text-sm ${balanceInvalid ? 'border-red-500' : 'border-border'}`}
-            type="number" step="0.01" placeholder="Initial balance (0)" value={form.balance}
+            type="number" step="0.01" placeholder={tr('acct.initialBalancePh')} value={form.balance}
             onChange={e => setForm(f => ({ ...f, balance: e.target.value }))}
           />
-          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
-          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder="卡号 (可选，月结单自动匹配)" value={form.number} onChange={e => setForm(f => ({ ...f, number: e.target.value }))} />
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder={tr('acct.notesPh')} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+          <input className="bg-surface border border-border rounded px-3 py-2 md:py-1.5 text-sm" placeholder={tr('acct.numberPh')} value={form.number} onChange={e => setForm(f => ({ ...f, number: e.target.value }))} />
           <label className="flex items-center gap-2 text-sm text-gray-400 md:col-span-2">
             <input type="checkbox" checked={form.off_book} onChange={e => setForm(f => ({ ...f, off_book: e.target.checked }))} />
-            表外账户（公司卡/代付等 — 资金不是我的，交易不计入收支统计和资产合计）
+            {tr('acct.offBookHint')}
           </label>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -351,10 +371,10 @@ export function Accounts() {
               create.mutate({ ...rest, balance: balance.trim() === '' ? 0 : Number(balance) });
             }}
           >
-            Create
+            {tr('common.create')}
           </button>
-          {nameInvalid && <span className="text-xs text-gray-500">Name is required</span>}
-          {balanceInvalid && <span className="text-xs text-gray-500">Balance must be a number</span>}
+          {nameInvalid && <span className="text-xs text-gray-500">{tr('acct.nameRequired')}</span>}
+          {balanceInvalid && <span className="text-xs text-gray-500">{tr('acct.balanceNumber')}</span>}
           {error && <span className="text-xs text-red-400">{error}</span>}
         </div>
       </details>

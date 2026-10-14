@@ -5,8 +5,7 @@ import { api, parseApiError } from '../lib/api';
 import { fmtAmount, fmtDate, fmtTime } from '../lib/utils';
 import { MobileRow, TypeBadge } from './dashboard';
 import { Input, Select, EditTxDialog, RateFields, useRateInput } from '../components/ui/TxDialogs';
-
-const WEEKDAYS = '日一二三四五六';
+import { useT } from '../lib/i18n';
 
 /** Rate display: up to 6 decimals, trailing zeros trimmed (7.8123 → not 7.81). */
 const fmtRate = (v: unknown) => {
@@ -16,6 +15,7 @@ const fmtRate = (v: unknown) => {
 
 export function Transactions() {
   const qc = useQueryClient();
+  const tr = useT();
   const now = new Date();
   const [filters, setFilters] = useState({
     ledger_id: '',
@@ -136,27 +136,35 @@ export function Transactions() {
   };
 
   // Shared filter controls (rendered both in desktop bar and mobile collapsible)
+  const typeOpts: { value: string; label: string }[] = [
+    { value: '', label: tr('common.all') },
+    { value: 'expense', label: tr('type.expense') },
+    { value: 'income', label: tr('type.income') },
+    { value: 'transfer', label: tr('type.transfer') },
+    { value: 'refund', label: tr('type.refund') },
+    { value: 'adjustment', label: tr('type.adjustment') },
+  ];
   const filterControls = (
     <>
-      <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
-      <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }, { value: 'refund', label: 'Refund' }, { value: 'adjustment', label: '调整 Adjustment' }]} />
-      <Select label="Year" value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
-      <Select label="Month" value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: 'All' }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))]} />
+      <Select label={tr('tx.filterLedger')} value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: tr('common.all') }, ...ledgerOpts]} />
+      <Select label={tr('tx.filterType')} value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={typeOpts} />
+      <Select label={tr('tx.filterYear')} value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
+      <Select label={tr('tx.filterMonth')} value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: tr('common.all') }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: tr('tx.monthOpt', { n: i + 1 }) }))]} />
     </>
   );
 
   // Date-group header — shared by desktop table and mobile card list
   const dateHeader = (date: string, open: boolean, rows: any[]) => {
     const { income, expense, cur } = daySummary(rows);
-    const weekday = `周${WEEKDAYS[new Date(`${date}T00:00:00`).getDay()]}`;
+    const weekday = tr('chat.weekdayLabel', { d: tr('chat.weekdays').split(',')[new Date(`${date}T00:00:00`).getDay()] });
     return (
       <>
         <span className="font-medium text-gray-200">{open ? '▾' : '▸'} {date} {weekday}</span>
-        {date === todayKey && <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300 text-xs">今天</span>}
+        {date === todayKey && <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300 text-xs">{tr('common.today')}</span>}
         <span className="ml-3 text-xs text-gray-500">
-          {rows.length} 笔
-          {expense > 0 && <> · 支出 {fmtAmount(expense)}{cur && ` ${cur}`}</>}
-          {income > 0 && <> · 收入 {fmtAmount(income)}{cur && ` ${cur}`}</>}
+          {tr('tx.dayCount', { n: rows.length })}
+          {expense > 0 && <> · {tr('tx.dayExpense', { amount: fmtAmount(expense) })}{cur && ` ${cur}`}</>}
+          {income > 0 && <> · {tr('tx.dayIncome', { amount: fmtAmount(income) })}{cur && ` ${cur}`}</>}
         </span>
       </>
     );
@@ -164,7 +172,7 @@ export function Transactions() {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">💳 Transactions</h2>
+      <h2 className="text-2xl font-bold">{tr('tx.title')}</h2>
 
       {/* Filters — desktop: inline bar; mobile: collapsible */}
       <div className="hidden md:flex gap-4 flex-wrap">
@@ -173,7 +181,7 @@ export function Transactions() {
       <details className="md:hidden">
         <summary className="flex items-center gap-2 px-3 py-2.5 bg-surface-light border border-border rounded-lg text-sm text-gray-300 cursor-pointer select-none active:bg-surface-muted">
           <SlidersHorizontal className="w-4 h-4 text-gray-500" />
-          筛选
+          {tr('tx.filters')}
           {(filters.ledger_id || filters.type) && <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />}
         </summary>
         <div className="grid grid-cols-2 gap-3 px-3 py-3 bg-surface-light border border-t-0 border-border rounded-b-lg">
@@ -181,10 +189,36 @@ export function Transactions() {
         </div>
       </details>
 
-      {/* Desktop: transaction table grouped by date */}
+      {/* Desktop: transaction table grouped by date — table-fixed + colgroup
+         * keeps columns put when the UI language changes label widths. */}
       <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
-        <table className="w-full text-sm">
-          <thead className="bg-surface-muted"><tr>{['Type', 'Amount', 'Currency', 'Base', 'Rate', 'Ledger', 'Account', 'Category', 'Title', 'Time', ''].map((c, i) => <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' || c === 'Rate' ? 'text-right' : 'text-left'}`}>{c}</th>)}</tr></thead>
+        <table className="w-full table-fixed min-w-[70rem] text-sm">
+          <colgroup>
+            <col className="w-24" />
+            <col className="w-28" />
+            <col className="w-16" />
+            <col className="w-28" />
+            <col className="w-24" />
+            <col className="w-32" />
+            <col className="w-36" />
+            <col className="w-28" />
+            <col />
+            <col className="w-24" />
+            <col className="w-10" />
+          </colgroup>
+          <thead className="bg-surface-muted"><tr>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelType')}</th>
+            <th className="px-3 py-2 text-right text-gray-400">{tr('tx.labelAmount')}</th>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelCurrency')}</th>
+            <th className="px-3 py-2 text-right text-gray-400">{tr('dash.colBase')}</th>
+            <th className="px-3 py-2 text-right text-gray-400">{tr('tx.colRate')}</th>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelLedger')}</th>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelAccount')}</th>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelCategory')}</th>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelTitle')}</th>
+            <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelTime')}</th>
+            <th className="px-3 py-2" />
+          </tr></thead>
           <tbody>
             {groups.map(([date, rows]) => {
               const open = isOpen(date);
@@ -193,20 +227,20 @@ export function Transactions() {
                   <tr
                     className="bg-surface-muted/60 border-t border-border cursor-pointer select-none hover:bg-surface-muted"
                     onClick={() => toggle(date)}
-                    title={open ? '点击折叠' : '点击展开'}
+                    title={open ? tr('tx.clickCollapse') : tr('tx.clickExpand')}
                   >
                     <td colSpan={11} className="px-3 py-2">{dateHeader(date, open, rows)}</td>
                   </tr>
                   {open && rows.map((t: any) => (
-                    <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
-                      <td className="px-3 py-2"><TypeBadge type={t.type} /></td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.refunded_txn_id != null && <button className="text-indigo-300 hover:text-indigo-200 text-xs mr-1" onClick={(e) => openRefundOriginal(e, t.refunded_txn_id)} title="打开原支出">↩ #{t.refunded_txn_id}</button>}{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
+                    <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title={tr('tx.clickEdit')}>
+                      <td className="px-3 py-2"><TypeBadge type={t.type} /></td><td className="px-3 py-2 tabular-nums text-right whitespace-nowrap">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right whitespace-nowrap">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300 whitespace-nowrap">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300 truncate">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2 truncate">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300 truncate">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2 truncate">{t.refunded_txn_id != null && <button className="text-indigo-300 hover:text-indigo-200 text-xs mr-1" onClick={(e) => openRefundOriginal(e, t.refunded_txn_id)} title={tr('tx.openOriginal')}>↩ #{t.refunded_txn_id}</button>}{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
               );
             })}
             {txs && groups.length === 0 && (
-              <tr className="border-t border-border"><td colSpan={11} className="px-3 py-2 text-gray-500">No transactions.</td></tr>
+              <tr className="border-t border-border"><td colSpan={11} className="px-3 py-2 text-gray-500">{tr('tx.none')}</td></tr>
             )}
           </tbody>
         </table>
@@ -240,7 +274,7 @@ export function Transactions() {
                       </span>
                       <button
                         className="p-1.5 -m-1 text-gray-500 active:text-red-400"
-                        aria-label="删除"
+                        aria-label={tr('acct.deleteAria')}
                         onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -254,7 +288,7 @@ export function Transactions() {
                       {accMap[t.account_id] || t.account_id}
                       {t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}
                       {' · '}@{fmtRate(t.exchange_rate ?? 1)}
-                      {t.currency !== t.base_currency && t.base_amount != null && <> · 折合 {fmtAmount(t.base_amount)} {t.base_currency}</>}
+                      {t.currency !== t.base_currency && t.base_amount != null && <> · {tr('tx.converted', { amount: fmtAmount(t.base_amount), currency: t.base_currency })}</>}
                       {' · '}{fmtTime(t.txn_date ?? t.created_at)}
                     </span>
                   }
@@ -264,7 +298,7 @@ export function Transactions() {
           );
         })}
         {txs && groups.length === 0 && (
-          <p className="text-gray-500 text-sm py-4 text-center">No transactions.</p>
+          <p className="text-gray-500 text-sm py-4 text-center">{tr('tx.none')}</p>
         )}
       </div>
 
@@ -283,35 +317,35 @@ export function Transactions() {
       )}
       {/* Add form */}
       <details className="bg-surface-light border border-border rounded-lg p-4">
-        <summary className="cursor-pointer font-medium">➕ Add Transaction</summary>
+        <summary className="cursor-pointer font-medium">{tr('tx.addTitle')}</summary>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-          <Select label="Type" value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v, category_id: '' }))} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
-          <Select label="Ledger" value={form.ledger_id} onChange={(v) => { setForm(f => ({ ...f, ledger_id: v, currency: ledgerCurrencyById[v] ?? f.currency })); addRate.goAuto(); }} options={ledgerOpts} />
-          <Input label="Amount" value={form.original_amount} onChange={onAddAmount} type="number" />
-          <Select label="Currency" value={form.currency} onChange={(v) => { setForm(f => ({ ...f, currency: v })); addRate.goAuto(); }} options={currencyOpts} />
+          <Select label={tr('tx.labelType')} value={form.type} onChange={(v) => setForm(f => ({ ...f, type: v, category_id: '' }))} options={[{ value: 'expense', label: tr('type.expense') }, { value: 'income', label: tr('type.income') }]} />
+          <Select label={tr('tx.labelLedger')} value={form.ledger_id} onChange={(v) => { setForm(f => ({ ...f, ledger_id: v, currency: ledgerCurrencyById[v] ?? f.currency })); addRate.goAuto(); }} options={ledgerOpts} />
+          <Input label={tr('tx.labelAmount')} value={form.original_amount} onChange={onAddAmount} type="number" />
+          <Select label={tr('tx.labelCurrency')} value={form.currency} onChange={(v) => { setForm(f => ({ ...f, currency: v })); addRate.goAuto(); }} options={currencyOpts} />
           {addNeedsRate && (
             <div className="md:col-span-2 space-y-3">
               <RateFields
                 input={addRate}
                 amount={form.original_amount}
                 onAmountChange={onAddAmount}
-                label={`汇率（1 ${form.currency} = ? ${addLedgerCur}）`}
-                caption="双币金额（两种都填好，自动算出汇率）"
-                foreignAria={`原币金额（${form.currency}）`}
-                pairedAria={`账本货币金额（${addLedgerCur}）`}
+                label={tr('tx.rateLabel', { from: form.currency, to: addLedgerCur })}
+                caption={tr('tx.dualCaption')}
+                foreignAria={tr('tx.foreignAria', { c: form.currency })}
+                pairedAria={tr('tx.pairedAria', { c: addLedgerCur })}
                 from={form.currency}
                 to={addLedgerCur}
               />
             </div>
           )}
-          <Select label="Account" value={form.account_id} onChange={(v) => setForm(f => ({ ...f, account_id: v }))} options={[{ value: '', label: '--' }, ...(accounts || []).map((a: any) => ({ value: String(a.id), label: a.name }))]} />
-          <Select label="Category" value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).filter((c: any) => c.type === form.type).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
-          <Input label="Title" value={form.title} onChange={(v) => setForm(f => ({ ...f, title: v }))} />
-          <Input label="Merchant" value={form.merchant} onChange={(v) => setForm(f => ({ ...f, merchant: v }))} />
-          <Input label="Date" value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />
-          <Input label="Notes" value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
+          <Select label={tr('tx.labelAccount')} value={form.account_id} onChange={(v) => setForm(f => ({ ...f, account_id: v }))} options={[{ value: '', label: '--' }, ...(accounts || []).map((a: any) => ({ value: String(a.id), label: a.name }))]} />
+          <Select label={tr('tx.labelCategory')} value={form.category_id} onChange={(v) => setForm(f => ({ ...f, category_id: v }))} options={[{ value: '', label: '--' }, ...(categories || []).filter((c: any) => c.type === form.type).map((c: any) => ({ value: String(c.id), label: c.name }))]} />
+          <Input label={tr('tx.labelTitle')} value={form.title} onChange={(v) => setForm(f => ({ ...f, title: v }))} />
+          <Input label={tr('tx.labelMerchant')} value={form.merchant} onChange={(v) => setForm(f => ({ ...f, merchant: v }))} />
+          <Input label={tr('tx.labelDate')} value={form.txn_date} onChange={(v) => setForm(f => ({ ...f, txn_date: v }))} type="date" />
+          <Input label={tr('tx.labelNotes')} value={form.notes} onChange={(v) => setForm(f => ({ ...f, notes: v }))} />
         </div>
-        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, category_id: form.category_id || undefined, txn_date: form.txn_date || undefined, exchange_rate: addNeedsRate && addRate.rateN != null ? addRate.rateN : undefined })}>Record</button>
+        <button className="mt-4 w-full md:w-auto px-4 py-2.5 md:py-2 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 rounded text-sm font-medium disabled:opacity-50" disabled={!form.ledger_id || !form.account_id} onClick={() => createTx.mutate({ ...form, category_id: form.category_id || undefined, txn_date: form.txn_date || undefined, exchange_rate: addNeedsRate && addRate.rateN != null ? addRate.rateN : undefined })}>{tr('tx.record')}</button>
       </details>
     </div>
   );

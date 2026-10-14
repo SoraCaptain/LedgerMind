@@ -91,9 +91,9 @@ describe('Chat image upload', () => {
     });
 
     // FileReader is async — the preview bar appears once the file is attached
-    await screen.findByAltText('Preview');
+    await screen.findByAltText('预览');
 
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
 
     const upload = await waitFor(() => {
       const c = calls.find((c) => c.url.includes('/upload') && c.init.method === 'POST');
@@ -177,7 +177,7 @@ describe('Chat input assist + time hints', () => {
       </AuthProvider>,
     );
 
-    await screen.findByText('How can I help you today?');
+    await screen.findByText('今天我能帮您什么？');
 
     fireEvent.change(getTextarea(container), { target: { value: '八达通' } });
 
@@ -197,7 +197,7 @@ describe('Chat input assist + time hints', () => {
     );
 
     const hint = await screen.findByText('午餐 · 32 HKD · 支付宝');
-    expect(screen.getByLabelText('Dismiss time hints')).toBeTruthy();
+    expect(screen.getByLabelText('关闭时段提示')).toBeTruthy();
 
     fireEvent.click(hint);
     expect(getTextarea(container).value).toBe('支出 午餐 32 HKD 支付宝');
@@ -215,7 +215,7 @@ describe('Chat input assist + time hints', () => {
     );
 
     await screen.findByText('午餐 · 32 HKD · 支付宝');
-    fireEvent.click(screen.getByLabelText('Dismiss time hints'));
+    fireEvent.click(screen.getByLabelText('关闭时段提示'));
 
     await waitFor(() =>
       expect(screen.queryByText('午餐 · 32 HKD · 支付宝')).toBeNull(),
@@ -242,9 +242,9 @@ describe('Chat HITL clarify options', () => {
       </AuthProvider>,
     );
 
-    await screen.findByText('How can I help you today?');
+    await screen.findByText('今天我能帮您什么？');
     fireEvent.change(container.querySelector('textarea')!, { target: { value: '记个午餐 50' } });
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
 
     const btn = await screen.findByText('支付宝');
     expect(screen.getByText('八达通')).toBeTruthy();
@@ -282,17 +282,17 @@ describe('Chat HITL clarify options', () => {
       </AuthProvider>,
     );
 
-    await screen.findByText('How can I help you today?');
+    await screen.findByText('今天我能帮您什么？');
     const ta = container.querySelector('textarea')!;
     fireEvent.change(ta, { target: { value: '记个午餐 50' } });
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
 
     // buttons visible after the clarify reply…
     expect(await screen.findByText('八达通')).toBeTruthy();
 
     // …but typing a custom account (not in options) still works
     fireEvent.change(ta, { target: { value: '汇丰银行' } });
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
 
     await screen.findByText('✅ 已记录');
     expect(screen.queryByText('八达通')).toBeNull(); // options row gone on the new last message
@@ -317,7 +317,7 @@ describe('Chat desktop layout', () => {
       </AuthProvider>,
     );
 
-    await screen.findByText('How can I help you today?');
+    await screen.findByText('今天我能帮您什么？');
     const rail = container.querySelector('aside')!;
     expect(rail.textContent).toContain('历史会话');
 
@@ -327,7 +327,7 @@ describe('Chat desktop layout', () => {
     expect(root.className).not.toContain('mx-auto');
 
     const dialog = rail.nextElementSibling as HTMLElement;
-    expect(dialog.textContent).toContain('AI Assistant');
+    expect(dialog.textContent).toContain('AI 助手');
     // dialog centers itself in the space left of/right of the rail
     expect(dialog.className).toContain('flex-1');
     expect(dialog.className).toContain('mx-auto');
@@ -359,7 +359,7 @@ describe('Chat PDF upload (statement reconcile)', () => {
     await screen.findByText('stmt.pdf');
     expect(container.querySelector('img[alt="Preview"]')).toBeNull();
 
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
   }
 
   it('uploads the PDF and sends file_path (not image_path) to the agent', async () => {
@@ -418,7 +418,7 @@ describe('Chat CSV upload (ledger import)', () => {
     await screen.findByText('bill.csv');
     expect(container.querySelector('img[alt="Preview"]')).toBeNull();
 
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
   }
 
   it('sends file_path (not image_path) to the agent', async () => {
@@ -462,9 +462,9 @@ describe('Chat data refresh (keep-alive pages)', () => {
       </AuthProvider>,
     );
 
-    await screen.findByText('How can I help you today?');
+    await screen.findByText('今天我能帮您什么？');
     fireEvent.change(container.querySelector('textarea')!, { target: { value: '记个午餐 50' } });
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
 
     await screen.findByText('已记录');
     const keys = spy.mock.calls.map((c) => (c[0] as { queryKey: string[] }).queryKey[0]);
@@ -498,11 +498,11 @@ describe('Chat data refresh (keep-alive pages)', () => {
       </AuthProvider>,
     );
 
-    await screen.findByText('How can I help you today?');
+    await screen.findByText('今天我能帮您什么？');
     fireEvent.change(container.querySelector('textarea')!, { target: { value: '记个午餐 50' } });
-    fireEvent.click(screen.getByLabelText('Send message'));
+    fireEvent.click(screen.getByLabelText('发送消息'));
 
-    await screen.findByText('Error: boom');
+    await screen.findByText('错误：boom');
     expect(spy).not.toHaveBeenCalled();
   });
 });

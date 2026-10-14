@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from './api';
+import { setLang } from './i18n';
 
 const TOKEN_KEY = 'lm_token';
 
@@ -15,6 +16,7 @@ function fakeResponse(body: unknown, status = 200): Response {
 
 afterEach(() => {
   localStorage.clear();
+  setLang('zh'); // module store outlives localStorage.clear()
   vi.unstubAllGlobals();
 });
 
@@ -56,6 +58,31 @@ describe('api.upload', () => {
 
     const headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
     expect(headers.Authorization).toBeUndefined();
+  });
+
+  /**
+   * The backend localization interface: every request declares the UI
+   * language via Accept-Language (zh|en). The agent may read this header
+   * later to localize replies — frontend-only contract for now.
+   */
+  it('attaches Accept-Language matching the UI language to every request', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(fakeResponse({}));
+    vi.stubGlobal('fetch', fetchMock);
+
+    setLang('en');
+    await api.get('/x');
+    let headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
+    expect(headers['Accept-Language']).toBe('en');
+
+    setLang('zh');
+    await api.post('/x', {});
+    headers = fetchMock.mock.calls[1][1].headers as Record<string, string>;
+    expect(headers['Accept-Language']).toBe('zh');
+
+    // the FormData/upload funnel carries it too
+    await api.upload('/upload/', new FormData());
+    headers = fetchMock.mock.calls[2][1].headers as Record<string, string>;
+    expect(headers['Accept-Language']).toBe('zh');
   });
 
   it('throws the response body on non-2xx so callers can surface detail', async () => {

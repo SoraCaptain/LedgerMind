@@ -313,18 +313,18 @@ describe('AddTxDialog category options follow the picked type', () => {
     const onSave = vi.fn();
     render(<AddTxDialog {...addProps} onSave={onSave} />);
     await act(async () => {}); // flush the /currencies/ fetch's state update
-    const catSel = () => screen.getByLabelText('Category') as HTMLSelectElement;
+    const catSel = () => screen.getByLabelText('分类') as HTMLSelectElement;
     expect(Array.from(catSel().options).map(o => o.textContent)).toEqual(['--', '饮食', '交通']);
 
     fireEvent.change(catSel(), { target: { value: '11' } });
-    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'income' } });
+    fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'income' } });
     // switched to income: income categories only, and the expense pick is gone
     expect(Array.from(catSel().options).map(o => o.textContent)).toEqual(['--', '工资']);
     expect(catSel().value).toBe('');
 
     // the stale expense pick must not leak into the submit payload
-    fireEvent.change(screen.getByLabelText('Amount (HKD)'), { target: { value: '5' } });
-    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('金额（HKD）'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('账户'), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     const body = onSave.mock.calls[0][0] as Record<string, unknown>;
     expect(body.type).toBe('income');
@@ -352,10 +352,10 @@ describe('AddTxDialog rate block (cross-currency)', () => {
 
   const pickForeign = async () => {
     await act(async () => {}); // flush the /currencies/ fetch's state update
-    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    fireEvent.change(screen.getByLabelText('货币'), { target: { value: 'USD' } });
     await waitFor(() => expect(rateEl().value).toBe('7.8'));
-    fireEvent.change(screen.getByLabelText('Amount (USD)'), { target: { value: '100' } });
-    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('金额（USD）'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('账户'), { target: { value: '3' } });
   };
 
   it('shows no rate block while the currency equals the ledger currency', async () => {
@@ -390,8 +390,8 @@ describe('AddTxDialog rate block (cross-currency)', () => {
     const onSave = vi.fn();
     render(<AddTxDialog {...addProps} onSave={onSave} />);
     await act(async () => {});
-    fireEvent.change(screen.getByLabelText('Amount (HKD)'), { target: { value: '5' } });
-    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('金额（HKD）'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('账户'), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     const body = onSave.mock.calls[0][0] as Record<string, unknown>;
     expect(body.currency).toBe('HKD');

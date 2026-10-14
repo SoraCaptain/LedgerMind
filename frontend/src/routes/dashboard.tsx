@@ -2,20 +2,27 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { fmtDateTime, fmtAmount } from '../lib/utils';
 import { StatCard, SummaryCards } from '../components/reports/SummaryCards';
+import { useT } from '../lib/i18n';
+import type { TfKey } from '../lib/i18n';
 
 export function Dashboard() {
+  const tr = useT();
   const { data: balances } = useQuery<any[]>({ queryKey: ['balances'], queryFn: () => api.get('/reports/balance') });
   const { data: txs } = useQuery<any[]>({ queryKey: ['recent-txs'], queryFn: () => api.get('/transactions/?limit=10') });
   const { data: jetson } = useQuery<any>({ queryKey: ['jetson'], queryFn: () => api.get('/metrics/jetson') });
+  // raw txn-type enums for the mobile card's badge/colors — the table cell
+  // itself carries the translated label, so the enum can't travel in `rows`
+  const rawTypeById = new Map((txs ?? []).map((t: any) => [t.id, t.type]));
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">📊 Dashboard</h2>
+      <h2 className="text-2xl font-bold">{tr('dash.title')}</h2>
       <SummaryCards />
-      <Section title="Account Balances">
+      <Section title={tr('dash.balances')}>
         <InfoTable
-          columns={['Account', 'Type', 'Balance', 'Currency']}
-          rows={(balances || []).map((b: any) => [b.off_book ? `${b.account_name} ·表外` : b.account_name, b.account_type, b.balance.toLocaleString(), b.balance_currency])}
+          columns={[tr('dash.colAccount'), tr('dash.colType'), tr('dash.colBalance'), tr('dash.colCurrency')]}
+          colWidths={['', 'w-28', 'w-32', 'w-20']}
+          rows={(balances || []).map((b: any) => [b.off_book ? `${b.account_name} ${tr('dash.offBookSuffix')}` : b.account_name, b.account_type, b.balance.toLocaleString(), b.balance_currency])}
           mobileItem={([name, type, balance, currency]) => (
             <MobileRow
               left={<span className="font-medium text-gray-200">{name}</span>}
@@ -25,26 +32,30 @@ export function Dashboard() {
           )}
         />
       </Section>
-      <Section title={`Recent Transactions (${txs?.length ?? 0})`}>
+      <Section title={tr('dash.recent', { n: txs?.length ?? 0 })}>
         <InfoTable
-          columns={['ID', 'Type', 'Amount', 'Currency', 'Base', 'Time']}
-          rows={(txs || []).map((t: any) => [t.id, t.type, fmtAmount(t.original_amount), t.currency, fmtAmount(t.base_amount), fmtDateTime(t.txn_date ?? t.created_at)])}
-          mobileItem={([id, type, amount, currency, base, time]) => (
-            <MobileRow
-              left={<><span className="text-xs text-gray-500 mr-1.5">#{id}</span><TypeBadge type={String(type)} /></>}
-              right={<span className={`font-semibold tabular-nums ${type === 'expense' ? 'text-red-400' : type === 'income' ? 'text-green-400' : type === 'adjustment' ? 'text-amber-400' : type === 'refund' ? 'text-indigo-300' : 'text-blue-400'}`}>{amount} <span className="text-xs text-gray-500">{currency}</span></span>}
-              sub={<span className="text-gray-500">≈ {base} · {time}</span>}
-            />
-          )}
+          columns={[tr('dash.colId'), tr('dash.colType'), tr('dash.colAmount'), tr('dash.colCurrency'), tr('dash.colBase'), tr('dash.colTime')]}
+          colWidths={['w-14', 'w-24', 'w-28', 'w-16', 'w-28', 'w-36']}
+          rows={(txs || []).map((t: any) => [t.id, typeLabel(tr, t.type), fmtAmount(t.original_amount), t.currency, fmtAmount(t.base_amount), fmtDateTime(t.txn_date ?? t.created_at)])}
+          mobileItem={([id, type, amount, currency, base, time]) => {
+            const raw = String(rawTypeById.get(Number(id)) ?? type);
+            return (
+              <MobileRow
+                left={<><span className="text-xs text-gray-500 mr-1.5">#{id}</span><TypeBadge type={raw} /></>}
+                right={<span className={`font-semibold tabular-nums ${raw === 'expense' ? 'text-red-400' : raw === 'income' ? 'text-green-400' : raw === 'adjustment' ? 'text-amber-400' : raw === 'refund' ? 'text-indigo-300' : 'text-blue-400'}`}>{amount} <span className="text-xs text-gray-500">{currency}</span></span>}
+                sub={<span className="text-gray-500">≈ {base} · {time}</span>}
+              />
+            );
+          }}
         />
       </Section>
       {jetson?.available && (
-        <Section title="🖥 Jetson Stats">
+        <Section title={tr('dash.jetson')}>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
             <StatCard label="CPU" value={`${jetson.cpu_percent}%`} color="text-blue-400" />
             <StatCard label="GPU" value={`${jetson.gpu_percent}%`} color="text-purple-400" />
-            <StatCard label="Temp" value={`${jetson.temperature_c}°C`} color="text-orange-400" />
-            <StatCard label="RAM" value={`${jetson.ram_percent}%`} color="text-yellow-400" />
+            <StatCard label={tr('dash.temp')} value={`${jetson.temperature_c}°C`} color="text-orange-400" />
+            <StatCard label={tr('dash.ram')} value={`${jetson.ram_percent}%`} color="text-yellow-400" />
           </div>
         </Section>
       )}
@@ -69,40 +80,65 @@ export function MobileRow({ left, right, sub, onClick }: { left?: React.ReactNod
   );
 }
 
+const TYPE_LABEL_KEYS: Record<string, TfKey> = {
+  expense: 'type.expense',
+  income: 'type.income',
+  transfer: 'type.transfer',
+  adjustment: 'type.adjustment',
+  refund: 'type.refund',
+};
+
+/** Translated label for a txn type enum; unknown values pass through raw. */
+export function typeLabel(tr: (key: TfKey) => string, type: string): string {
+  const key = TYPE_LABEL_KEYS[type];
+  return key ? tr(key) : type;
+}
+
 export function TypeBadge({ type }: { type: string }) {
+  const tr = useT();
   const style =
     type === 'expense' ? 'bg-red-500/15 text-red-400'
     : type === 'income' ? 'bg-green-500/15 text-green-400'
     : type === 'adjustment' ? 'bg-amber-500/15 text-amber-400'
     : type === 'refund' ? 'bg-indigo-500/15 text-indigo-300'
     : 'bg-blue-500/15 text-blue-400';
-  const label = type === 'adjustment' ? '调整' : type === 'refund' ? 'Refund' : type;
+  const label = TYPE_LABEL_KEYS[type] ? tr(TYPE_LABEL_KEYS[type]) : type;
   return <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${style}`}>{label}</span>;
 }
 
-function InfoTable({
+export function InfoTable({
   columns,
+  colWidths,
   rows,
   mobileItem,
 }: {
   columns: string[];
+  /** Per-column width classes for a fixed layout — the declared widths keep
+   *  columns put when the UI language changes label widths ('' = flex). */
+  colWidths?: string[];
   rows: (string | number | undefined)[][];
   mobileItem?: (row: (string | number | undefined)[]) => React.ReactNode;
 }) {
-  if (rows.length === 0) return <p className="text-gray-500 text-sm">No data.</p>;
+  const tr = useT();
+  if (rows.length === 0) return <p className="text-gray-500 text-sm">{tr('common.noData')}</p>;
   return (
     <>
       {/* Desktop: table */}
       <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
-        <table className="w-full text-sm">
+        <table className={colWidths ? 'w-full table-fixed text-sm' : 'w-full text-sm'}>
+          {colWidths && (
+            <colgroup>
+              {colWidths.map((w, i) => <col key={i} className={w || undefined} />)}
+            </colgroup>
+          )}
           <thead className="bg-surface-muted">
             <tr>{columns.map((c, i) => <th key={i} className="text-left px-4 py-2 text-gray-400 font-medium">{c}</th>)}</tr>
           </thead>
           <tbody>
             {rows.map((row, i) => (
               <tr key={i} className="border-t border-border hover:bg-surface-light/50">
-                <td className="px-4 py-2">{row[0]}</td>
-                {row.slice(1).map((cell, j) => <td key={j} className="px-4 py-2 text-gray-300">{cell ?? ''}</td>)}
+                <td className="px-4 py-2 truncate">{row[0]}</td>
+                {row.slice(1).map((cell, j) => <td key={j} className="px-4 py-2 text-gray-300 truncate">{cell ?? ''}</td>)}
               </tr>
             ))}
           </tbody>

@@ -1,20 +1,16 @@
 import { useNavigate } from 'react-router-dom';
-import { LogOut, Moon, Sun } from 'lucide-react';
+import { Languages, LogOut, Moon, Sun } from 'lucide-react';
 import { LedgerSwitcher } from '../ledger/LedgerSwitcher';
 import { useAuth, useUser } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
-
-// Tooltip describes what the NEXT click switches to
-const THEME_LABELS = {
-  light: '切换到深色模式',
-  dark: '切换到浅色模式',
-} as const;
+import { toggleLang, useT } from '../../lib/i18n';
 
 export function TopBar() {
   const { logout } = useAuth();
   const user = useUser();
   const navigate = useNavigate();
   const { mode, toggle } = useTheme();
+  const tr = useT();
 
   function onLogout() {
     logout();
@@ -34,10 +30,20 @@ export function TopBar() {
         </h1>
         <div className="flex items-center gap-2 md:gap-4 min-w-0">
           <LedgerSwitcher />
+          {/* Language toggle — tooltip names the language the next click switches to */}
+          <button
+            onClick={toggleLang}
+            title={tr('topbar.toLang')}
+            aria-label={tr('topbar.toggleLang')}
+            className="p-1.5 rounded-md text-gray-300 hover:text-gray-100
+                       hover:bg-surface-light transition-colors"
+          >
+            <Languages className="w-4 h-4" />
+          </button>
           <button
             onClick={toggle}
-            title={THEME_LABELS[mode]}
-            aria-label={THEME_LABELS[mode]}
+            title={mode === 'light' ? tr('topbar.toDark') : tr('topbar.toLight')}
+            aria-label={tr('topbar.toggleTheme')}
             className="p-1.5 rounded-md text-gray-300 hover:text-gray-100
                        hover:bg-surface-light transition-colors"
           >
@@ -57,8 +63,8 @@ export function TopBar() {
               </span>
               <button
                 onClick={onLogout}
-                title="退出登录"
-                aria-label="退出登录"
+                title={tr('topbar.logout')}
+                aria-label={tr('topbar.logout')}
                 className="p-1.5 rounded-md text-gray-300 hover:text-red-400
                            hover:bg-surface-light transition-colors"
               >

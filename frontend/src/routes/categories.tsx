@@ -3,20 +3,23 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { useT } from '../lib/i18n';
+import type { TfKey } from '../lib/i18n';
 
 type CategoryType = 'expense' | 'income' | 'transfer' | 'adjustment';
 
 type Category = { id: number; name: string; type: CategoryType };
 
-const TYPE_GROUPS: { value: CategoryType; label: string; badge: string }[] = [
-  { value: 'expense', label: '支出 Expense', badge: 'bg-red-500/15 text-red-400' },
-  { value: 'income', label: '收入 Income', badge: 'bg-green-500/15 text-green-400' },
-  { value: 'transfer', label: '转账 Transfer', badge: 'bg-blue-500/15 text-blue-400' },
-  { value: 'adjustment', label: '调整 Adjustment', badge: 'bg-amber-500/15 text-amber-400' },
+const TYPE_GROUPS: { value: CategoryType; labelKey: TfKey; badge: string }[] = [
+  { value: 'expense', labelKey: 'type.expense', badge: 'bg-red-500/15 text-red-400' },
+  { value: 'income', labelKey: 'type.income', badge: 'bg-green-500/15 text-green-400' },
+  { value: 'transfer', labelKey: 'type.transfer', badge: 'bg-blue-500/15 text-blue-400' },
+  { value: 'adjustment', labelKey: 'type.adjustment', badge: 'bg-amber-500/15 text-amber-400' },
 ];
 
 export function Categories() {
   const qc = useQueryClient();
+  const tr = useT();
   const { data: categories } = useQuery<Category[]>({
     queryKey: ['categories'],
     queryFn: () => api.get<Category[]>('/categories/'),
@@ -67,15 +70,15 @@ export function Categories() {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">🏷️ 分类 Categories</h2>
+      <h2 className="text-2xl font-bold">{tr('cat.title')}</h2>
 
       {/* create form */}
       <div className="border border-border rounded-lg p-3 md:p-4">
         <div className="flex flex-col md:flex-row gap-2">
           <input
-            aria-label="名称"
+            aria-label={tr('cat.nameAria')}
             className="flex-1 px-3 py-2 rounded bg-surface-muted border border-border text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
-            placeholder="新分类名称，如 餐饮"
+            placeholder={tr('cat.namePh')}
             value={form.name}
             onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
             onKeyDown={(e) => {
@@ -83,13 +86,13 @@ export function Categories() {
             }}
           />
           <select
-            aria-label="类型"
+            aria-label={tr('cat.typeAria')}
             className="px-3 py-2 rounded bg-surface-muted border border-border text-sm"
             value={form.type}
             onChange={(e) => setForm((f) => ({ ...f, type: e.target.value as CategoryType }))}
           >
             {TYPE_GROUPS.map((g) => (
-              <option key={g.value} value={g.value}>{g.label}</option>
+              <option key={g.value} value={g.value}>{tr(g.labelKey)}</option>
             ))}
           </select>
           <button
@@ -97,7 +100,7 @@ export function Categories() {
             disabled={!form.name.trim() || create.isPending}
             onClick={() => create.mutate({ name: form.name.trim(), type: form.type })}
           >
-            <Plus className="w-4 h-4" /> 添加
+            <Plus className="w-4 h-4" /> {tr('common.add')}
           </button>
         </div>
         {createError && <p className="mt-2 text-sm text-red-400" role="alert">{createError}</p>}
@@ -107,12 +110,12 @@ export function Categories() {
       {TYPE_GROUPS.map((g) => {
         const items = byType(g.value);
         return (
-          <section key={g.value} aria-label={g.label} className="border border-border rounded-lg overflow-hidden">
+          <section key={g.value} aria-label={tr(g.labelKey)} className="border border-border rounded-lg overflow-hidden">
             <header className="flex items-center gap-2 px-3 md:px-4 py-2 bg-surface-muted border-b border-border">
-              <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${g.badge}`}>{g.label}</span>
+              <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${g.badge}`}>{tr(g.labelKey)}</span>
               <span className="text-xs text-gray-500">{items.length}</span>
             </header>
-            {items.length === 0 && <p className="px-4 py-3 text-sm text-gray-500">暂无分类</p>}
+            {items.length === 0 && <p className="px-4 py-3 text-sm text-gray-500">{tr('cat.none')}</p>}
             <ul>
               {items.map((c) => {
                 // const binding lets TS narrow `ed` inside the edit-mode JSX
@@ -122,7 +125,7 @@ export function Categories() {
                     {ed ? (
                       <div className="flex flex-col md:flex-row gap-2 px-3 md:px-4 py-2">
                         <input
-                          aria-label="编辑名称"
+                          aria-label={tr('cat.editNameAria')}
                           className="flex-1 px-3 py-1.5 rounded bg-surface-muted border border-border text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
                           value={ed.name}
                           onChange={(e) => setEditing((prev) => (prev && prev.id === c.id ? { ...prev, name: e.target.value } : prev))}
@@ -133,18 +136,18 @@ export function Categories() {
                           autoFocus
                         />
                         <select
-                          aria-label="编辑类型"
+                          aria-label={tr('cat.editTypeAria')}
                           className="px-3 py-1.5 rounded bg-surface-muted border border-border text-sm"
                           value={ed.type}
                           onChange={(e) => setEditing((prev) => (prev && prev.id === c.id ? { ...prev, type: e.target.value as CategoryType } : prev))}
                         >
                           {TYPE_GROUPS.map((t) => (
-                            <option key={t.value} value={t.value}>{t.label}</option>
+                            <option key={t.value} value={t.value}>{tr(t.labelKey)}</option>
                           ))}
                         </select>
                         <div className="flex gap-1">
                           <button
-                            aria-label="保存"
+                            aria-label={tr('cat.saveAria')}
                             className="p-2 rounded text-green-400 hover:bg-surface-muted disabled:opacity-50"
                             disabled={!ed.name.trim() || update.isPending}
                             onClick={() => update.mutate(ed)}
@@ -152,7 +155,7 @@ export function Categories() {
                             <Check className="w-4 h-4" />
                           </button>
                           <button
-                            aria-label="取消"
+                            aria-label={tr('cat.cancelAria')}
                             className="p-2 rounded text-gray-500 hover:bg-surface-muted"
                             onClick={() => { setEditing(null); setEditError(null); }}
                           >
@@ -164,14 +167,14 @@ export function Categories() {
                       <div className="flex items-center gap-2 px-3 md:px-4 py-2">
                         <span className="flex-1 text-sm">{c.name}</span>
                         <button
-                          aria-label={`编辑 ${c.name}`}
+                          aria-label={tr('cat.editAria', { name: c.name })}
                           className="p-2 -mr-1 text-gray-500 hover:text-gray-300"
                           onClick={() => { setEditing({ id: c.id, name: c.name, type: c.type }); setEditError(null); }}
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
                         <button
-                          aria-label={`删除 ${c.name}`}
+                          aria-label={tr('cat.deleteAria', { name: c.name })}
                           className="p-2 -mr-2 text-gray-500 hover:text-red-400"
                           onClick={() => { setPendingDel(c); setDelError(''); }}
                         >
@@ -194,9 +197,9 @@ export function Categories() {
         <>
           {delError && <p className="text-sm text-red-400" role="alert">{delError}</p>}
           <ConfirmDialog
-            title="删除分类"
-            message={`确认删除分类 [${pendingDel.name}] 吗？\n若已有交易使用该分类，删除会被拒绝。`}
-            confirmText="删除"
+            title={tr('cat.delTitle')}
+            message={tr('cat.delMsg', { name: pendingDel.name })}
+            confirmText={tr('common.delete')}
             danger
             loading={del.isPending}
             onConfirm={() => del.mutate(pendingDel.id)}

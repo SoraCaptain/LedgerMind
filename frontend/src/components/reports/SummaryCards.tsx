@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { useT } from '../../lib/i18n';
 
 export const DISPLAY_CURRENCY_KEY = 'lm_summary_currency';
 export const CONVERT_CURRENCY_KEY = 'lm_convert_currency';
@@ -39,7 +40,7 @@ export function SummaryCards({
   display,
   onDisplayChange,
   extraCurrencies = [],
-  allLabel = '按币种分开',
+  allLabel,
   convertTo,
   onConvertToChange,
   convertCurrencies,
@@ -52,6 +53,7 @@ export function SummaryCards({
   onConvertToChange?: (v: string) => void;
   convertCurrencies?: string[];
 }) {
+  const tr = useT();
   const [local, setLocal] = useState(initialDisplayCurrency);
   const value = display ?? local;
 
@@ -90,18 +92,18 @@ export function SummaryCards({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-end gap-3">
-        <span className="text-sm text-gray-400">币种</span>
+        <span className="text-sm text-gray-400">{tr('report.currencyLabel')}</span>
         <select
           className="bg-surface-light border border-border text-sm rounded px-2 py-1.5 focus:outline-none focus:border-blue-500"
           value={value}
           onChange={(e) => choose(e.target.value)}
         >
-          <option value="">{allLabel}</option>
+          <option value="">{allLabel ?? tr('report.allByCurrency')}</option>
           {options.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         {convertTo !== undefined && (
           <>
-            <span className="text-sm text-gray-400">折算为（实时汇率）</span>
+            <span className="text-sm text-gray-400">{tr('report.convertLabel')}</span>
             <select
               className="bg-surface-light border border-border text-sm rounded px-2 py-1.5 focus:outline-none focus:border-blue-500 disabled:opacity-60 disabled:cursor-not-allowed"
               value={value || convertTo}
@@ -118,10 +120,10 @@ export function SummaryCards({
       )}
       {(data?.groups || []).map((g: any) => (
         <div key={g.base_currency} className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-          <StatCard label={`Income · ${g.base_currency}`} value={parseFloat(g.total_income).toLocaleString()} color="text-green-400" />
-          <StatCard label={`Expense · ${g.base_currency}`} value={parseFloat(g.total_expense).toLocaleString()} color="text-red-400" />
-          <StatCard label={`Net · ${g.base_currency}`} value={parseFloat(g.net).toLocaleString()} color={parseFloat(g.net) >= 0 ? 'text-green-400' : 'text-red-400'} />
-          <StatCard label={`Count · ${g.base_currency}`} value={g.transaction_count} color="text-blue-400" />
+          <StatCard label={`${tr('report.income')} · ${g.base_currency}`} value={parseFloat(g.total_income).toLocaleString()} color="text-green-400" />
+          <StatCard label={`${tr('report.expense')} · ${g.base_currency}`} value={parseFloat(g.total_expense).toLocaleString()} color="text-red-400" />
+          <StatCard label={`${tr('report.net')} · ${g.base_currency}`} value={parseFloat(g.net).toLocaleString()} color={parseFloat(g.net) >= 0 ? 'text-green-400' : 'text-red-400'} />
+          <StatCard label={`${tr('report.count')} · ${g.base_currency}`} value={g.transaction_count} color="text-blue-400" />
         </div>
       ))}
     </div>

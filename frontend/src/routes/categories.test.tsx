@@ -37,14 +37,14 @@ describe('Categories page', () => {
   it('lists categories grouped by type sections', async () => {
     renderPage();
 
-    const expense = await screen.findByLabelText('支出 Expense');
-    const income = screen.getByLabelText('收入 Income');
+    const expense = await screen.findByLabelText('支出');
+    const income = screen.getByLabelText('收入');
     expect(await within(expense).findByText('餐饮')).toBeInTheDocument();
     expect(within(expense).getByText('交通')).toBeInTheDocument();
     expect(await within(income).findByText('工资')).toBeInTheDocument();
     expect(within(income).queryByText('餐饮')).not.toBeInTheDocument();
     // empty groups still render a placeholder
-    expect(within(screen.getByLabelText('转账 Transfer')).getByText('暂无分类')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('转账')).getByText('暂无分类')).toBeInTheDocument();
   });
 
   it('creates a category via POST with the trimmed name and chosen type', async () => {

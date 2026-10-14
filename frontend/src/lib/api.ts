@@ -1,3 +1,5 @@
+import { getLang, t } from './i18n';
+
 const BASE = '/api/v1';
 const TOKEN_KEY = 'lm_token';
 
@@ -10,6 +12,9 @@ async function request<T = unknown>(url: string, options?: RequestInit): Promise
     ...options,
     headers: {
       ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+      // Backend localization interface (agent replies especially): every
+      // request declares the UI language via Accept-Language — reserved contract.
+      'Accept-Language': getLang(),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options?.headers,
     },
@@ -40,5 +45,5 @@ export function parseApiError(e: unknown): string {
   } catch {
     /* not JSON — fall through */
   }
-  return raw || '请求失败';
+  return raw || t('err.requestFailed');
 }

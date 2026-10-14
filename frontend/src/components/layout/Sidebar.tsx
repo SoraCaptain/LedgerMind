@@ -9,19 +9,22 @@ import {
   Tags,
   Bot,
 } from 'lucide-react';
+import { useT } from '../../lib/i18n';
+import type { TfKey } from '../../lib/i18n';
 
-const links = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/transactions', label: 'Transactions', icon: CreditCard },
-  { to: '/accounts', label: 'Accounts', icon: Wallet },
-  { to: '/reports', label: 'Reports', icon: BarChart3 },
-  { to: '/ledgers', label: 'Ledgers', icon: BookOpen },
-  { to: '/categories', label: 'Categories', icon: Tags },
-  { to: '/budgets', label: 'Budgets', icon: PiggyBank },
-  { to: '/chat', label: 'AI Chat', icon: Bot },
+const links: { to: string; labelKey: TfKey; icon: typeof Wallet; end?: boolean }[] = [
+  { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard, end: true },
+  { to: '/transactions', labelKey: 'nav.transactions', icon: CreditCard },
+  { to: '/accounts', labelKey: 'nav.accounts', icon: Wallet },
+  { to: '/reports', labelKey: 'nav.reports', icon: BarChart3 },
+  { to: '/ledgers', labelKey: 'nav.ledgers', icon: BookOpen },
+  { to: '/categories', labelKey: 'nav.categories', icon: Tags },
+  { to: '/budgets', labelKey: 'nav.budgets', icon: PiggyBank },
+  { to: '/chat', labelKey: 'nav.chat', icon: Bot },
 ];
 
 export function Sidebar() {
+  const tr = useT();
   return (
     <aside className="hidden md:flex w-56 inset-y-0 bg-surface border-r border-border flex-col fixed left-0">
       {/* Mirrors the TopBar structure (fixed h-14 bar + border on the container):
@@ -46,7 +49,7 @@ export function Sidebar() {
               }
             >
               <Icon className="w-4 h-4" />
-              {l.label}
+              {tr(l.labelKey)}
             </NavLink>
           );
         })}

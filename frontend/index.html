@@ -18,6 +18,9 @@
     <script>
       (function () {
         try {
+          // UI language (i18n.tsx owns the key) — sync <html lang> pre-paint
+          document.documentElement.lang =
+            localStorage.getItem('ledgermind-lang') === 'en' ? 'en' : 'zh';
           var m = localStorage.getItem('ledgermind-theme');
           if (m !== 'light' && m !== 'dark') {
             // No preference yet (first visit / new login): dark 18:00–08:00

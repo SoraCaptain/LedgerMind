@@ -3,6 +3,7 @@ import { Pencil, Plus, RefreshCw } from 'lucide-react';
 import { TypeBadge } from '../../routes/dashboard';
 import { api, parseApiError } from '../../lib/api';
 import { toLocalDate } from '../../lib/utils';
+import { useT } from '../../lib/i18n';
 
 // ── Shared form primitives (used by the add/edit transaction dialogs) ──
 
@@ -64,6 +65,7 @@ export function useRateInput({ active, from, to, date, amount, initialRate }: {
   const [rateAuto, setRateAuto] = useState(initialRate == null); // true = auto-fetched, user may override
   const [rateErr, setRateErr] = useState<string | null>(null);
   const [autoTick, setAutoTick] = useState(0); // bump → refetch the live rate
+  const tr = useT();
   // pairedAmt is the user-typed target-currency amount; dualMode=true while
   // the user drives the rate from the two amounts
   const [pairedAmt, setPairedAmt] = useState('');
@@ -79,7 +81,7 @@ export function useRateInput({ active, from, to, date, amount, initialRate }: {
     let alive = true;
     api.get<{ rate: number }>(`/currencies/rate?from_currency=${from}&to_currency=${to}${rateDate ? `&date=${rateDate}` : ''}`)
       .then(r => { if (alive && rateAuto) { setRate(fmt(r.rate)); setDualMode(false); setRateErr(null); } })
-      .catch(() => { if (alive && rateAuto) setRateErr('无法获取实时汇率，请手动输入'); });
+      .catch(() => { if (alive && rateAuto) setRateErr(tr('tx.rateFetchFail')); });
     return () => { alive = false; };
   }, [active, from, to, rateAuto, rateDate, autoTick]);
 
@@ -127,6 +129,7 @@ export function RateFields({ input, amount, onAmountChange, label, caption, fore
   from: string;
   to: string;
 }) {
+  const tr = useT();
   return (
     <>
       <div className="flex items-end gap-2">
@@ -138,7 +141,8 @@ export function RateFields({ input, amount, onAmountChange, label, caption, fore
           className="mb-0.5 px-3 py-1.5 rounded text-sm border border-border hover:bg-surface-muted whitespace-nowrap"
           onClick={input.refetch}
         >
-          <RefreshCw size={14} className="inline-block mr-1 -mt-0.5" />自动获取
+          <RefreshCw size={14} className="inline-block mr-1 -mt-0.5" />
+          {tr('tx.autoFetch')}
         </button>
       </div>
       {input.rateErr && <p className="text-xs text-red-400">{input.rateErr}</p>}
@@ -276,6 +280,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   const [attErr, setAttErr] = useState<string | null>(null);
   const [attBusy, setAttBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const tr = useT();
   useEffect(() => {
     api.get<{ id: number; storage_key: string }[]>(`/transactions/${tx.id}/attachments`).then(setAtts).catch(() => setAtts([]));
   }, [tx.id]);
@@ -285,7 +290,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     const room = 3 - atts.length;
     if (room <= 0) return;
     const files = Array.from(fl).slice(0, room);
-    if (fl.length > room) setAttErr(`每笔交易最多 3 张，仅上传前 ${room} 张`);
+    if (fl.length > room) setAttErr(tr('tx.tooManyImages', { n: room }));
     const fd = new FormData();
     files.forEach(f => fd.append('files', f));
     setAttBusy(true); setAttErr(null);
@@ -368,15 +373,15 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
     <Modal onClose={() => !saving && onClose()}>
       <div className="flex items-center gap-2 mb-4">
         <Pencil size={18} className="text-blue-400" />
-        <h3 className="font-bold">编辑交易</h3>
+        <h3 className="font-bold">{tr('tx.editTitle')}</h3>
         <TypeBadge type={tx.type} />
       </div>
       <div className="space-y-3">
-        <Input label="标题" value={title} onChange={setTitle} />
+        <Input label={tr('tx.labelTitle')} value={title} onChange={setTitle} />
         <div className="grid grid-cols-[1fr_6rem] gap-2">
-          <Input label="金额" value={amount} onChange={onAmount} type="number" />
+          <Input label={tr('tx.labelAmount')} value={amount} onChange={onAmount} type="number" />
           <Select
-            label="货币"
+            label={tr('tx.labelCurrency')}
             value={currency}
             onChange={v => { setCurrency(v); ledgerRate.goAuto(); }}
             options={currencyOptions}
@@ -387,10 +392,10 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
             input={ledgerRate}
             amount={amount}
             onAmountChange={onAmount}
-            label={`汇率（1 ${currency} = ? ${ledgerCurrency}）`}
-            caption="双币金额（两种都填好，自动算出汇率）"
-            foreignAria={`原币金额（${currency}）`}
-            pairedAria={`账本货币金额（${ledgerCurrency}）`}
+            label={tr('tx.rateLabel', { from: currency, to: ledgerCurrency })}
+            caption={tr('tx.dualCaption')}
+            foreignAria={tr('tx.foreignAria', { c: currency })}
+            pairedAria={tr('tx.pairedAria', { c: ledgerCurrency })}
             from={currency}
             to={ledgerCurrency}
           />
@@ -400,19 +405,19 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
             input={toRate}
             amount={amount}
             onAmountChange={onAmount}
-            label={`转入汇率（1 ${currency} = ? ${toAccountCurrency}）`}
-            caption="双币金额（转出 / 转入，两种都填好，自动算出汇率）"
-            foreignAria={`转出金额（${currency}）`}
-            pairedAria={`转入金额（${toAccountCurrency}）`}
+            label={tr('tx.toRateLabel', { from: currency, to: toAccountCurrency ?? '' })}
+            caption={tr('tx.dualTransferCaption')}
+            foreignAria={tr('tx.outAria', { c: currency })}
+            pairedAria={tr('tx.inAria', { c: toAccountCurrency ?? '' })}
             from={currency}
             to={toAccountCurrency ?? currency}
           />
         )}
-        <Input label="时间" value={dt} onChange={setDt} type="datetime-local" />
-        <Input label="商户" value={merchant} onChange={setMerchant} placeholder="可选" />
+        <Input label={tr('tx.labelTime')} value={dt} onChange={setDt} type="datetime-local" />
+        <Input label={tr('tx.labelMerchant')} value={merchant} onChange={setMerchant} placeholder={tr('tx.merchantPh')} />
         {Array.isArray(tx.item_lines) && tx.item_lines.length > 0 && (
           <div className="flex flex-col gap-1 text-sm">
-            <span className="text-gray-400">明细（{tx.item_lines.length} 项，来自小票）</span>
+            <span className="text-gray-400">{tr('tx.itemsFromReceipt', { n: tx.item_lines.length })}</span>
             <div className="bg-surface-muted rounded px-3 py-2 space-y-1">
               {tx.item_lines.map((line: any, i: number) => (
                 <div key={i} className="flex justify-between gap-3">
@@ -425,7 +430,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
                 </div>
               ))}
               <div className="flex justify-between gap-3 border-t border-border pt-1 mt-1">
-                <span className="text-gray-400">合计</span>
+                <span className="text-gray-400">{tr('tx.total')}</span>
                 <span className="text-gray-100 tabular-nums font-medium">
                   {tx.item_lines.reduce((s: number, l: any) => s + Number(l.total ?? l.unit_price ?? 0), 0)} {currency}
                 </span>
@@ -435,14 +440,14 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         )}
         {tx.type !== 'adjustment' && (
           <Select
-            label="分类"
+            label={tr('tx.labelCategory')}
             value={categoryId}
             onChange={setCategoryId}
-            options={[{ value: '', label: '-- 无分类 --' }, ...categoryOptions]}
+            options={[{ value: '', label: tr('tx.noCategory') }, ...categoryOptions]}
           />
         )}
         <Select
-          label={isTransfer ? '账户（转出）' : '账户（付款账户）'}
+          label={isTransfer ? tr('tx.accountFrom') : tr('tx.accountPayer')}
           value={accountId}
           onChange={onFromAccount}
           options={accounts.map(a => ({
@@ -452,7 +457,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         />
         {isTransfer && (
           <Select
-            label="转入账户"
+            label={tr('tx.toAccount')}
             value={toAccountId}
             onChange={onToAccount}
             options={accounts.filter(a => String(a.id) !== accountId).map(a => ({
@@ -463,29 +468,29 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         )}
         {tx.type !== 'adjustment' && (
           <Select
-            label="账本（跨币种会按汇率重算本位币金额）"
+            label={tr('tx.ledgerHint')}
             value={ledgerId}
             onChange={setLedgerId}
             options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))}
           />
         )}
-        <TextArea label="备注" value={notes} onChange={setNotes} />
+        <TextArea label={tr('tx.labelNotes')} value={notes} onChange={setNotes} />
         <div className="flex flex-col gap-1 text-sm">
-          <span className="text-gray-400">图片（{atts.length}/3，选完立即上传）</span>
+          <span className="text-gray-400">{tr('tx.images', { n: atts.length })}</span>
           <div className="flex gap-2 flex-wrap">
             {atts.map(a => (
               <div key={a.id} className="relative">
                 <img
                   src={`/api/v1/attachments/key/${a.storage_key}?size=thumb`}
                   className="w-16 h-16 object-cover rounded border border-border cursor-zoom-in"
-                  title="点击查看原图"
+                  title={tr('tx.viewFullImage')}
                   onClick={() => window.open(`/api/v1/attachments/key/${a.storage_key}`, '_blank')}
                 />
                 <button
                   className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white text-xs leading-none shadow"
                   onClick={() => !attBusy && removeAtt(a.id)}
                   disabled={attBusy}
-                  title="删除图片"
+                  title={tr('tx.deleteImage')}
                 >×</button>
               </div>
             ))}
@@ -494,7 +499,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
                 className="w-16 h-16 rounded border border-dashed border-border text-gray-400 hover:border-blue-500 text-2xl leading-none disabled:opacity-50"
                 onClick={() => fileRef.current?.click()}
                 disabled={attBusy}
-                title="添加图片"
+                title={tr('tx.addImage')}
               >＋</button>
             )}
             <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => onPickFiles(e.target.files)} />
@@ -504,13 +509,13 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
       </div>
       {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
       <div className="flex justify-end gap-2 mt-5">
-        <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>取消</button>
+        <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>{tr('common.cancel')}</button>
         <button
           className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
           disabled={!valid || saving}
           onClick={save}
         >
-          {saving ? '保存中…' : '保存'}
+          {saving ? tr('common.saving') : tr('common.save')}
         </button>
       </div>
     </Modal>
@@ -547,6 +552,7 @@ export function AddTxDialog({
     txn_date: new Date().toISOString().slice(0, 10),
   });
   const set = (patch: Partial<typeof form>) => setForm(f => ({ ...f, ...patch }));
+  const tr = useT();
 
   // Selectable currencies from the maintained list; keep the current pick as
   // an option even when missing from the list
@@ -575,39 +581,39 @@ export function AddTxDialog({
     <Modal onClose={() => !saving && onClose()}>
       <div className="flex items-center gap-2 mb-4">
         <Plus size={18} className="text-blue-400" />
-        <h3 className="font-bold">添加交易</h3>
+        <h3 className="font-bold">{tr('tx.addTitle')}</h3>
       </div>
       <div className="grid grid-cols-2 gap-3">
         {/* switching type drops the picked category — its id belongs to the old type */}
-        <Select label="Type" value={form.type} onChange={(v) => set({ type: v, category_id: '' })} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
-        <Input label={`Amount (${form.currency})`} value={form.original_amount} onChange={onAmount} type="number" />
-        <Select label="Ledger" value={form.ledger_id} onChange={onLedgerChange} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
-        <Select label="Account" value={form.account_id} onChange={(v) => set({ account_id: v })} options={accounts.map(a => ({ value: String(a.id), label: a.name }))} />
-        <Select label="Currency" value={form.currency} onChange={(v) => { set({ currency: v }); rate.goAuto(); }} options={currencyOpts} />
-        <Select label="Category" value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.filter(c => c.type === form.type).map(c => ({ value: String(c.id), label: c.name }))]} />
+        <Select label={tr('tx.labelType')} value={form.type} onChange={(v) => set({ type: v, category_id: '' })} options={[{ value: 'expense', label: tr('type.expense') }, { value: 'income', label: tr('type.income') }]} />
+        <Input label={tr('tx.amountWithCurrency', { c: form.currency })} value={form.original_amount} onChange={onAmount} type="number" />
+        <Select label={tr('tx.labelLedger')} value={form.ledger_id} onChange={onLedgerChange} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
+        <Select label={tr('tx.labelAccount')} value={form.account_id} onChange={(v) => set({ account_id: v })} options={accounts.map(a => ({ value: String(a.id), label: a.name }))} />
+        <Select label={tr('tx.labelCurrency')} value={form.currency} onChange={(v) => { set({ currency: v }); rate.goAuto(); }} options={currencyOpts} />
+        <Select label={tr('tx.labelCategory')} value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.filter(c => c.type === form.type).map(c => ({ value: String(c.id), label: c.name }))]} />
         {needsRate && (
           <div className="col-span-2 space-y-3">
             <RateFields
               input={rate}
               amount={form.original_amount}
               onAmountChange={onAmount}
-              label={`汇率（1 ${form.currency} = ? ${ledgerCurrency}）`}
-              caption="双币金额（两种都填好，自动算出汇率）"
-              foreignAria={`原币金额（${form.currency}）`}
-              pairedAria={`账本货币金额（${ledgerCurrency}）`}
+              label={tr('tx.rateLabel', { from: form.currency, to: ledgerCurrency })}
+              caption={tr('tx.dualCaption')}
+              foreignAria={tr('tx.foreignAria', { c: form.currency })}
+              pairedAria={tr('tx.pairedAria', { c: ledgerCurrency })}
               from={form.currency}
               to={ledgerCurrency}
             />
           </div>
         )}
-        <Input label="Title" value={form.title} onChange={(v) => set({ title: v })} />
-        <Input label="Merchant" value={form.merchant} onChange={(v) => set({ merchant: v })} />
-        <Input label="Date" value={form.txn_date} onChange={(v) => set({ txn_date: v })} type="date" />
-        <Input label="Notes" value={form.notes} onChange={(v) => set({ notes: v })} />
+        <Input label={tr('tx.labelTitle')} value={form.title} onChange={(v) => set({ title: v })} />
+        <Input label={tr('tx.labelMerchant')} value={form.merchant} onChange={(v) => set({ merchant: v })} />
+        <Input label={tr('tx.labelDate')} value={form.txn_date} onChange={(v) => set({ txn_date: v })} type="date" />
+        <Input label={tr('tx.labelNotes')} value={form.notes} onChange={(v) => set({ notes: v })} />
       </div>
       {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
       <div className="flex justify-end gap-2 mt-5">
-        <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>取消</button>
+        <button className="px-4 py-1.5 rounded text-sm border border-border hover:bg-surface-muted disabled:opacity-50" onClick={onClose} disabled={saving}>{tr('common.cancel')}</button>
         <button
           className="px-4 py-1.5 rounded text-sm text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
           disabled={!valid || saving}
@@ -624,7 +630,7 @@ export function AddTxDialog({
             exchange_rate: needsRate && rate.rateN != null ? rate.rateN : undefined,
           })}
         >
-          {saving ? '保存中…' : '保存'}
+          {saving ? tr('common.saving') : tr('common.save')}
         </button>
       </div>
     </Modal>

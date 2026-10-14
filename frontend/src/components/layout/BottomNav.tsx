@@ -13,24 +13,27 @@ import {
   X,
 } from 'lucide-react';
 import { LedgerSwitcher } from '../ledger/LedgerSwitcher';
+import { useT } from '../../lib/i18n';
+import type { TfKey } from '../../lib/i18n';
 
-const tabs = [
-  { to: '/', label: '首页', icon: LayoutDashboard, end: true },
-  { to: '/transactions', label: '明细', icon: CreditCard },
-  { to: '/accounts', label: '账户', icon: Wallet },
-  { to: '/chat', label: 'AI', icon: Bot },
+const tabs: { to: string; labelKey: TfKey; icon: typeof Wallet; end?: boolean }[] = [
+  { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard, end: true },
+  { to: '/transactions', labelKey: 'nav.transactions', icon: CreditCard },
+  { to: '/accounts', labelKey: 'nav.accounts', icon: Wallet },
+  { to: '/chat', labelKey: 'nav.chat', icon: Bot },
 ];
 
-const moreLinks = [
-  { to: '/reports', label: 'Reports 报表', icon: BarChart3 },
-  { to: '/ledgers', label: 'Ledgers 账本', icon: BookOpen },
-  { to: '/categories', label: 'Categories 分类', icon: Tags },
-  { to: '/budgets', label: 'Budgets 预算', icon: PiggyBank },
+const moreLinks: { to: string; labelKey: TfKey; icon: typeof Wallet }[] = [
+  { to: '/reports', labelKey: 'nav.reports', icon: BarChart3 },
+  { to: '/ledgers', labelKey: 'nav.ledgers', icon: BookOpen },
+  { to: '/categories', labelKey: 'nav.categories', icon: Tags },
+  { to: '/budgets', labelKey: 'nav.budgets', icon: PiggyBank },
 ];
 
 export function BottomNav() {
   const [moreOpen, setMoreOpen] = useState(false);
   const location = useLocation();
+  const tr = useT();
 
   // Close the sheet whenever the route changes
   useEffect(() => {
@@ -46,13 +49,13 @@ export function BottomNav() {
 
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface/95 backdrop-blur border-t border-border pb-safe">
         <div className="grid grid-cols-5 h-14">
-          {tabs.map((t) => {
-            const Icon = t.icon;
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
             return (
               <NavLink
-                key={t.to}
-                to={t.to}
-                end={t.end}
+                key={tab.to}
+                to={tab.to}
+                end={tab.end}
                 className={({ isActive }) =>
                   `flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
                     isActive ? 'text-blue-400' : 'text-gray-500 active:text-gray-300'
@@ -60,7 +63,7 @@ export function BottomNav() {
                 }
               >
                 <Icon className="w-5 h-5" />
-                {t.label}
+                {tr(tab.labelKey)}
               </NavLink>
             );
           })}
@@ -71,7 +74,7 @@ export function BottomNav() {
             }`}
           >
             <Menu className="w-5 h-5" />
-            更多
+            {tr('common.more')}
           </button>
         </div>
       </nav>
@@ -80,6 +83,7 @@ export function BottomNav() {
 }
 
 function MoreSheet({ onClose }: { onClose: () => void }) {
+  const tr = useT();
   return (
     <div className="md:hidden">
       {/* Backdrop */}
@@ -91,11 +95,11 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
       {/* Sheet */}
       <div className="fixed bottom-0 inset-x-0 z-50 bg-surface border-t border-border rounded-t-2xl p-4 pb-safe-lg animate-slide-up">
         <div className="flex items-center justify-between mb-3">
-          <span className="text-sm font-semibold text-gray-200">更多</span>
+          <span className="text-sm font-semibold text-gray-200">{tr('common.more')}</span>
           <button
             onClick={onClose}
             className="p-2 -mr-2 text-gray-500 hover:text-gray-300 active:text-gray-100"
-            aria-label="关闭"
+            aria-label={tr('common.close')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -117,7 +121,7 @@ function MoreSheet({ onClose }: { onClose: () => void }) {
                 }
               >
                 <Icon className="w-4 h-4" />
-                {l.label}
+                {tr(l.labelKey)}
               </NavLink>
             );
           })}

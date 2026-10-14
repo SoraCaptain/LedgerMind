@@ -5,6 +5,8 @@ import { Trash2, Plus } from 'lucide-react';
 import { api, parseApiError } from '../lib/api';
 import { fmtDateTime } from '../lib/utils';
 import { EditTxDialog, AddTxDialog } from '../components/ui/TxDialogs';
+import { useT } from '../lib/i18n';
+import { typeLabel } from './dashboard';
 
 type Account = {
   id: number;
@@ -76,6 +78,7 @@ export function AccountDetail() {
   const { id } = useParams<{ id: string }>();
   const accountId = Number(id);
   const qc = useQueryClient();
+  const tr = useT();
 
   const { data: account, error: accountError } = useQuery<Account>({
     queryKey: ['account', accountId],
@@ -174,8 +177,8 @@ export function AccountDetail() {
   if (accountError) {
     return (
       <div className="space-y-4">
-        <Link to="/accounts" className="text-sm text-gray-400 hover:text-gray-200">← Accounts</Link>
-        <p className="text-red-400">Account not found.</p>
+        <Link to="/accounts" className="text-sm text-gray-400 hover:text-gray-200">{tr('acctd.back')}</Link>
+        <p className="text-red-400">{tr('acctd.notFound')}</p>
       </div>
     );
   }
@@ -183,18 +186,18 @@ export function AccountDetail() {
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <Link to="/accounts" className="text-sm text-gray-400 hover:text-gray-200" title="返回账户列表">←</Link>
-        <h2 className="text-xl md:text-2xl font-bold truncate">🏦 {account?.name ?? `Account #${accountId}`}</h2>
+        <Link to="/accounts" className="text-sm text-gray-400 hover:text-gray-200" title={tr('acctd.backTitle')}>←</Link>
+        <h2 className="text-xl md:text-2xl font-bold truncate">🏦 {account?.name ?? tr('acctd.fallbackName', { id: accountId })}</h2>
         {account && (
           <span className="px-2 py-0.5 border border-border rounded text-xs text-gray-400">{account.type}</span>
         )}
         {account && !editingNumber && (
           <span
             className="px-2 py-0.5 border border-border rounded text-xs text-gray-400 cursor-pointer hover:text-gray-200 hover:border-gray-500"
-            title="点击修改卡号（月结单自动匹配用）"
+            title={tr('acctd.numberTitle')}
             onClick={() => { setNumberDraft(account.number ?? ''); setEditingNumber(true); }}
           >
-            {account.number ? `··${account.number.slice(-4)}` : '卡号：未设置 ✏️'}
+            {account.number ? `··${account.number.slice(-4)}` : tr('acctd.numberUnset')}
           </span>
         )}
         {account && editingNumber && (
@@ -202,7 +205,7 @@ export function AccountDetail() {
             <input
               autoFocus
               className="bg-surface border border-border rounded px-2 py-1 text-xs w-44"
-              placeholder="卡号 (如 123-456789-001)"
+              placeholder={tr('acctd.numberPh')}
               value={numberDraft}
               onChange={e => setNumberDraft(e.target.value)}
               onKeyDown={e => {
@@ -214,35 +217,33 @@ export function AccountDetail() {
               className="px-2 py-1 rounded text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-50"
               disabled={saveNumber.isPending}
               onClick={() => saveNumber.mutate(numberDraft)}
-            >保存</button>
+            >{tr('common.save')}</button>
             <button
               className="px-2 py-1 rounded text-xs text-gray-400 hover:text-gray-200"
               onClick={() => setEditingNumber(false)}
-            >取消</button>
+            >{tr('common.cancel')}</button>
           </span>
         )}
         {account?.off_book && (
-          <span className="px-2 py-0.5 rounded text-xs bg-amber-500/15 text-amber-400 border border-amber-500/30" title="表外账户：不计入你的统计和资产">
-            表外
+          <span className="px-2 py-0.5 rounded text-xs bg-amber-500/15 text-amber-400 border border-amber-500/30" title={tr('acct.offBookTitle')}>
+            {tr('acct.offBookLabel')}
           </span>
         )}
         {account && (
           <button
             className="px-2.5 py-1 border border-border rounded text-xs text-gray-300 hover:text-gray-100 hover:border-gray-500 disabled:opacity-50"
             disabled={toggleOffBook.isPending}
-            title={account.off_book
-              ? '该账户名下交易将重新计入收支统计和资产合计'
-              : '该账户名下交易将不再计入收支统计和资产合计（公司卡/代付等）'}
+            title={account.off_book ? tr('acctd.turnOnTitle') : tr('acctd.turnOffTitle')}
             onClick={() => {
               const turningOff = !account.off_book;
               const n = txs?.length ?? 0;
               const ok = window.confirm(turningOff
-                ? `转为表外账户？其名下 ${n} 笔交易将移出收支统计和资产合计（余额不变）。`
-                : `转回普通账户？其名下 ${n} 笔交易将重新计入收支统计和资产合计。`);
+                ? tr('acctd.turnOffConfirm', { n })
+                : tr('acctd.turnOnConfirm', { n }));
               if (ok) toggleOffBook.mutate(turningOff);
             }}
           >
-            {account.off_book ? '转回普通账户' : '转为表外账户'}
+            {account.off_book ? tr('acctd.turnOnBook') : tr('acctd.turnOffBook')}
           </button>
         )}
         <span className="flex-1" />
@@ -251,7 +252,7 @@ export function AccountDetail() {
           onClick={() => setAdding(true)}
         >
           <Plus size={16} />
-          添加交易
+          {tr('acctd.addTx')}
         </button>
       </div>
       {account?.notes && <p className="text-sm text-gray-400">{account.notes}</p>}
@@ -259,30 +260,47 @@ export function AccountDetail() {
       {/* Summary cards */}
       <div className="flex flex-wrap gap-3">
         <div className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-          <p className="text-sm text-gray-400">Balance {balanceCurrency ? `(${balanceCurrency})` : ''}</p>
+          <p className="text-sm text-gray-400">{tr('acctd.balance')} {balanceCurrency ? `(${balanceCurrency})` : ''}</p>
           <p className={`text-2xl font-bold ${balance !== null && balance < 0 ? 'text-red-400' : 'text-gray-100'}`}>
             {balance !== null ? formatAmount(balance, balanceCurrency) : '—'}
           </p>
         </div>
         <div className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-          <p className="text-sm text-gray-400">Total In {baseCurrency ? `(${baseCurrency})` : ''}</p>
+          <p className="text-sm text-gray-400">{tr('acctd.totalIn')} {baseCurrency ? `(${baseCurrency})` : ''}</p>
           <p className="text-2xl font-bold text-green-400">{totalIn.toLocaleString()}</p>
         </div>
         <div className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-          <p className="text-sm text-gray-400">Total Out {baseCurrency ? `(${baseCurrency})` : ''}</p>
+          <p className="text-sm text-gray-400">{tr('acctd.totalOut')} {baseCurrency ? `(${baseCurrency})` : ''}</p>
           <p className="text-2xl font-bold text-red-400">{totalOut.toLocaleString()}</p>
         </div>
       </div>
 
       {/* Transactions */}
       {/* Desktop: table */}
+      {/* Desktop: table — table-fixed + percent colgroup keeps columns put
+          across language switches and spreads surplus width evenly. */}
       <div className="hidden md:block overflow-x-auto border border-border rounded-lg">
-        <table className="w-full text-sm">
+        <table className="w-full table-fixed min-w-[62rem] text-sm">
+          <colgroup>
+            <col className="w-14" />
+            <col className="w-[13%]" />
+            <col className="w-[13%]" />
+            <col className="w-[13%]" />
+            <col className="w-[12%]" />
+            <col className="w-[22%]" />
+            <col className="w-[17%]" />
+            <col className="w-10" />
+          </colgroup>
           <thead className="bg-surface-muted">
             <tr>
-              {['ID', 'Type', 'Amount', 'Base', 'Category', 'Title', 'Time', ''].map((c, i) => (
-                <th key={i} className={`px-3 py-2 text-gray-400 ${c === 'Amount' || c === 'Base' ? 'text-right' : 'text-left'}`}>{c}</th>
-              ))}
+              <th className="px-3 py-2 text-left text-gray-400">{tr('dash.colId')}</th>
+              <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelType')}</th>
+              <th className="px-3 py-2 text-right text-gray-400">{tr('tx.labelAmount')}</th>
+              <th className="px-3 py-2 text-right text-gray-400">{tr('dash.colBase')}</th>
+              <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelCategory')}</th>
+              <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelTitle')}</th>
+              <th className="px-3 py-2 text-left text-gray-400">{tr('tx.labelTime')}</th>
+              <th className="px-3 py-2" />
             </tr>
           </thead>
           <tbody>
@@ -290,20 +308,20 @@ export function AccountDetail() {
               const signed = signedAmount(t, accountId);
               const isOut = signed !== null && signed < 0;
               return (
-                <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
+                <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title={tr('tx.clickEdit')}>
                   <td className="px-3 py-2">{t.id}</td>
-                  <td className="px-3 py-2">
-                    {t.type === 'transfer' ? (isOut ? 'transfer →' : '← transfer') : t.type}
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {t.type === 'transfer' ? (isOut ? tr('acctd.transferOut') : tr('acctd.transferIn')) : typeLabel(tr, t.type)}
                   </td>
-                  <td className={`px-3 py-2 tabular-nums text-right ${isOut ? 'text-red-400' : 'text-green-400'}`}>
+                  <td className={`px-3 py-2 tabular-nums text-right whitespace-nowrap ${isOut ? 'text-red-400' : 'text-green-400'}`}>
                     {signed !== null ? formatAmount(Math.abs(signed), displayCurrency(t, accountId)) : t.original_amount}
                     {t.foreign_currency && (
                       <span className="text-xs text-gray-500"> @ {String(t.foreign_currency_rate ?? '—')}</span>
                     )}
                   </td>
-                  <td className="px-3 py-2 tabular-nums text-right text-gray-400">{formatAmount(Number(t.base_amount), t.base_currency)}</td>
-                  <td className="px-3 py-2">{t.category_id ? (catMap[String(t.category_id)] ?? t.category_id) : '—'}</td>
-                  <td className="px-3 py-2">{t.title || t.merchant || t.notes || ''}</td>
+                  <td className="px-3 py-2 tabular-nums text-right text-gray-400 whitespace-nowrap">{formatAmount(Number(t.base_amount), t.base_currency)}</td>
+                  <td className="px-3 py-2 truncate">{t.category_id ? (catMap[String(t.category_id)] ?? t.category_id) : '—'}</td>
+                  <td className="px-3 py-2 truncate">{t.title || t.merchant || t.notes || ''}</td>
                   <td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtDateTime(t.txn_date ?? t.created_at)}</td>
                   <td className="px-3 py-2">
                     <button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button>
@@ -313,7 +331,7 @@ export function AccountDetail() {
             })}
             {txs && list.length === 0 && (
               <tr className="border-t border-border">
-                <td colSpan={8} className="px-3 py-2 text-gray-500">No transactions for this account.</td>
+                <td colSpan={8} className="px-3 py-2 text-gray-500">{tr('acctd.none')}</td>
               </tr>
             )}
           </tbody>
@@ -327,7 +345,7 @@ export function AccountDetail() {
           return (
             <MobileTxCard
               key={t.id}
-              type={t.type === 'transfer' ? (isOut ? '转出' : '转入') : t.type}
+              type={t.type === 'transfer' ? (isOut ? tr('acctd.transferOut') : tr('acctd.transferIn')) : typeLabel(tr, t.type)}
               amount={signed !== null ? formatAmount(Math.abs(signed), displayCurrency(t, accountId)) : String(t.original_amount)}
               rateNote={t.foreign_currency ? `@ ${String(t.foreign_currency_rate ?? '—')}` : undefined}
               base={formatAmount(Number(t.base_amount), t.base_currency)}
@@ -341,7 +359,7 @@ export function AccountDetail() {
           );
         })}
         {txs && list.length === 0 && (
-          <p className="px-4 py-3 text-gray-500">No transactions for this account.</p>
+          <p className="px-4 py-3 text-gray-500">{tr('acctd.none')}</p>
         )}
       </div>
 
@@ -391,6 +409,7 @@ function MobileTxCard({
   onDelete: () => void;
   onClick?: () => void;
 }) {
+  const tr = useT();
   return (
     <div className="px-4 py-3 border-b border-border last:border-b-0 cursor-pointer active:bg-surface-muted" onClick={onClick}>
       <div className="flex items-center justify-between gap-3">
@@ -400,7 +419,7 @@ function MobileTxCard({
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
           <span className={`font-semibold tabular-nums ${isOut ? 'text-red-400' : 'text-green-400'}`}>{amount}</span>
-          <button className="p-1.5 -m-1 text-gray-500 active:text-red-400" aria-label="删除" onClick={(e) => { e.stopPropagation(); onDelete(); }}>
+          <button className="p-1.5 -m-1 text-gray-500 active:text-red-400" aria-label={tr('acct.deleteAria')} onClick={(e) => { e.stopPropagation(); onDelete(); }}>
             <Trash2 className="w-4 h-4" />
           </button>
         </div>

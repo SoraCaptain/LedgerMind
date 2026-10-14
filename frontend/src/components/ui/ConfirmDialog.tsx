@@ -1,4 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
+import { useT } from '../../lib/i18n';
 
 interface ConfirmDialogProps {
   title: string;
@@ -15,12 +16,13 @@ interface ConfirmDialogProps {
 export function ConfirmDialog({
   title,
   message,
-  confirmText = '确认',
+  confirmText,
   danger = false,
   loading = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const tr = useT();
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={() => !loading && onCancel()}>
       <div
@@ -38,7 +40,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             disabled={loading}
           >
-            取消
+            {tr('common.cancel')}
           </button>
           <button
             className={`px-4 py-1.5 rounded text-sm text-white disabled:opacity-50 ${
@@ -47,7 +49,7 @@ export function ConfirmDialog({
             onClick={onConfirm}
             disabled={loading}
           >
-            {loading ? '处理中…' : confirmText}
+            {loading ? tr('common.processing') : (confirmText ?? tr('common.confirm'))}
           </button>
         </div>
       </div>

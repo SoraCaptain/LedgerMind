@@ -1,8 +1,9 @@
 /// <reference types="vitest/globals" />
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Transactions } from './transactions';
+import { setLang } from '../lib/i18n';
 
 /**
  * Regression: the Type filter sent `?type=expense`, but the REST list
@@ -53,7 +54,7 @@ describe('Transactions type filter', () => {
     renderPage();
     // three "Type" selects exist (desktop filter, mobile filter, add form);
     // the desktop filter bar is the first in DOM order
-    const typeSelect = screen.getAllByLabelText('Type')[0] as HTMLSelectElement;
+    const typeSelect = screen.getAllByLabelText('类型')[0] as HTMLSelectElement;
     fireEvent.change(typeSelect, { target: { value: 'income' } });
 
     await waitFor(() => {
@@ -72,9 +73,9 @@ describe('Transactions type filter', () => {
 
   it('offers Refund as a filter value and sends tx_type=refund', async () => {
     renderPage();
-    const typeSelect = screen.getAllByLabelText('Type')[0] as HTMLSelectElement;
+    const typeSelect = screen.getAllByLabelText('类型')[0] as HTMLSelectElement;
     const refundOpt = Array.from(typeSelect.options).find(o => o.value === 'refund');
-    expect(refundOpt?.textContent).toBe('Refund');
+    expect(refundOpt?.textContent).toBe('退款');
     fireEvent.change(typeSelect, { target: { value: 'refund' } });
     await waitFor(() => {
       expect(txUrls().some(u => u.includes('tx_type=refund'))).toBe(true);
@@ -152,19 +153,19 @@ describe('Add-transaction form cross-currency rate', () => {
 
   const goForeign = async () => {
     // defaults: ledger + form currency both HKD → no rate block
-    await waitFor(() => expect((screen.getByLabelText('Currency') as HTMLSelectElement).value).toBe('HKD'));
+    await waitFor(() => expect((screen.getByLabelText('货币') as HTMLSelectElement).value).toBe('HKD'));
     expect(screen.queryByRole('button', { name: '自动获取' })).toBeNull();
-    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    fireEvent.change(screen.getByLabelText('货币'), { target: { value: 'USD' } });
     await waitFor(() => expect((screen.getByLabelText('汇率（1 USD = ? HKD）') as HTMLInputElement).value).toBe('7.8'));
   };
 
   it('auto-fetches on a foreign currency and posts the rate as exchange_rate', async () => {
     renderPage();
     await goForeign();
-    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('金额'), { target: { value: '100' } });
     expect((screen.getByLabelText('账本货币金额（HKD）') as HTMLInputElement).value).toBe('780');
-    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '5' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Record' }));
+    fireEvent.change(screen.getByLabelText('账户'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: '记录' }));
     await waitFor(() => expect(posts().length).toBeGreaterThan(0));
     expect(posts()[0][1]).toMatchObject({ currency: 'USD', original_amount: '100', exchange_rate: 7.8 });
   });
@@ -172,23 +173,44 @@ describe('Add-transaction form cross-currency rate', () => {
   it('dual amounts compute the rate; the payload carries the computed value', async () => {
     renderPage();
     await goForeign();
-    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('金额'), { target: { value: '100' } });
     fireEvent.change(screen.getByLabelText('账本货币金额（HKD）'), { target: { value: '800' } });
     expect((screen.getByLabelText('汇率（1 USD = ? HKD）') as HTMLInputElement).value).toBe('8');
-    fireEvent.change(screen.getByLabelText('Account'), { target: { value: '5' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Record' }));
+    fireEvent.change(screen.getByLabelText('账户'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: '记录' }));
     await waitFor(() => expect(posts().length).toBeGreaterThan(0));
     expect(posts()[posts().length - 1][1]).toMatchObject({ exchange_rate: 8 });
   });
 
   it('quotes a backdated entry at its own day rate (date param on the fetch)', async () => {
     renderPage();
-    await waitFor(() => expect((screen.getByLabelText('Currency') as HTMLSelectElement).value).toBe('HKD'));
-    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2024-03-01' } });
-    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    await waitFor(() => expect((screen.getByLabelText('货币') as HTMLSelectElement).value).toBe('HKD'));
+    fireEvent.change(screen.getByLabelText('日期'), { target: { value: '2024-03-01' } });
+    fireEvent.change(screen.getByLabelText('货币'), { target: { value: 'USD' } });
     await waitFor(() => {
       const urls = (api.get as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0]));
       expect(urls.some(u => u.startsWith('/currencies/rate') && u.includes('date=2024-03-01'))).toBe(true);
     });
+  });
+});
+
+describe('Transactions table layout stability', () => {
+  // language-toggle reflow regression: fixed layout + declared colgroup
+  afterEach(() => act(() => setLang('zh')));
+
+  it('declares fixed column widths that survive a language switch', async () => {
+    renderPage();
+    const table = document.querySelector('table') as HTMLElement;
+    const ths = () => Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent);
+    await waitFor(() => expect(ths()[0]).toBe('类型')); // zh headers rendered
+
+    expect(table.className).toContain('table-fixed');
+    const widths = () => Array.from(table.querySelectorAll('colgroup col')).map((c) => c.className);
+    expect(widths()).toHaveLength(11);
+
+    const before = widths();
+    act(() => setLang('en'));
+    expect(ths()[0]).toBe('Type'); // table re-rendered under the new language
+    expect(widths()).toEqual(before); // declared layout untouched
   });
 });

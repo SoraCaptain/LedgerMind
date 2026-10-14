@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
+import { useT } from '../../lib/i18n';
 
 /**
  * Full-screen receipt image viewer (chat lightbox).
@@ -12,6 +13,7 @@ import { Download, X } from 'lucide-react';
  *   bar, where taps never reach the page.
  */
 export function ImageViewer({ url, onClose }: { url: string; onClose: () => void }) {
+  const tr = useT();
   // true once the full-size image has finished loading in the viewer
   const [fullLoaded, setFullLoaded] = useState(false);
   useEffect(() => setFullLoaded(false), [url]);
@@ -35,7 +37,7 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
         />
         <img
           src={url}
-          alt="Receipt full view"
+          alt={tr('imgv.fullAlt')}
           className="absolute inset-0 w-full h-full object-contain rounded-lg shadow-2xl"
           style={{ opacity: fullLoaded ? 1 : 0, transition: 'opacity 300ms ease' }}
           onLoad={() => setFullLoaded(true)}
@@ -52,15 +54,15 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
           href={downloadSrc}
           download
           className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-          aria-label="Download image"
-          title="下载图片"
+          aria-label={tr('imgv.download')}
+          title={tr('imgv.download')}
           onClick={(e) => e.stopPropagation()}
         >
           <Download className="w-5 h-5" />
         </a>
         <button
           className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-          aria-label="Close image"
+          aria-label={tr('imgv.close')}
           onClick={() => close()}
         >
           <X className="w-5 h-5" />
