@@ -69,6 +69,75 @@ describe('Transactions type filter', () => {
     });
     expect(txUrls().every(u => !/(^|[?&])tx_type=/.test(u))).toBe(true);
   });
+
+  it('offers Refund as a filter value and sends tx_type=refund', async () => {
+    renderPage();
+    const typeSelect = screen.getAllByLabelText('Type')[0] as HTMLSelectElement;
+    const refundOpt = Array.from(typeSelect.options).find(o => o.value === 'refund');
+    expect(refundOpt?.textContent).toBe('Refund');
+    fireEvent.change(typeSelect, { target: { value: 'refund' } });
+    await waitFor(() => {
+      expect(txUrls().some(u => u.includes('tx_type=refund'))).toBe(true);
+    });
+  });
+});
+
+describe('Refund row rendering', () => {
+  it('shows the ↩ original link; clicking fetches the original txn', async () => {
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
+      if (url.startsWith('/transactions/')) {
+        if (url.endsWith('/attachments')) return [];
+        if (url.includes('?')) {
+          return [{
+            id: 31, type: 'refund', refunded_txn_id: 12, original_amount: 97,
+            currency: 'HKD', base_amount: 97, base_currency: 'HKD', account_id: 1,
+            title: 'Amazon 订单', txn_date: '2026-04-02T10:00:00Z', created_at: '2026-04-02T10:00:00Z',
+          }];
+        }
+        return { id: 12, type: 'expense', original_amount: 100, currency: 'HKD', title: 'Amazon 订单' };
+      }
+      if (url === '/accounts/' || url === '/categories/') return [];
+      if (url === '/ledgers/') return [{ id: 1, name: 'Daily', currency: 'HKD' }];
+      if (url === '/currencies/') return [{ code: 'HKD' }];
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderPage();
+
+    const link = await screen.findByTitle('打开原支出');
+    expect(link.textContent).toBe('↩ #12');
+    fireEvent.click(link);
+    await waitFor(() => {
+      expect(txUrls().some(u => u.endsWith('/transactions/12'))).toBe(true);
+    });
+    // absorb the dialog's async mount (currencies fetch etc.) inside the test
+    await screen.findByText('编辑交易');
+  });
+
+  it('day summary skips refunds: a 100 expense + 97 refund day shows gross expense, no income', async () => {
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
+      if (url.startsWith('/transactions/') && url.includes('?')) {
+        return [
+          { id: 41, type: 'expense', original_amount: 100, currency: 'HKD', base_amount: 100, base_currency: 'HKD', account_id: 1, title: '原支出', txn_date: '2026-03-05T10:00:00Z', created_at: '2026-03-05T10:00:00Z' },
+          { id: 42, type: 'refund', refunded_txn_id: 41, original_amount: 97, currency: 'HKD', base_amount: 97, base_currency: 'HKD', account_id: 1, title: '原支出', txn_date: '2026-03-05T12:00:00Z', created_at: '2026-03-05T12:00:00Z' },
+        ];
+      }
+      if (url.startsWith('/transactions/')) return { id: 41, type: 'expense' };
+      if (url === '/accounts/' || url === '/categories/') return [];
+      if (url === '/ledgers/') return [{ id: 1, name: 'Daily', currency: 'HKD' }];
+      if (url === '/currencies/') return [{ code: 'HKD' }];
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderPage();
+
+    // DOM order: the day-group header row precedes its body rows
+    const header = (await screen.findAllByText(/2026-03-05/))[0];
+    const headerText = header.closest('tr')?.textContent ?? header.textContent ?? '';
+    // gross expense of the day — the refund neither nets it (3) nor sums (197)
+    expect(headerText).toContain('支出 100.00');
+    expect(headerText).not.toContain('收入');
+    // the refund row itself renders with its original link
+    expect(await screen.findByTitle('打开原支出')).toBeTruthy();
+  });
 });
 
 /**

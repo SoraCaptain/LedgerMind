@@ -82,6 +82,13 @@ export function Transactions() {
 
   // Click-a-row edit dialog (title / amount / date)
   const [editing, setEditing] = useState<any | null>(null);
+
+  // a refund row's ↩ chip opens the ORIGINAL expense for editing — the link
+  // target is server-enforced immutable on the refund itself
+  const openRefundOriginal = (e: React.MouseEvent, id: number) => {
+    e.stopPropagation();
+    api.get(`/transactions/${id}`).then((tx: any) => setEditing(tx)).catch(() => {});
+  };
   const updateTx = useMutation({
     mutationFn: ({ id, body }: { id: number; body: any }) => api.put(`/transactions/${id}`, body),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['txs'] }); setEditing(null); },
@@ -132,7 +139,7 @@ export function Transactions() {
   const filterControls = (
     <>
       <Select label="Ledger" value={filters.ledger_id} onChange={(v) => setFilters(f => ({ ...f, ledger_id: v }))} options={[{ value: '', label: 'All' }, ...ledgerOpts]} />
-      <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }, { value: 'adjustment', label: '调整 Adjustment' }]} />
+      <Select label="Type" value={filters.type} onChange={(v) => setFilters(f => ({ ...f, type: v }))} options={[{ value: '', label: 'All' }, { value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }, { value: 'refund', label: 'Refund' }, { value: 'adjustment', label: '调整 Adjustment' }]} />
       <Select label="Year" value={filters.year} onChange={(v) => setFilters(f => ({ ...f, year: v }))} options={yearOpts} />
       <Select label="Month" value={filters.month} onChange={(v) => setFilters(f => ({ ...f, month: v }))} options={[{ value: '', label: 'All' }, ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))]} />
     </>
@@ -192,7 +199,7 @@ export function Transactions() {
                   </tr>
                   {open && rows.map((t: any) => (
                     <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title="点击编辑">
-                      <td className="px-3 py-2">{t.type}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
+                      <td className="px-3 py-2"><TypeBadge type={t.type} /></td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2">{t.refunded_txn_id != null && <button className="text-indigo-300 hover:text-indigo-200 text-xs mr-1" onClick={(e) => openRefundOriginal(e, t.refunded_txn_id)} title="打开原支出">↩ #{t.refunded_txn_id}</button>}{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
@@ -223,11 +230,12 @@ export function Transactions() {
                   onClick={() => setEditing(t)}
                   left={<>
                     <TypeBadge type={t.type} />
+                    {t.refunded_txn_id != null && <button className="ml-1.5 text-indigo-300 active:text-indigo-200 text-xs" onClick={(e) => openRefundOriginal(e, t.refunded_txn_id)}>↩ #{t.refunded_txn_id}</button>}
                     <span className="ml-2 truncate">{t.title || t.merchant || accMap[t.account_id] || '—'}</span>
                   </>}
                   right={
                     <div className="flex items-center gap-2">
-                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : t.type === 'adjustment' ? 'text-amber-400' : 'text-blue-400'}`}>
+                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : t.type === 'adjustment' ? 'text-amber-400' : t.type === 'refund' ? 'text-indigo-300' : 'text-blue-400'}`}>
                         {fmtAmount(t.original_amount)} <span className="text-xs text-gray-500 font-normal">{t.currency}</span>
                       </span>
                       <button

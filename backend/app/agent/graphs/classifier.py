@@ -78,7 +78,7 @@ query_transactions：看交易明细列表、某分类/某账户包括哪些；�
 report_summary：当前时段汇总（今天/本周/本月/今年花了多少、收支如何）；「换成X币统计/看看」属此意图
 report_period：过去或特定时段的报告（上个月的报告/9月账单/2025年/某起止区间）；「9月账单」是本意图不是对账
 analysis：需要对比/趋势/预测/找规律/组合计算的问题；单纯「本月花多少」不算；统计口径问题（是否包括X账户/X算进去了吗）也在此；「最高的N笔」是列举明细不是分析，属 query_transactions
-update_or_delete_transaction：修改/删除某笔交易
+update_or_delete_transaction：修改/删除某笔交易（退款/退货/冲正是【记】一笔新账不足修改——那走 record_transaction，即使用了 #序号 指代原交易）
 parse_receipt：用户发送了图片（小票/截图/拍照记账）
 parse_statement：用户发送月结单 PDF 或账单/账本导出文件（CSV/Excel，如微信账单、其他记账 app 导出），或明确要求对账/核对账单/核对月结单/导入账本
 budget：预算相关（设置预算/预算建议规划/预算执行情况）

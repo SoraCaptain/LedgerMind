@@ -23,6 +23,12 @@ from app.schemas.transaction import (
     normalize_txn_date,
 )
 from app.services.exchange_rate import get_rate
+from app.services.refunds import (
+    check_refund_cap,
+    refund_legs,
+    refunded_base_total,
+    resolve_refund_original,
+)
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 logger = structlog.get_logger()
@@ -144,6 +150,7 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
     # Adjustments are the exception: they are account-scoped, denominated in
     # the account's own currency with no conversion, and carry no ledger
     # (ledger_id NULL — enforced by ck_transactions_ledger_scope).
+    refund_original = None
     if payload.type == TransactionType.adjustment:
         if payload.currency.upper() != _account_currency(account):
             raise HTTPException(
@@ -155,10 +162,47 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
     else:
         ledger = _owned_ledger(db, payload.ledger_id, user_id)
         base_currency = ledger.currency or settings.BASE_CURRENCY
-        exchange_rate, base_amount = _compute_base_amount(
-            payload.original_amount, payload.currency, payload.exchange_rate, base_currency,
-            _backdate_on(payload.txn_date),
+        if payload.type == TransactionType.refund:
+            refund_original = resolve_refund_original(
+                db, user_id, payload.refunded_txn_id, payload.ledger_id
+            )
+            if payload.currency.upper() == (refund_original.currency or "").upper():
+                # same-currency refund inherits the original's booking rate:
+                # the booked net equals the fee, immune to rate drift between
+                # the two legs — no independent rate decision exists here
+                exchange_rate = refund_original.exchange_rate
+                base_amount = (
+                    payload.original_amount * exchange_rate
+                    if exchange_rate is not None
+                    else payload.original_amount
+                )
+            else:
+                exchange_rate, base_amount = _compute_base_amount(
+                    payload.original_amount, payload.currency, payload.exchange_rate, base_currency,
+                    _backdate_on(payload.txn_date),
+                )
+        else:
+            exchange_rate, base_amount = _compute_base_amount(
+                payload.original_amount, payload.currency, payload.exchange_rate, base_currency,
+                _backdate_on(payload.txn_date),
+            )
+
+    # Refund: resolve the linked expense (owned / expense / same ledger),
+    # cap the cumulative refunds in base currency, and default the display
+    # snapshot (category/title/merchant) from the original when omitted
+    refunded_txn_id = None
+    category_id = payload.category_id
+    title = payload.title
+    merchant = payload.merchant
+    if payload.type == TransactionType.refund:
+        # refund_original is always resolved above (refund ≠ adjustment)
+        check_refund_cap(
+            db, refund_original, payload.original_amount, payload.currency, base_amount
         )
+        refunded_txn_id = refund_original.id
+        category_id = category_id if category_id is not None else refund_original.category_id
+        title = title or refund_original.title
+        merchant = merchant or refund_original.merchant
 
     # Convert item_lines Pydantic models → list[dict] for JSON column.
     # mode="json" renders Decimal as str — psycopg2 cannot json-encode Decimal.
@@ -170,9 +214,10 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         type=payload.type,
         ledger_id=None if payload.type == TransactionType.adjustment else payload.ledger_id,
         user_id=user_id,
-        category_id=payload.category_id,
+        category_id=category_id,
         account_id=payload.account_id,
         to_account_id=payload.to_account_id,
+        refunded_txn_id=refunded_txn_id,
         to_amount=to_amount,
         to_currency=to_currency,
         original_amount=payload.original_amount,
@@ -180,9 +225,9 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         exchange_rate=exchange_rate,
         base_amount=base_amount,
         base_currency=base_currency,
-        title=payload.title,
+        title=title,
         description=payload.description,
-        merchant=payload.merchant,
+        merchant=merchant,
         item_lines=item_lines_raw,
         foreign_currency=payload.foreign_currency,
         foreign_currency_rate=payload.foreign_currency_rate,
@@ -267,6 +312,17 @@ def update_transaction(
 
     updates = payload.model_dump(exclude_unset=True)
 
+    # ── refund immutability ──
+    # the link is part of the refund's identity and its type is load-bearing
+    # for stats: re-linking or re-typing happens by delete + recreate
+    if "refunded_txn_id" in updates:
+        raise HTTPException(status_code=422, detail="refunded_txn_id 不可修改；要换目标请删除后重记")
+    eff_type = updates.get("type") or tx.type
+    if (tx.type == TransactionType.refund) != (eff_type == TransactionType.refund):
+        raise HTTPException(
+            status_code=422, detail="退款交易不能转型（其他交易也不能改成退款）；请删除后重记"
+        )
+
     # category references are client-supplied ids — scope them to the owner
     if "category_id" in updates and updates["category_id"] is not None:
         _owned_category(db, updates["category_id"], user.id)
@@ -350,6 +406,11 @@ def update_transaction(
                 status_code=422,
                 detail="adjustment 交易不属于任何账本，不能修改账本",
             )
+        if tx.type == TransactionType.refund:
+            raise HTTPException(
+                status_code=422,
+                detail="退款必须与原支出同账本，不能迁移",
+            )
         if updates["ledger_id"] is None:
             raise HTTPException(
                 status_code=422,
@@ -383,6 +444,30 @@ def update_transaction(
     for field, value in updates.items():
         setattr(tx, field, value)
 
+    # ── refund caps on the post-update state ──
+    # a refund edit re-checks its own cap; an expense edit must not shrink
+    # below its refunds (would strand over-refunded totals). Dimension rule:
+    # same-currency legs compare in the original currency, cross-currency
+    # legs in the ledger base (refund_legs)
+    if tx.type == TransactionType.refund:
+        check_refund_cap(
+            db,
+            db.get(Transaction, tx.refunded_txn_id),
+            tx.original_amount,
+            tx.currency,
+            tx.base_amount,
+            exclude_id=tx.id,
+        )
+    elif tx.type == TransactionType.expense:
+        sum_orig, sum_base, all_same = refund_legs(db, tx)
+        refunded, cap_amt, dim = (
+            (sum_orig, tx.original_amount, "原币") if all_same else (sum_base, tx.base_amount, "账本币")
+        )
+        if refunded > cap_amt:
+            raise HTTPException(
+                status_code=422, detail=f"金额低于已退累计 {refunded}（{dim}），不能改小"
+            )
+
     db.commit()
     db.refresh(tx)
     logger.info("transaction_updated", tx_id=tx_id)
@@ -394,6 +479,12 @@ def delete_transaction(tx_id: int, user: User = Depends(get_current_user), db: S
     tx = db.get(Transaction, tx_id)
     if not tx or tx.user_id != user.id:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    # an expense with refunds cannot vanish while its refunds still net
+    # against it — delete the refunds first
+    if db.query(Transaction.id).filter(Transaction.refunded_txn_id == tx_id).first() is not None:
+        raise HTTPException(
+            status_code=409, detail="该支出有退款记录，先删除退款交易"
+        )
     # attachments: rows go with the txn (plain FK, no DB cascade), files after
     keys = [
         row[0] for row in db.query(TxnAttachment.storage_key)

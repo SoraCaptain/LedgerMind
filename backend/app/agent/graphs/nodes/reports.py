@@ -29,6 +29,7 @@ from app.models.category import Category
 from app.models.transaction import Transaction, TransactionType
 from app.services.exchange_rate import get_rate
 from app.services.expense_stats import category_display_name
+from app.services.refunds import refunds_by_original_window
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
@@ -220,7 +221,12 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
 
     db = _get_session()
     try:
-        q = db.query(Transaction).filter(Transaction.ledger_id == led_id)
+        # refunds re-enter below via refunds_by_original_window (restatement:
+        # they lower the ORIGINAL's window, not the refund-date window)
+        q = db.query(Transaction).filter(
+            Transaction.ledger_id == led_id,
+            Transaction.type != TransactionType.refund,
+        )
         if start:
             q = q.filter(Transaction.txn_date >= start)
         include_off_book = bool(data.get("include_off_book"))
@@ -243,6 +249,11 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
         txs = q.all()
         inc = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.income)
         exp = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.expense)
+        refunds = refunds_by_original_window(
+            db, start, None, None if include_off_book else False, ledger_id=led_id
+        )
+        exp -= sum(float(t.base_amount) * fx for t in refunds)
+        cnt = len(txs) + len(refunds)
         labels = {"today":"今日","week":"本周","month":"本月","year":"今年","3m":"近三个月","all":"全部"}
         lc = display_cur
         off_note = ""
@@ -258,14 +269,18 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
                 .filter(Account.off_book.is_(True))
             )
             off_exp = sum(float(t.base_amount) * fx for t in off_q.all())
+            off_exp -= sum(
+                float(t.base_amount) * fx
+                for t in refunds_by_original_window(db, start, None, True, ledger_id=led_id)
+            )
             if off_exp:
                 off_note = f"\n🏢 另有表外账户支出 {off_exp:,.2f} {lc}（不含在上方，问「表外支出」可看）"
-        done({"income": inc, "expense": exp, "net": inc - exp, "count": len(txs),
+        done({"income": inc, "expense": exp, "net": inc - exp, "count": cnt,
               "off_book_expense_excluded": off_exp if not include_off_book else None})
         fx_note = f"\n💱 1 {ledger_cur} ≈ {fx:.4f} {display_cur}" if fx != 1.0 else ""
         # report_ledger: runtime stores it in session memory so the next
         # message can inherit this report's ledger scope deterministically
-        return {"reply": f"📊 {labels.get(period,period)}账单摘要{scope_note}{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {len(txs)} 笔{off_note}",
+        return {"reply": f"📊 {labels.get(period,period)}账单摘要{scope_note}{fx_note}\n💰 收入: {inc:,.2f} {lc}\n💸 支出: {exp:,.2f} {lc}\n📈 净额: {inc-exp:+,.2f} {lc}\n📝 共 {cnt} 笔{off_note}",
                 "report_ledger": {"id": led_id, "name": led["name"], "currency": ledger_cur}}
     finally:
         db.close()
@@ -387,6 +402,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
         })
         q = db.query(Transaction).filter(
             Transaction.ledger_id == led_id,
+            Transaction.type != TransactionType.refund,
             Transaction.txn_date >= start_dt,
             Transaction.txn_date <= end_dt,
         )
@@ -399,13 +415,24 @@ async def report_period_node(state: LedgerGraphState) -> dict:
 
         inc = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.income)
         exp = sum(float(t.base_amount) * fx for t in txs if t.type == TransactionType.expense)
-        done({"income": inc, "expense": exp, "net": inc - exp, "count": len(txs)})
+        # refunds by the ORIGINAL's window; end is inclusive here (<= end_dt),
+        # so the exclusive helper gets one microsecond past it
+        refunds = refunds_by_original_window(
+            db, start_dt, end_dt + timedelta(microseconds=1),
+            None if include_off_book else False, ledger_id=led_id,
+        )
+        exp -= sum(float(t.base_amount) * fx for t in refunds)
+        cnt = len(txs) + len(refunds)
+        done({"income": inc, "expense": exp, "net": inc - exp, "count": cnt})
 
         # Category breakdown
         cat_spending = defaultdict(float)
         for t in txs:
             if t.type == TransactionType.expense:
                 cat_spending[category_display_name(t.category)] += float(t.base_amount) * fx
+        for t in refunds:
+            # dimension comes from the ORIGINAL (restatement), never the snapshot
+            cat_spending[category_display_name(t.refunded_txn.category)] -= float(t.base_amount) * fx
 
         lc = display_cur
         avg_by_cat = {name: avg * fx for name, avg in _category_monthly_avg(db, led_id, start_dt).items()}
@@ -416,7 +443,7 @@ async def report_period_node(state: LedgerGraphState) -> dict:
                  f"💰 收入: {inc:,.2f} {lc}",
                  f"💸 支出: {exp:,.2f} {lc}",
                  f"📈 净额: {inc-exp:+,.2f} {lc}",
-                 f"📝 共 {len(txs)} 笔",
+                 f"📝 共 {cnt} 笔",
                  f"",
                  f"📂 分类支出："]
         notable: list[tuple[str, float, float]] = []  # (cat, pct, diff) beyond threshold

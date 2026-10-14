@@ -176,7 +176,12 @@ def transaction_flows(db: Session, account: Account, ledger_id: int | None = Non
         # recorded to_amount must not fetch a rate its branch never uses
         if txn.account_id == account.id:
             amount = _in_account_currency(txn)
-            flows += amount if txn.type in (TransactionType.income, TransactionType.adjustment) else -amount
+            flows += (
+                amount
+                if txn.type
+                in (TransactionType.income, TransactionType.adjustment, TransactionType.refund)
+                else -amount
+            )
         if txn.to_account_id == account.id and txn.type == TransactionType.transfer:
             # exact recorded destination amount when present, else converted
             flows += txn.to_amount if txn.to_amount is not None else _in_account_currency(txn)

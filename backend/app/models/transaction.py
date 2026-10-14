@@ -16,6 +16,9 @@ class TransactionType(str, enum.Enum):
     # Balance-adjustment diff txn: signed original/base amount, excluded from
     # income/expense stats; counted in account balance via transaction_flows.
     adjustment = "adjustment"
+    # Nets against its original expense (refunded_txn_id): never counted as
+    # income; stats subtract it from expense totals (net = fee + unrefunded).
+    refund = "refund"
 
 
 class Transaction(Base):
@@ -49,6 +52,12 @@ class Transaction(Base):
     # to_currency (snapshot); NULL otherwise — flows derives the inbound side.
     to_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 4), nullable=True)
     to_currency: Mapped[Optional[str]] = mapped_column(String(3), nullable=True)
+    # The original expense a refund nets against — refund type only, immutable
+    # (refunds are created/deleted, never re-linked by PUT)
+    refunded_txn_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("transactions.id", name="fk_transactions_refunded_txn_id"),
+        nullable=True, index=True,
+    )
     # ── money ──
     original_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
@@ -75,11 +84,17 @@ class Transaction(Base):
     account = relationship("Account", foreign_keys=[account_id])
     to_account = relationship("Account", foreign_keys=[to_account_id])
     ledger = relationship("Ledger", foreign_keys=[ledger_id])
+    refunded_txn = relationship("Transaction", remote_side=[id], foreign_keys=[refunded_txn_id])
 
     __table_args__ = (
         CheckConstraint(
             "(type = 'adjustment' AND ledger_id IS NULL) "
             "OR (type <> 'adjustment' AND ledger_id IS NOT NULL)",
             name="ck_transactions_ledger_scope",
+        ),
+        CheckConstraint(
+            "(type = 'refund' AND refunded_txn_id IS NOT NULL) "
+            "OR (type <> 'refund' AND refunded_txn_id IS NULL)",
+            name="ck_transactions_refund_link",
         ),
     )

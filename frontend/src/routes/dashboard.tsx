@@ -32,7 +32,7 @@ export function Dashboard() {
           mobileItem={([id, type, amount, currency, base, time]) => (
             <MobileRow
               left={<><span className="text-xs text-gray-500 mr-1.5">#{id}</span><TypeBadge type={String(type)} /></>}
-              right={<span className={`font-semibold tabular-nums ${type === 'expense' ? 'text-red-400' : type === 'income' ? 'text-green-400' : type === 'adjustment' ? 'text-amber-400' : 'text-blue-400'}`}>{amount} <span className="text-xs text-gray-500">{currency}</span></span>}
+              right={<span className={`font-semibold tabular-nums ${type === 'expense' ? 'text-red-400' : type === 'income' ? 'text-green-400' : type === 'adjustment' ? 'text-amber-400' : type === 'refund' ? 'text-indigo-300' : 'text-blue-400'}`}>{amount} <span className="text-xs text-gray-500">{currency}</span></span>}
               sub={<span className="text-gray-500">≈ {base} · {time}</span>}
             />
           )}
@@ -74,8 +74,9 @@ export function TypeBadge({ type }: { type: string }) {
     type === 'expense' ? 'bg-red-500/15 text-red-400'
     : type === 'income' ? 'bg-green-500/15 text-green-400'
     : type === 'adjustment' ? 'bg-amber-500/15 text-amber-400'
+    : type === 'refund' ? 'bg-indigo-500/15 text-indigo-300'
     : 'bg-blue-500/15 text-blue-400';
-  const label = type === 'adjustment' ? '调整' : type;
+  const label = type === 'adjustment' ? '调整' : type === 'refund' ? 'Refund' : type;
   return <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${style}`}>{label}</span>;
 }
 

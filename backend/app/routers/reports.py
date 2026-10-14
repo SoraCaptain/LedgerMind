@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Optional
 
@@ -16,6 +16,7 @@ from app.schemas.transaction import TransactionSummary, TransactionSummaryByCurr
 from app.services.account_balance import current_balance
 from app.services.exchange_rate import get_rate
 from app.services.jetson_monitor import get_jetson_stats
+from app.services.refunds import refunds_by_original_window
 
 router = APIRouter(tags=["reports"])
 logger = structlog.get_logger()
@@ -42,7 +43,12 @@ def get_summary(
     live rates (display-time conversion, not the booked rates) and a single
     merged group is returned.
     Txns paying FROM off-book accounts are excluded unless include_off_book."""
-    q = db.query(Transaction).filter(Transaction.user_id == user.id)
+    # refunds net against their ORIGINAL's window/payer (restatement): they
+    # re-enter below via refunds_by_original_window, not the own-date path
+    q = db.query(Transaction).filter(
+        Transaction.user_id == user.id,
+        Transaction.type != TransactionType.refund,
+    )
     if from_date:
         q = q.filter(Transaction.txn_date >= from_date)
     if to_date:
@@ -67,6 +73,21 @@ def get_summary(
             g["income"] += tx.base_amount
         elif tx.type == TransactionType.expense:
             g["expense"] += tx.base_amount
+
+    for tx in refunds_by_original_window(
+        db,
+        from_date,
+        (to_date + timedelta(days=1)) if to_date else None,
+        None if include_off_book else False,
+        user_id=user.id,
+        ledger_id=ledger_id,
+    ):
+        g = totals.setdefault(
+            tx.base_currency,
+            {"income": Decimal("0"), "expense": Decimal("0"), "count": 0},
+        )
+        g["count"] += 1
+        g["expense"] -= tx.base_amount
 
     if display_currency:
         display_currency = display_currency.upper()
@@ -202,8 +223,11 @@ def get_monthly(
     series are converted into that currency via live rates (display-time
     conversion) and a single series is returned.
     Off-book payer txns are excluded unless include_off_book."""
+    # refunds net against their ORIGINAL's month (restatement) — same split
+    # as get_summary: they re-enter below keyed by the original's month
     q = db.query(Transaction).filter(
         Transaction.user_id == user.id,
+        Transaction.type != TransactionType.refund,
         Transaction.txn_date >= date(year, 1, 1),
         Transaction.txn_date < date(year + 1, 1, 1),
     )
@@ -226,6 +250,20 @@ def get_monthly(
             g["income"] += tx.base_amount
         elif tx.type == TransactionType.expense:
             g["expense"] += tx.base_amount
+
+    for tx in refunds_by_original_window(
+        db,
+        date(year, 1, 1),
+        date(year + 1, 1, 1),
+        None if include_off_book else False,
+        user_id=user.id,
+        ledger_id=ledger_id,
+    ):
+        g = totals.setdefault(
+            (tx.refunded_txn.txn_date.month, tx.base_currency),
+            {"income": Decimal("0"), "expense": Decimal("0")},
+        )
+        g["expense"] -= tx.base_amount
 
     def _rates(target: str) -> dict[str, Decimal]:
         """One live rate per source currency → target (1 for same)."""

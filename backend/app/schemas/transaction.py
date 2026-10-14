@@ -61,6 +61,9 @@ class TransactionCreate(BaseModel):
     category_id: Optional[int] = None
     account_id: int
     to_account_id: Optional[int] = None
+    # the original expense a refund nets against — required for type=refund,
+    # forbidden for every other type
+    refunded_txn_id: Optional[int] = None
     # actual amount the destination received, in its own currency — cross-
     # currency transfers only; to_currency is derived server-side, not trusted
     to_amount: Optional[Decimal] = None
@@ -96,6 +99,13 @@ class TransactionCreate(BaseModel):
                 raise ValueError("to_amount is only allowed on transfer transactions")
             if self.to_amount <= 0:
                 raise ValueError("to_amount must be positive")
+        if self.type == TransactionType.refund:
+            if self.refunded_txn_id is None:
+                raise ValueError("refund transactions require refunded_txn_id (the original expense)")
+            if self.to_account_id is not None:
+                raise ValueError("refund transactions have no destination account")
+        elif self.refunded_txn_id is not None:
+            raise ValueError("refunded_txn_id is only allowed on refund transactions")
         # adjustment txns carry a SIGNED amount (positive=increase,
         # negative=decrease); all other types must stay positive
         if self.type == TransactionType.adjustment:
@@ -119,6 +129,9 @@ class TransactionUpdate(BaseModel):
     category_id: Optional[int] = None
     account_id: Optional[int] = None
     to_account_id: Optional[int] = None
+    # immutable link: present in any form → 422 (refunds are created/deleted,
+    # never re-linked or re-typed — see update_transaction)
+    refunded_txn_id: Optional[int] = None
     to_amount: Optional[Decimal] = None  # None clears it (falls back to conversion)
     original_amount: Optional[Decimal] = None
     currency: Optional[str] = None
@@ -154,6 +167,8 @@ class TransactionRead(BaseModel):
     to_account_id: Optional[int]
     to_amount: Optional[Decimal] = None
     to_currency: Optional[str] = None
+    # NULL except on refunds: the original expense this row nets against
+    refunded_txn_id: Optional[int] = None
     original_amount: Decimal
     currency: str
     exchange_rate: Optional[Decimal]

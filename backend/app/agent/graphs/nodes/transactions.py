@@ -5,6 +5,8 @@ import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from fastapi import HTTPException
+
 from app.agent.graphs.resolvers import (
     _account_clarify_text,
     _resolve_account,
@@ -24,6 +26,13 @@ from app.agent.tools.transactions_tools import (
     update_transaction,
 )
 from app.core.config import settings
+from app.services.refunds import (
+    check_refund_cap,
+    refund_legs,
+    refunded_base_total,
+    resolve_refund_original,
+    search_refund_candidates,
+)
 from app.models.account import Account
 from app.models.category import Category
 from app.models.ledger import Ledger
@@ -468,6 +477,185 @@ def _transfer_sides_flow(
     return None, amt, cur
 
 
+# refund confirm/pick answers — exact matches only, Chinese-first usage
+_REFUND_YES = {"y", "yes", "是", "对", "对的", "确认", "好", "ok", "嗯", "冲减"}
+_REFUND_NO = {"n", "no", "不", "不是", "取消", "算了", "错的"}
+
+
+def _refund_option(tx: Transaction) -> dict:
+    label = [f"#{tx.id}", tx.txn_date.strftime("%m-%d")]
+    if tx.title or tx.merchant:
+        label.append(tx.title or tx.merchant)
+    label.append(f"{tx.original_amount:g} {tx.currency}")
+    return {"label": " · ".join(label), "value": f"#{tx.id}"}
+
+
+def _refund_confirm_interrupt(db, data: dict, original: Transaction) -> dict:
+    """One yes/no round showing the net effect before anything is written.
+    Same-currency refunds net in the ORIGINAL's currency (rate-independent);
+    a cross-currency refund previews against the original converted at the
+    live rate (≈)."""
+    # an unstated currency means the money returns on the same rail: default
+    # to the original's currency BEFORE previewing — otherwise the preview
+    # nets one denomination while the record books another (ledger default)
+    if not (data.get("currency") or "").strip():
+        data["currency"] = original.currency
+    amt = float(data.get("amount") or 0)
+    refund_cur = (data.get("currency") or "").upper()
+    orig_cur = (original.currency or "").upper() or (refund_cur or "")
+    sum_orig, _sum_base, all_same = refund_legs(db, original)
+    label = original.title or original.merchant or "原支出"
+    header = (
+        f"#{original.id} {original.txn_date:%Y-%m-%d} {label} "
+        f"{original.original_amount:g} {original.currency}"
+    )
+    if all_same and refund_cur == orig_cur:
+        net = float(original.original_amount) - float(sum_orig) - amt
+        detail = f"本次退款 {amt:g} {refund_cur}，冲减后净支出 {net:g} {orig_cur}（原币差额，与汇率无关）"
+        if net < 0:
+            detail += "；⚠️ 超出未退部分，确认时会被拒绝"
+    else:
+        # cross-currency: compare in the ORIGINAL's currency at the live rate
+        amt_cmp, approx = amt, False
+        if refund_cur and refund_cur != orig_cur:
+            fetched = get_rate(refund_cur, orig_cur)
+            if fetched is not None:
+                amt_cmp, approx = amt * float(fetched), True
+            else:
+                amt_cmp = None
+        if amt_cmp is not None:
+            net = float(original.original_amount) - float(sum_orig) - amt_cmp
+            detail = (
+                f"本次退款 {amt:g} {refund_cur}，冲减后净支出 "
+                f"{'≈ ' if approx else ''}{net:g} {orig_cur}（按实时汇率折算比）"
+            )
+        else:
+            detail = f"本次退款 {amt:g} {refund_cur}（实时汇率不可用，净额到记账时按你确认的汇率折算）"
+    return {
+        "pending_interrupt_reason": f"退款冲减这笔支出？\n{header}\n{detail}",
+        "interrupt_payload": {
+            "options": [
+                {"label": "✅ 确认冲减", "value": "确认"},
+                {"label": "取消", "value": "取消"},
+            ]
+        },
+        "intent": "record_transaction",
+        "preliminary_data": {
+            **data,
+            "user_choice": "refund_confirm",
+            "refund_target_id": original.id,
+            # same-currency refunds inherit the original's booking rate —
+            # the mismatch flow is skipped for them (see record node)
+            "refund_target_currency": original.currency,
+            "refund_target_rate": (
+                float(original.exchange_rate) if original.exchange_rate is not None else None
+            ),
+        },
+    }
+
+
+def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
+    """Resolve + confirm the original expense for a refund (HITL rounds
+    included). Returns an interrupt/abort dict, or None when ``data`` carries
+    a confirmed ``refund_target_id`` — the execute block then records the
+    linked txn. Deterministic throughout: explicit #id, else candidate
+    scoring; unique hit confirms once, picks from options count as confirmed."""
+    text = (state.get("text") or "").strip()
+    user_choice = data.get("user_choice")
+
+    # confirmed once → never re-ask: intermediate HITL (currency mismatch)
+    # interrupts the flow, and every resume would otherwise hijack the
+    # mismatch answer with a fresh confirm round (observed ping-pong loop)
+    if data.get("refund_confirmed") and data.get("refund_target_id"):
+        return None
+
+    if user_choice == "refund_pick" and text:
+        # answer to the which-expense question: an option value (#id) or a
+        # fresh description — both route through original_ref
+        data["original_ref"] = text
+    elif user_choice == "refund_confirm":
+        low = text.lower()
+        if low in _REFUND_YES or text in _REFUND_YES:
+            if data.get("refund_target_id"):
+                data["refund_confirmed"] = True
+                return None
+            # stash lost — fall through to resolution below
+        if low in _REFUND_NO or text in _REFUND_NO:
+            return {"reply": "已取消，这笔退款没有记录。"}
+
+    ref = (data.get("original_ref") or "").strip()
+    m = re.fullmatch(r"#(\d+)", ref)
+
+    db = _get_session()
+    try:
+        user_id = state.get("user_id")
+        ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
+        if not ledger_id:
+            return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger or ledger.owner_id != user_id:
+            return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
+
+        if m:
+            try:
+                original = resolve_refund_original(db, user_id, int(m.group(1)), ledger_id)
+            except HTTPException as exc:
+                return {
+                    "reply": f"❌ {exc.detail} 请确认序号，或描述原支出（商户/日期/金额）。",
+                    "intent": "record_transaction",
+                    "preliminary_data": {**data, "user_choice": "refund_pick"},
+                }
+            # a pick-round #id was chosen from our options — that IS the
+            # confirmation; a fresh #id still gets one confirm round
+            if user_choice == "refund_pick":
+                data["refund_target_id"] = original.id
+                data["refund_confirmed"] = True
+                data["refund_target_currency"] = original.currency
+                data["refund_target_rate"] = (
+                    float(original.exchange_rate) if original.exchange_rate is not None else None
+                )
+                # same rail as the confirm round: unstated → original's ccy
+                if not (data.get("currency") or "").strip():
+                    data["currency"] = original.currency
+                return None
+            return _refund_confirm_interrupt(db, data, original)
+
+        if user_choice == "refund_confirm" and data.get("refund_target_id"):
+            # ambiguous confirm answer — re-show the round
+            try:
+                original = resolve_refund_original(
+                    db, user_id, int(data["refund_target_id"]), ledger_id
+                )
+            except HTTPException as exc:
+                return {"reply": f"❌ {exc.detail} 这笔退款没有记录。"}
+            return _refund_confirm_interrupt(db, data, original)
+
+        candidates = search_refund_candidates(
+            db, user_id, ledger_id, ref, Decimal(str(data.get("amount") or 0)),
+            (data.get("currency") or "").upper() or None,
+        )
+        if not candidates:
+            if (state.get("asked_count") or 0) >= 2:
+                return {
+                    "reply": "还是没匹配到。请直接回交易序号（如 #12，可先问「最近的大额支出」），或换个说法描述那笔支出。"
+                }
+            return {
+                "pending_interrupt_reason": "没找到匹配的原支出。是哪笔？回复序号（如 #12）或说说特征（商户/日期/金额）",
+                "intent": "record_transaction",
+                "preliminary_data": {**data, "user_choice": "refund_pick"},
+            }
+        if len(candidates) == 1:
+            return _refund_confirm_interrupt(db, data, candidates[0])
+        return {
+            "pending_interrupt_reason": "退款对应哪笔支出？",
+            "interrupt_payload": {"options": [_refund_option(t) for t in candidates]},
+            "intent": "record_transaction",
+            "preliminary_data": {**data, "user_choice": "refund_pick"},
+        }
+    finally:
+        db.close()
+
+
 async def record_transaction_node(state: LedgerGraphState) -> dict:
     """Record a transaction. If missing fields or currency mismatch, trigger HITL."""
     data = merge_resume_fields(state)
@@ -491,6 +679,13 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             "preliminary_data": data,
         }
 
+    # ── Refund: resolve + confirm the original expense before anything else ──
+    # (account is NOT asked upfront for refunds — it defaults to the payer)
+    if (data.get("type") or "expense") == "refund":
+        early = _refund_prepare(state, data)
+        if early is not None:
+            return early
+
     # captured before the ledger-default fill; the evidence check keeps a
     # history-inherited currency from counting as user-stated
     raw_currency = (data.get("currency") or "").strip()
@@ -501,7 +696,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     data["currency"] = currency.upper()
 
     account = data.get("account")
-    if not account:
+    if not account and (data.get("type") or "expense") != "refund":
         return {
             "pending_interrupt_reason": "用哪个账户付款？（或直接输入其他账户）",
             "interrupt_payload": {"options": _account_options(state, data)},
@@ -518,9 +713,20 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         }
 
     # ── Currency mismatch check ──
-    mismatch, ledger_currency = _currency_mismatch_flow(state, data, currency, ledger_currency)
-    if mismatch is not None:
-        return mismatch
+    # A refund in the ORIGINAL's currency carries no independent rate
+    # decision: it inherits the original's booking rate, so the booked net
+    # equals the fee (no drift between legs) and no menu round is needed.
+    if (
+        (data.get("type") or "expense") == "refund"
+        and data.get("refund_target_currency")
+        and currency.upper() == str(data["refund_target_currency"]).upper()
+    ):
+        if data.get("refund_target_rate") is not None:
+            data["exchange_rate"] = data["refund_target_rate"]
+    else:
+        mismatch, ledger_currency = _currency_mismatch_flow(state, data, currency, ledger_currency)
+        if mismatch is not None:
+            return mismatch
 
     # ── Execute record ──
 
@@ -543,10 +749,30 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if not ledger or ledger.owner_id != state_user_id:
             return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
 
+        refund_original = None
+        if tx_type == "refund":
+            target_id = data.get("refund_target_id")
+            if not target_id:
+                return {
+                    "reply": "退款缺少原支出链接，请重发（如「亚马逊那笔退款 97」或「#12 退款 97」）。",
+                    "intent": "record_transaction",
+                }
+            try:
+                refund_original = resolve_refund_original(db, state_user_id, int(target_id), ledger_id)
+            except HTTPException as exc:
+                return {
+                    "reply": f"❌ {exc.detail} 这笔退款没有记录。",
+                    "intent": "record_transaction",
+                }
+
         acc_name = data.get("account", "")
-        account, acc_reason = _resolve_account(db, acc_name, state_user_id)
-        if account is None:
-            return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason)}
+        if tx_type == "refund" and not acc_name:
+            # money usually returns to the payer — the original's account
+            account = refund_original.account
+        else:
+            account, acc_reason = _resolve_account(db, acc_name, state_user_id)
+            if account is None:
+                return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason)}
 
         to_account = None
         to_amount_val: Decimal | None = None
@@ -615,6 +841,12 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 avail_line = "、".join(avail) if avail else "（无）"
                 cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「未分类」。可用分类：{avail_line}（回复分类名即可修正）"
 
+        if tx_type == "refund":
+            # refunds file under the ORIGINAL's category as of now — stats net
+            # by the original anyway, so no suggestion noise for the refund row
+            cat = db.get(Category, refund_original.category_id) if refund_original.category_id else None
+            cat_warning = ""
+
         # Actual occurrence time — the classifier resolves relative dates
         # ("昨天", "上周二") to absolute YYYY-MM-DD; falls back to now. A
         # receipt-sourced time (local, from the flow's hitl fields) converts
@@ -641,17 +873,27 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             return {"reply": f"❌ {exc} 这笔没有记录。可带上汇率重发（如「汇率 7.8」）。",
                     "intent": "record_transaction"}
 
+        if refund_original is not None:
+            try:
+                check_refund_cap(db, refund_original, amt, cur, base_amount)
+            except HTTPException as exc:
+                return {"reply": f"❌ {exc.detail} 这笔退款没有记录。", "intent": "record_transaction"}
+
         foreign_cur = cur if cur != ledger_currency else None
         foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
 
         tx = Transaction(
-            type=tx_type, ledger_id=ledger_id, category_id=cat.id if cat else None,
+            type=tx_type, ledger_id=ledger_id,
+            category_id=(refund_original.category_id if refund_original is not None else (cat.id if cat else None)),
             user_id=state.get("user_id"),
             account_id=account.id, to_account_id=to_account.id if to_account else None,
+            refunded_txn_id=refund_original.id if refund_original is not None else None,
             to_amount=to_amount_val, to_currency=to_currency_val,
             original_amount=amt, currency=cur,
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
-            title=data.get("title"), merchant=data.get("merchant"), notes=data.get("notes"),
+            title=data.get("title") or (refund_original.title if refund_original is not None else None),
+            merchant=data.get("merchant") or (refund_original.merchant if refund_original is not None else None),
+            notes=data.get("notes"),
             item_lines=data.get("item_lines"),  # receipt line items survive the resume path too
             foreign_currency=foreign_cur, foreign_currency_rate=foreign_rate,
             txn_date=txn_dt,
@@ -666,7 +908,24 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if state.get("image_path"):
             attachment_storage.bind_image_to_txn(db, tx.id, state.get("user_id"), state.get("image_path"))
 
-        reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '未分类'} · {amt} {cur}"
+        if refund_original is not None:
+            # net AFTER this refund: Σ includes it (already committed).
+            # Same-currency legs quote the original-currency difference too —
+            # that is the number that matches the user's fee intuition
+            sum_orig, _, all_same = refund_legs(db, refund_original)
+            refunded = refunded_base_total(db, refund_original.id)
+            label = refund_original.title or refund_original.merchant or "原支出"
+            back = (
+                f"↩ {refund_original.txn_date:%Y-%m-%d} {float(refund_original.original_amount):g} {refund_original.currency}"
+            )
+            if all_same and cur.upper() == (refund_original.currency or "").upper():
+                back += f" · 原币净支出 {float(refund_original.original_amount - sum_orig):g} {refund_original.currency}"
+            back += f" · 账本币净支出 {float(refund_original.base_amount - refunded):g} {ledger_currency}"
+            reply = (
+                f"✅ 已记录退款 {amt} {cur} · 冲减「{label}」(#{refund_original.id})\n{back}"
+            )
+        else:
+            reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '未分类'} · {amt} {cur}"
         if data.get("ledger_id") and data.get("ledger_id") != state.get("current_ledger_id"):
             switched = next((l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None)
             if switched:
@@ -689,7 +948,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"
         reply += cat_warning
-        reply += _dup_warning(tx, state.get("user_id"))
+        if refund_original is None:
+            # the original expense would false-positive as a near-duplicate
+            reply += _dup_warning(tx, state.get("user_id"))
         # A mismatch-flow ledger switch moved the active ledger — propagate
         # the new one into the graph state so the runtime response (and the
         # frontend's cached active ledger) follows.
