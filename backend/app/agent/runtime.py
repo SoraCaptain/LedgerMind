@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import time
-from typing import Optional
+from typing import Callable, NamedTuple, Optional
 
 import structlog
 
@@ -26,6 +26,19 @@ logger = structlog.get_logger()
 
 # how long a parked flow survives while a side request owns the conversation
 SUSPEND_TTL_SEC = 2 * 60 * 60
+
+
+class _TurnCtx(NamedTuple):
+    """Per-turn context shared by chat() and its resume / no-ledger / fresh
+    path methods (`persist` is chat()'s row-id capturing wrapper)."""
+
+    text: str
+    user_id: int
+    uid: str
+    sender: str | None
+    mem: MemoryManager
+    persist: Callable[..., None]
+    ids: dict
 
 
 class LedgerGraphRuntime:
@@ -208,6 +221,224 @@ class LedgerGraphRuntime:
         with trace_span(user_id, sender=sender) as config:
             return await self.app.ainvoke(state, config=config)
 
+    def _build_saved_state(self, ctx: _TurnCtx, result: dict, base: dict) -> dict:
+        """Park-an-interrupt snapshot shared by the resume / no-ledger / fresh
+        paths. `base` is the round's input state (resume: the previous
+        checkpoint; fresh paths: initial_state) and wins for every context
+        key; `result` contributes the freshly classified bits. This dict is
+        what the next resume round re-enters the graph with — key-set
+        changes must keep all three callers in sync."""
+        return {
+            "text": ctx.text,
+            "intent": result.get("intent"),
+            "preliminary_data": result.get("preliminary_data", {}),
+            "user_id": ctx.user_id,
+            "current_ledger_id": base.get("current_ledger_id"),
+            "current_ledger_currency": base.get("current_ledger_currency"),
+            "current_ledger_name": base.get("current_ledger_name"),
+            "conversation_history": ctx.mem.get_conversation_history(),
+            "has_any_ledger": base.get("has_any_ledger", False),
+            "habit_context": base.get("habit_context"),
+            "profile_context": base.get("profile_context"),
+            "asked_count": result.get("asked_count", 0) + 1,
+            # keep the receipt image alive across HITL rounds —
+            # the final record step binds it to the txn
+            "image_path": base.get("image_path"),
+            # a node-attached file (recovery replay) must keep the
+            # chain alive for every later HITL round
+            "file_path": base.get("file_path"),
+            "tz_offset": base.get("tz_offset"),
+        }
+
+    def _reattach_suspended(self, uid: str) -> str:
+        """Bring a parked walk back into the pending slot (✅), or report its
+        expiry (⏸️) — returns the footnote to append to the reply."""
+        parked = uid in self._suspended
+        restored = self._restore_suspended(uid)
+        if restored is not None:
+            self._set_pending(uid, restored["state"],
+                              restored.get("step", "parse_statement"),
+                              restored.get("question", ""))
+            return (f"\n\n✅ 已回到对账（{restored['desc']}），"
+                    "回「继续」接着走。")
+        if parked:
+            return "\n\n⏸️ 之前挂起的对账已超时——重发文件或回复「对账」可找回。"
+        return ""
+
+    def _assistant_envelope(self, ctx: _TurnCtx, reply: str, intent: str | None, **extra) -> dict:
+        """Chat-response envelope shared by every non-error exit; the message
+        ids ride along so the client can delete a just-sent message without
+        a history reload."""
+        return {"reply": reply, "intent": intent,
+                "user_msg_id": ctx.ids.get("user_id"),
+                "assistant_msg_id": ctx.ids.get("assistant_id"), **extra}
+
+    async def _chat_resume(self, ctx: _TurnCtx, pending: dict) -> dict:
+        """Resume: merge the user's answer into the saved checkpoint and
+        re-run the graph with it."""
+        saved = pending["state"]
+        saved["text"] = ctx.text  # user's answer is the new "text"
+        saved["conversation_history"] = ctx.mem.get_conversation_history()
+        # Preserve the question + extracted fields: the classifier overwrites
+        # preliminary_data on resume, so the merge source must live elsewhere.
+        saved["pending_question"] = pending.get("question") or ""
+        saved["hitl_data"] = saved.get("preliminary_data") or {}
+
+        # Re-run graph with saved state for all interrupt types (including create_ledger)
+        options = None
+        try:
+            result = await self._invoke(saved, ctx.user_id, ctx.sender)
+            if result.get("pending_interrupt_reason"):
+                # Side detour with its own HITL (P2a): the gate judged this
+                # message unrelated to the pending question and it routed
+                # elsewhere — park the pending instead of losing it, then
+                # let the side flow's question own the conversation.
+                suspend_note = ""
+                if (result.get("answers_pending") is False
+                        and result.get("intent") not in ("parse_statement", "clarify")
+                        and pending.get("step") == "parse_statement"
+                        and ctx.uid not in self._suspended):
+                    self._suspend_pending(ctx.uid, pending)
+                    suspend_note = (f"⏸️ 对账先挂起（{self._suspended[ctx.uid]['desc']}），"
+                                    "办完自动回到这里。\n\n")
+                # a node-attached file (recovery replay) must keep the
+                # chain alive for every later HITL round
+                base = {**saved,
+                        "file_path": saved.get("file_path") or result.get("file_path")}
+                saved_state = self._build_saved_state(ctx, result, base)
+                reply = suspend_note + result.get("pending_interrupt_reason", "请提供更多信息。")
+                options = (result.get("interrupt_payload") or {}).get("options")
+                self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply)
+            else:
+                reply = result.get("reply", "完成。")
+                # the correction window and the walk re-arm both want the
+                # pending slot; the walk wins — the window is ephemeral,
+                # the walk is long progress (recovery paths exist)
+                self._maybe_set_correction_pending(ctx.uid, result)
+                if (result.get("answers_pending") is False
+                        and result.get("intent") not in ("parse_statement", "clarify")
+                        and pending.get("step") == "parse_statement"):
+                    # one-shot side detour (a query answered in this very
+                    # call): the walk never left — re-arm it and say so.
+                    # Non-walk pendings keep today's drop semantics (an
+                    # abandoned clarify must not resurface on its own).
+                    self._set_pending(ctx.uid, pending["state"],
+                                      pending.get("step", "parse_statement"),
+                                      pending.get("question", ""))
+                    reply += (f"\n\n⏳ 对账还在进行（{self._walk_desc(pending['state'])}）"
+                              "——回「继续」接着走。")
+                else:
+                    # a multi-turn side flow just completed — bring the
+                    # parked flow back (or report its expiry)
+                    reply += self._reattach_suspended(ctx.uid)
+                ctx.mem.add_assistant_message(reply)   # after the notes — history must match what was persisted
+            ctx.persist("assistant", reply, intent=result.get("intent"))
+            return self._assistant_envelope(
+                ctx, reply, result.get("intent"),
+                ledger_id=result.get("current_ledger_id") or saved.get("current_ledger_id"),
+                options=options)
+        except Exception as e:
+            ctx.persist("assistant", f"处理失败: {e}")
+            return {"reply": f"处理失败: {e}", "user_msg_id": ctx.ids.get("user_id")}
+
+    async def _chat_no_ledger(self, ctx: _TurnCtx, initial_state: dict) -> dict:
+        """Handle no-ledger: let the graph classify & route. If user
+        explicitly asks to create_ledger, create_ledger_node handles it
+        (with HITL if name/currency missing). For all other intents, give a
+        soft prompt and keep pending for the user's next reply."""
+        try:
+            result = await self._invoke(initial_state, ctx.user_id, ctx.sender)
+        except Exception as e:
+            ctx.persist("assistant", f"处理错误: {e}")
+            return {"reply": f"处理错误: {e}", "user_msg_id": ctx.ids.get("user_id")}
+
+        intent = result.get("intent")
+        # If graph produced a reply or interrupt, surface it
+        if result.get("pending_interrupt_reason"):
+            base = {**initial_state,
+                    "current_ledger_id": result.get("current_ledger_id"),
+                    "current_ledger_currency": result.get("current_ledger_currency"),
+                    "current_ledger_name": result.get("current_ledger_name")}
+            saved_state = self._build_saved_state(ctx, result, base)
+            reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+            self._set_pending(ctx.uid, saved_state, intent or "create_ledger", reply)
+            ctx.mem.add_assistant_message(reply)
+            ctx.persist("assistant", reply, intent=intent)
+            return self._assistant_envelope(
+                ctx, reply, intent, pending=True,
+                options=(result.get("interrupt_payload") or {}).get("options"))
+
+        if intent == "create_ledger":
+            # Graph handled it and returned a reply (no interrupt needed)
+            reply = result.get("reply", "完成。")
+            ctx.mem.add_assistant_message(reply)
+            ctx.persist("assistant", reply, intent=intent)
+            return self._assistant_envelope(
+                ctx, reply, intent,
+                ledger_id=result.get("current_ledger_id") or initial_state.get("current_ledger_id"))
+
+        # Non-create-ledger intent: soft prompt, keep pending
+        soft_reply = (
+            "👋 你还没有账本——直接告诉我名称和货币即可创建，例如\n"
+            "「创建账本 日常 HKD」或「建一本旅行账本，用日元」"
+        )
+        self._set_pending(ctx.uid, initial_state, "create_ledger", soft_reply)
+        ctx.mem.add_assistant_message(soft_reply)
+        ctx.persist("assistant", soft_reply, intent=intent or "help")
+        return self._assistant_envelope(ctx, soft_reply, intent or "help", pending=True)
+
+    async def _chat_fresh(self, ctx: _TurnCtx, initial_state: dict) -> dict:
+        """Fresh run: auto-select the active ledger when none is set, run the
+        graph, park interrupts, and restore any parked walk on completion."""
+        # Auto-select ledger if active one not set
+        if initial_state.get("current_ledger_id") is None:
+            db2 = SessionLocal()
+            try:
+                first = db2.query(Ledger).filter(Ledger.owner_id == ctx.user_id).first()
+                if first:
+                    u = db2.get(User, ctx.user_id)
+                    if u:
+                        u.last_ledger_id = first.id
+                        db2.commit()
+                    initial_state["current_ledger_id"] = first.id
+                    initial_state["current_ledger_currency"] = first.currency
+                    initial_state["current_ledger_name"] = first.name
+            finally:
+                db2.close()
+
+        # Run graph
+        try:
+            result = await self._invoke(initial_state, ctx.user_id, ctx.sender)
+
+            # Check if the graph requested clarification (manual interrupt flag)
+            if result.get("pending_interrupt_reason"):
+                # Not a real langgraph interrupt — just a dict we set in the node
+                saved_state = self._build_saved_state(ctx, result, initial_state)
+                reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply)
+            else:
+                reply = result.get("reply", "完成。")
+                self._maybe_set_correction_pending(ctx.uid, result)
+                # a parked flow whose side pending expired unnoticed — bring
+                # it back here rather than leaking the slot until TTL
+                reply += self._reattach_suspended(ctx.uid)
+                ctx.mem.add_assistant_message(reply)   # after the notes — history must match what was persisted
+                # store AFTER appending the reply so SessionMemory's age
+                # counter counts the follow-up, not the report reply itself
+                if result.get("report_ledger"):
+                    ctx.mem.set_last_report_ledger(result["report_ledger"])
+
+            ctx.persist("assistant", reply, intent=result.get("intent"))
+            return self._assistant_envelope(
+                ctx, reply, result.get("intent"),
+                confidence=result.get("intent_confidence"),
+                pending=ctx.uid in self._pending,
+                options=(result.get("interrupt_payload") or {}).get("options") if ctx.uid in self._pending else None,
+                ledger_id=result.get("current_ledger_id") or initial_state.get("current_ledger_id"))
+        except Exception as e:
+            ctx.persist("assistant", f"处理错误: {e}")
+            return {"reply": f"处理错误: {e}", "user_msg_id": ctx.ids.get("user_id")}
+
     async def chat(
         self,
         text: str,
@@ -279,6 +510,8 @@ class LedgerGraphRuntime:
         _persist("user", text, image_url=image_url or file_url)
 
         uid = str(user_id)
+        ctx = _TurnCtx(text=text, user_id=user_id, uid=uid, sender=sender,
+                       mem=mem, persist=_persist, ids=ids)
 
         # ── Check pending HITL ──
         pending = self._pop_pending(uid)
@@ -291,99 +524,11 @@ class LedgerGraphRuntime:
             if corrected is not None:
                 mem.add_assistant_message(corrected)
                 _persist("assistant", corrected, intent="category_correction")
-                return {"reply": corrected, "intent": "category_correction",
-                        "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
+                return self._assistant_envelope(ctx, corrected, "category_correction")
             pending = None
 
         if pending:
-            # Resume: merge user's answer into the saved checkpoint and re-run
-            saved = pending["state"]
-            step = pending.get("step", "")
-            saved["text"] = text  # user's answer is the new "text"
-            saved["conversation_history"] = mem.get_conversation_history()
-            # Preserve the question + extracted fields: the classifier overwrites
-            # preliminary_data on resume, so the merge source must live elsewhere.
-            saved["pending_question"] = pending.get("question") or ""
-            saved["hitl_data"] = saved.get("preliminary_data") or {}
-
-            # Re-run graph with saved state for all interrupt types (including create_ledger)
-            options = None
-            try:
-                result = await self._invoke(saved, user_id, sender)
-                if result.get("pending_interrupt_reason"):
-                    # Side detour with its own HITL (P2a): the gate judged this
-                    # message unrelated to the pending question and it routed
-                    # elsewhere — park the pending instead of losing it, then
-                    # let the side flow's question own the conversation.
-                    suspend_note = ""
-                    if (result.get("answers_pending") is False
-                            and result.get("intent") not in ("parse_statement", "clarify")
-                            and pending.get("step") == "parse_statement"
-                            and uid not in self._suspended):
-                        self._suspend_pending(uid, pending)
-                        suspend_note = (f"⏸️ 对账先挂起（{self._suspended[uid]['desc']}），"
-                                        "办完自动回到这里。\n\n")
-                    saved_state = {
-                        "text": text,
-                        "intent": result.get("intent"),
-                        "preliminary_data": result.get("preliminary_data", {}),
-                        "user_id": user_id,
-                        "current_ledger_id": saved.get("current_ledger_id"),
-                        "current_ledger_currency": saved.get("current_ledger_currency"),
-                        "current_ledger_name": saved.get("current_ledger_name"),
-                        "conversation_history": mem.get_conversation_history(),
-                        "has_any_ledger": saved.get("has_any_ledger", False),
-                        "habit_context": saved.get("habit_context"),
-                        "profile_context": saved.get("profile_context"),
-                        "asked_count": result.get("asked_count", 0) + 1,
-                        # keep the receipt image alive across HITL rounds —
-                        # the final record step binds it to the txn
-                        "image_path": saved.get("image_path"),
-                        # a node-attached file (recovery replay) must keep the
-                        # chain alive for every later HITL round
-                        "file_path": saved.get("file_path") or result.get("file_path"),
-                        "tz_offset": saved.get("tz_offset"),
-                    }
-                    reply = suspend_note + result.get("pending_interrupt_reason", "请提供更多信息。")
-                    options = (result.get("interrupt_payload") or {}).get("options")
-                    self._set_pending(uid, saved_state, result.get("intent", "clarify"), reply)
-                else:
-                    reply = result.get("reply", "完成。")
-                    # the correction window and the walk re-arm both want the
-                    # pending slot; the walk wins — the window is ephemeral,
-                    # the walk is long progress (recovery paths exist)
-                    self._maybe_set_correction_pending(uid, result)
-                    if (result.get("answers_pending") is False
-                            and result.get("intent") not in ("parse_statement", "clarify")
-                            and pending.get("step") == "parse_statement"):
-                        # one-shot side detour (a query answered in this very
-                        # call): the walk never left — re-arm it and say so.
-                        # Non-walk pendings keep today's drop semantics (an
-                        # abandoned clarify must not resurface on its own).
-                        self._set_pending(uid, pending["state"],
-                                          pending.get("step", "parse_statement"),
-                                          pending.get("question", ""))
-                        reply += (f"\n\n⏳ 对账还在进行（{self._walk_desc(pending['state'])}）"
-                                  "——回「继续」接着走。")
-                    else:
-                        # a multi-turn side flow just completed — bring the
-                        # parked flow back (or report its expiry)
-                        parked = uid in self._suspended
-                        restored = self._restore_suspended(uid)
-                        if restored is not None:
-                            self._set_pending(uid, restored["state"],
-                                              restored.get("step", "parse_statement"),
-                                              restored.get("question", ""))
-                            reply += (f"\n\n✅ 已回到对账（{restored['desc']}），"
-                                      "回「继续」接着走。")
-                        elif parked:
-                            reply += "\n\n⏸️ 之前挂起的对账已超时——重发文件或回复「对账」可找回。"
-                    mem.add_assistant_message(reply)   # after the notes — history must match what was persisted
-                _persist("assistant", reply, intent=result.get("intent"))
-                return {"reply": reply, "intent": result.get("intent"), "ledger_id": result.get("current_ledger_id") or saved.get("current_ledger_id"), "options": options, "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
-            except Exception as e:
-                _persist("assistant", f"处理失败: {e}")
-                return {"reply": f"处理失败: {e}", "user_msg_id": ids.get("user_id")}
+            return await self._chat_resume(ctx, pending)
 
         # ── Fresh run ──
         initial_state = {
@@ -400,135 +545,10 @@ class LedgerGraphRuntime:
             "asked_count": 0,
         }
 
-        # Handle no-ledger: let the graph classify & route.
-        # If user explicitly asks to create_ledger, create_ledger_node handles it
-        # (with HITL if name/currency missing). For all other intents, give a soft
-        # prompt and keep pending for the user's next reply.
         if not has_ledger:
-            try:
-                result = await self._invoke(initial_state, user_id, sender)
-            except Exception as e:
-                _persist("assistant", f"处理错误: {e}")
-                return {"reply": f"处理错误: {e}", "user_msg_id": ids.get("user_id")}
+            return await self._chat_no_ledger(ctx, initial_state)
 
-            intent = result.get("intent")
-            # If graph produced a reply or interrupt, surface it
-            if result.get("pending_interrupt_reason"):
-                saved_state = {
-                    "text": text,
-                    "intent": intent,
-                    "preliminary_data": result.get("preliminary_data", {}),
-                    "user_id": user_id,
-                    "current_ledger_id": result.get("current_ledger_id"),
-                    "current_ledger_currency": result.get("current_ledger_currency"),
-                    "current_ledger_name": result.get("current_ledger_name"),
-                    "conversation_history": mem.get_conversation_history(),
-                    "has_any_ledger": has_ledger,
-                    "habit_context": habit_context,
-                    "profile_context": profile_context,
-                    "asked_count": result.get("asked_count", 0) + 1,
-                    "image_path": initial_state.get("image_path"),
-                    "file_path": initial_state.get("file_path"),
-                    "tz_offset": initial_state.get("tz_offset"),
-                }
-                reply = result.get("pending_interrupt_reason", "请提供更多信息。")
-                self._set_pending(uid, saved_state, intent or "create_ledger", reply)
-                mem.add_assistant_message(reply)
-                _persist("assistant", reply, intent=intent)
-                return {"reply": reply, "pending": True, "intent": intent, "options": (result.get("interrupt_payload") or {}).get("options"), "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
-
-            if intent == "create_ledger":
-                # Graph handled it and returned a reply (no interrupt needed)
-                reply = result.get("reply", "完成。")
-                mem.add_assistant_message(reply)
-                _persist("assistant", reply, intent=intent)
-                return {"reply": reply, "intent": intent,
-                        "ledger_id": result.get("current_ledger_id") or current_ledger_id,
-                        "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
-
-            # Non-create-ledger intent: soft prompt, keep pending
-            soft_reply = (
-                "👋 你还没有账本——直接告诉我名称和货币即可创建，例如\n"
-                "「创建账本 日常 HKD」或「建一本旅行账本，用日元」"
-            )
-            self._set_pending(uid, initial_state, "create_ledger", soft_reply)
-            mem.add_assistant_message(soft_reply)
-            _persist("assistant", soft_reply, intent=intent or "help")
-            return {"reply": soft_reply, "pending": True, "intent": intent or "help", "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
-
-        # Auto-select ledger if active one not set
-        if current_ledger_id is None:
-            db2 = SessionLocal()
-            try:
-                first = db2.query(Ledger).filter(Ledger.owner_id == user_id).first()
-                if first:
-                    u = db2.get(User, user_id)
-                    if u:
-                        u.last_ledger_id = first.id
-                        db2.commit()
-                    initial_state["current_ledger_id"] = first.id
-                    initial_state["current_ledger_currency"] = first.currency
-                    initial_state["current_ledger_name"] = first.name
-            finally:
-                db2.close()
-
-        # Run graph
-        try:
-            result = await self._invoke(initial_state, user_id, sender)
-
-            # Check if the graph requested clarification (manual interrupt flag)
-            if result.get("pending_interrupt_reason"):
-                # Not a real langgraph interrupt — just a dict we set in the node
-                saved_state = {
-                    "text": text,
-                    "intent": result.get("intent"),
-                    "preliminary_data": result.get("preliminary_data", {}),
-                    "user_id": user_id,
-                    "current_ledger_id": initial_state.get("current_ledger_id"),
-                    "current_ledger_currency": initial_state.get("current_ledger_currency"),
-                    "current_ledger_name": initial_state.get("current_ledger_name"),
-                    "conversation_history": mem.get_conversation_history(),
-                    "has_any_ledger": has_ledger,
-                    "habit_context": habit_context,
-                    "profile_context": profile_context,
-                    "asked_count": result.get("asked_count", 0) + 1,
-                    "image_path": initial_state.get("image_path"),
-                    "file_path": initial_state.get("file_path"),
-                    "tz_offset": initial_state.get("tz_offset"),
-                }
-                reply = result.get("pending_interrupt_reason", "请提供更多信息。")
-                self._set_pending(uid, saved_state, result.get("intent", "clarify"), reply)
-            else:
-                reply = result.get("reply", "完成。")
-                self._maybe_set_correction_pending(uid, result)
-                # a parked flow whose side pending expired unnoticed — bring
-                # it back here rather than leaking the slot until TTL
-                parked = uid in self._suspended
-                restored = self._restore_suspended(uid)
-                if restored is not None:
-                    self._set_pending(uid, restored["state"],
-                                      restored.get("step", "parse_statement"),
-                                      restored.get("question", ""))
-                    reply += (f"\n\n✅ 已回到对账（{restored['desc']}），"
-                              "回「继续」接着走。")
-                elif parked:
-                    reply += "\n\n⏸️ 之前挂起的对账已超时——重发文件或回复「对账」可找回。"
-                mem.add_assistant_message(reply)   # after the notes — history must match what was persisted
-                # store AFTER appending the reply so SessionMemory's age
-                # counter counts the follow-up, not the report reply itself
-                if result.get("report_ledger"):
-                    mem.set_last_report_ledger(result["report_ledger"])
-
-            _persist("assistant", reply, intent=result.get("intent"))
-            return {"reply": reply, "intent": result.get("intent"),
-                    "confidence": result.get("intent_confidence"),
-                    "pending": uid in self._pending,
-                    "options": (result.get("interrupt_payload") or {}).get("options") if uid in self._pending else None,
-                    "ledger_id": result.get("current_ledger_id") or initial_state.get("current_ledger_id"),
-                    "user_msg_id": ids.get("user_id"), "assistant_msg_id": ids.get("assistant_id")}
-        except Exception as e:
-            _persist("assistant", f"处理错误: {e}")
-            return {"reply": f"处理错误: {e}", "user_msg_id": ids.get("user_id")}
+        return await self._chat_fresh(ctx, initial_state)
 
 
 agent_runtime = LedgerGraphRuntime()
