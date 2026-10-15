@@ -20,6 +20,9 @@ vi.mock('../../lib/auth', () => ({
   useAuth: () => ({ logout: vi.fn() }),
   useUser: () => ({ id: 1, name: 'Test', phone: '+8521' }),
 }));
+vi.mock('./ProfileDialog', () => ({
+  ProfileDialog: () => <div data-testid="profile-dialog" />,
+}));
 
 function renderTopBar() {
   const qc = new QueryClient({
@@ -111,5 +114,12 @@ describe('TopBar', () => {
     expect(back.getAttribute('title')).toBe('Switch to 中文');
     // restore for other tests in this file (module store is file-scoped)
     fireEvent.click(back);
+  });
+
+  it('opens the profile dialog when the avatar/name area is clicked', () => {
+    renderTopBar();
+    expect(screen.queryByTestId('profile-dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
+    expect(screen.getByTestId('profile-dialog')).toBeTruthy();
   });
 });

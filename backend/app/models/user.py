@@ -20,4 +20,6 @@ class User(Base):
     name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     base_currency: Mapped[str] = mapped_column(String(3), default="HKD", server_default="HKD", nullable=False)
     last_ledger_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # soft ref → ledgers.id
+    # URL path of the uploaded avatar image (/api/v1/upload/<sha>.jpeg); NULL → letter avatar
+    avatar: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

@@ -17,6 +17,7 @@ class UserRead(BaseModel):
     id: int
     phone: str
     name: Optional[str] = None
+    avatar: Optional[str] = None
     base_currency: str
     last_ledger_id: Optional[int] = None
     created_at: datetime

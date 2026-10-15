@@ -11,6 +11,7 @@
 | name | String(100) | nullable | |
 | base_currency | String(3) | NOT NULL, 默认 "HKD" | 用户本位币 |
 | last_ledger_id | Integer | nullable | 软引用 → `ledgers.id`（当前活跃账本） |
+| avatar | String(255) | nullable | 头像 URL（/api/v1/upload/<sha>.jpeg，NULL → 首字母头像） |
 | created_at | DateTime | NOT NULL, 默认 utcnow | |
 
 ## 2. `ledgers` — 账本

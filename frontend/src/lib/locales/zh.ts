@@ -39,6 +39,13 @@ const zh = {
   'topbar.toLang': '切换到 English',
   'topbar.toggleLang': '切换语言',
 
+  // ── 资料编辑 ──
+  'profile.edit': '编辑资料',
+  'profile.changeAvatar': '更换头像',
+  'profile.avatarUploading': '上传中…',
+  'profile.nameLabel': '昵称',
+  'profile.namePh': '怎么称呼你（留空则显示手机号）',
+
   // ── 登录/注册 ──
   'login.tagline': '多币位智能记账',
   'login.loginTab': '登录',

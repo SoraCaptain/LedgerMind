@@ -40,6 +40,13 @@ const en: Record<keyof typeof zh, string> = {
   'topbar.toLang': 'Switch to 中文',
   'topbar.toggleLang': 'Switch language',
 
+  // ── profile edit ──
+  'profile.edit': 'Edit profile',
+  'profile.changeAvatar': 'Change avatar',
+  'profile.avatarUploading': 'Uploading…',
+  'profile.nameLabel': 'Nickname',
+  'profile.namePh': 'What to call you (blank = phone number)',
+
   // ── login / register ──
   'login.tagline': 'Smart multi-currency bookkeeping',
   'login.loginTab': 'Log in',

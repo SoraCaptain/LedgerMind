@@ -97,6 +97,16 @@ def _content_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def store_file(data: bytes, name: str) -> str:
+    """Content-addressed write into UPLOAD_DIR — identical bytes are a no-op.
+    Shared with the users router (avatar uploads)."""
+    path = os.path.join(UPLOAD_DIR, name)
+    if not os.path.isfile(path):
+        with open(path, "wb") as f:
+            f.write(data)
+    return path
+
+
 # Both paths must answer directly: a no-slash POST otherwise gets FastAPI's
 # 307 redirect whose Location (absolute, behind the tailscale/vite proxy)
 # points at localhost:8008 — phone browsers follow it and fail ("Load failed").
@@ -117,10 +127,7 @@ async def upload_image(file: UploadFile = File(...), user: User = Depends(get_cu
         if len(content) > DOC_MAX_BYTES:
             raise HTTPException(status_code=413, detail="文件太大（上限 20MB）")
         name = f"{_content_digest(content)}{ext}"
-        path = os.path.join(UPLOAD_DIR, name)
-        if not os.path.isfile(path):
-            with open(path, "wb") as f:
-                f.write(content)
+        path = store_file(content, name)
         return UploadResponse(
             path=os.path.abspath(path),
             filename=name,
@@ -136,10 +143,7 @@ async def upload_image(file: UploadFile = File(...), user: User = Depends(get_cu
     img.save(buf, "JPEG", quality=80)
     display = buf.getvalue()
     base = _content_digest(display)
-    display_path = os.path.join(UPLOAD_DIR, f"{base}.jpeg")
-    if not os.path.isfile(display_path):
-        with open(display_path, "wb") as f:
-            f.write(display)
+    display_path = store_file(display, f"{base}.jpeg")
     thumb_path = os.path.join(UPLOAD_DIR, f"{base}.thumb.jpeg")
     if not os.path.isfile(thumb_path):
         thumb = img.copy()

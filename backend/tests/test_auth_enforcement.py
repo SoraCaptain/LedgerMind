@@ -35,6 +35,7 @@ _PROTECTED_WRITES = [
     ("post", "/api/v1/categories/", {"name": "X", "type": "expense"}),
     ("post", "/api/v1/agent/chat", {"text": "hi"}),
     ("post", "/api/v1/upload/", None),  # multipart — handled specially below
+    ("post", "/api/v1/users/me/avatar", None),  # multipart — handled specially below
     ("post", "/api/v1/currencies/", {"code": "XYZ", "name": "X"}),
     ("put", "/api/v1/users/me", {"name": "n"}),
 ]
@@ -46,7 +47,7 @@ def test_missing_token_rejected_everywhere(client):
         assert resp.status_code == 401, f"{url} did not require auth: {resp.status_code}"
     for method, url, body in _PROTECTED_WRITES:
         kwargs = {"headers": {"Authorization": ""}}
-        if url.endswith("/upload/"):
+        if url.endswith("/upload/") or url.endswith("/avatar"):
             kwargs["files"] = {"file": ("a.jpg", b"\xff\xd8\xff", "image/jpeg")}
         elif body is not None:
             kwargs["json"] = body

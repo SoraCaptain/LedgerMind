@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Languages, LogOut, Moon, Sun } from 'lucide-react';
 import { LedgerSwitcher } from '../ledger/LedgerSwitcher';
 import { useAuth, useUser } from '../../lib/auth';
 import { useTheme } from '../../lib/theme';
 import { toggleLang, useT } from '../../lib/i18n';
+import { ProfileDialog } from './ProfileDialog';
 
 export function TopBar() {
   const { logout } = useAuth();
@@ -11,6 +13,7 @@ export function TopBar() {
   const navigate = useNavigate();
   const { mode, toggle } = useTheme();
   const tr = useT();
+  const [profileOpen, setProfileOpen] = useState(false);
 
   function onLogout() {
     logout();
@@ -51,16 +54,33 @@ export function TopBar() {
           </button>
           {user && (
             <div className="flex items-center gap-2 pl-2 border-l border-border">
-              <span
-                className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-semibold
-                              flex items-center justify-center flex-shrink-0"
-                title={user.phone}
+              <button
+                onClick={() => setProfileOpen(true)}
+                title={tr('profile.edit')}
+                aria-label={tr('profile.edit')}
+                className="flex items-center gap-2 p-1 pr-2 rounded-md
+                           hover:bg-surface-light transition-colors min-w-0"
               >
-                {(user.name || user.phone).slice(0, 1).toUpperCase()}
-              </span>
-              <span className="hidden md:inline text-sm text-gray-300 max-w-24 truncate">
-                {user.name || user.phone}
-              </span>
+                {user.avatar ? (
+                  <img
+                    src={user.avatar}
+                    alt=""
+                    title={user.phone}
+                    className="w-7 h-7 rounded-full object-cover flex-shrink-0"
+                  />
+                ) : (
+                  <span
+                    className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-semibold
+                                  flex items-center justify-center flex-shrink-0"
+                    title={user.phone}
+                  >
+                    {(user.name || user.phone).slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="hidden md:inline text-sm text-gray-300 max-w-24 truncate">
+                  {user.name || user.phone}
+                </span>
+              </button>
               <button
                 onClick={onLogout}
                 title={tr('topbar.logout')}
@@ -74,6 +94,7 @@ export function TopBar() {
           )}
         </div>
       </div>
+      {profileOpen && <ProfileDialog onClose={() => setProfileOpen(false)} />}
     </header>
   );
 }

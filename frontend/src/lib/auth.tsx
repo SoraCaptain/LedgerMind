@@ -6,6 +6,7 @@ export interface AuthUser {
   id: number;
   phone: string;
   name: string | null;
+  avatar: string | null;
   base_currency: string;
   last_ledger_id: number | null;
 }
