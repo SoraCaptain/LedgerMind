@@ -402,6 +402,63 @@ class TestTransactionCRUD:
         assert Decimal(data["base_amount"]) == Decimal("725.0000")
         assert Decimal(data["exchange_rate"]) == Decimal("7.25")
 
+    def test_cross_currency_markers_derived_on_create(self, client):
+        # the UI add form sends only currency + exchange_rate; the markers
+        # must still land so account detail shows @rate without a re-save
+        acc = _make_account(client, "TxMarker_acc")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "ledger_id": 1,
+                "account_id": acc["id"],
+                "original_amount": "100",
+                "currency": "USD",
+                "exchange_rate": "7.25",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert data["foreign_currency"] == "USD"
+        assert Decimal(data["foreign_currency_rate"]) == Decimal("7.25")
+
+        # same-currency rows keep the markers NULL
+        acc2 = _make_account(client, "TxMarker_acc2")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "ledger_id": 1,
+                "account_id": acc2["id"],
+                "original_amount": "10",
+                "currency": "CNY",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert data["foreign_currency"] is None
+        assert data["foreign_currency_rate"] is None
+
+        # payload-supplied markers are ignored — derivation wins
+        acc3 = _make_account(client, "TxMarker_acc3")
+        resp = client.post(
+            "/api/v1/transactions/",
+            json={
+                "type": "expense",
+                "ledger_id": 1,
+                "account_id": acc3["id"],
+                "original_amount": "100",
+                "currency": "USD",
+                "exchange_rate": "7.25",
+                "foreign_currency": "JPY",
+                "foreign_currency_rate": "0.05",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert data["foreign_currency"] == "USD"
+        assert Decimal(data["foreign_currency_rate"]) == Decimal("7.25")
+
     def test_nonexistent_account_returns_404(self, client):
         resp = client.post(
             "/api/v1/transactions/",

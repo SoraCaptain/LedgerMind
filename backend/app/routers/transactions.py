@@ -210,6 +210,13 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
     if payload.item_lines:
         item_lines_raw = [line.model_dump(mode="json", exclude_none=True) for line in payload.item_lines]
 
+    # Cross-currency markers are derived, not trusted from the payload —
+    # same invariant as the PUT path and the agent record node: the txn
+    # currency when ≠ ledger base, rate = the booked exchange_rate.
+    txn_currency = payload.currency.upper()
+    foreign_currency = txn_currency if txn_currency != base_currency else None
+    foreign_currency_rate = exchange_rate if foreign_currency is not None else None
+
     tx = Transaction(
         type=payload.type,
         ledger_id=None if payload.type == TransactionType.adjustment else payload.ledger_id,
@@ -229,8 +236,8 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         description=payload.description,
         merchant=merchant,
         item_lines=item_lines_raw,
-        foreign_currency=payload.foreign_currency,
-        foreign_currency_rate=payload.foreign_currency_rate,
+        foreign_currency=foreign_currency,
+        foreign_currency_rate=foreign_currency_rate,
         notes=payload.notes,
         txn_date=normalize_txn_date(payload.txn_date) or datetime.utcnow(),
     )
