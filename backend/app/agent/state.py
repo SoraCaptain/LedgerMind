@@ -51,6 +51,7 @@ class LedgerGraphState(TypedDict, total=False):
     pending_interrupt_reason: Optional[str]
     interrupt_payload: Optional[dict[str, Any]]
     pending_question: Optional[str]      # last question the system asked (HITL resume hint)
+    pending_options: list[dict[str, Any]]  # quick options offered with that question — the gate sees them
     hitl_data: dict[str, Any]            # fields saved before an interrupt (resume merge source)
     # classifier's verdict on whether the current message ANSWERS the pending
     # question — False means unrelated: hitl_data must not contaminate it

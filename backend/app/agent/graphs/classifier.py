@@ -100,7 +100,7 @@ help：闲聊/无关/无法理解
 
 _PENDING_GATE_PROMPT = """你是追问应答判定模块。系统正在等待用户回答上一条追问：「{question}」
 此前已提取的字段：{hitl_data}
-挂起的意图：{intent}（为空时根据追问内容判断，如问金额/账户→记账类，问货币码且提到账户名→create_account）
+{options_note}挂起的意图：{intent}（为空时根据追问内容判断，如问金额/账户→记账类，问货币码且提到账户名→create_account）
 该意图的 data 字段模板：{template}
 判断用户本条消息是否是对该追问的直接回答：
 - 是（给出追问要的信息、确认、或选项答复）→ answers=true，intent 必须填挂起意图（不得按消息本身重新分类），输出合并后的完整 data（保留此前字段，补入本条新信息；模板为空则 data 为 {{}}）
@@ -137,6 +137,25 @@ def _gate_hitl_json(data) -> str:
     return s[:_GATE_CTX_BUDGET] + ("…（已截断）" if len(s) > _GATE_CTX_BUDGET else "")
 
 
+def _gate_options_note(options) -> str:
+    """One prompt line telling the gate which quick-option values the
+    pending question offered. Without it the gate cannot know "#279" is a
+    value IT suggested, and a bare value can flip to answers=false; the
+    router's bare-#id rule would then reroute it to update_or_delete."""
+    vals = "、".join(
+        str(o.get("value"))
+        for o in (options or [])
+        if isinstance(o, dict) and o.get("value") is not None
+    )
+    if not vals:
+        return ""
+    return (
+        f"该追问带快捷选项，取值：{vals}。"
+        "用户消息等于其中一个取值，或明确选择其中一项（如「第1个」「就要那笔」），"
+        "都是对该追问的直接回答（answers=true）。\n"
+    )
+
+
 async def _pending_gate(state: LedgerGraphState) -> dict:
     """Small dedicated relevance call: does this message answer the pending
     question? Thin intents get their merge done here too (schema from
@@ -151,6 +170,7 @@ async def _pending_gate(state: LedgerGraphState) -> dict:
     prompt = _PENDING_GATE_PROMPT.format(
         question=(state.get("pending_question") or "").strip(),
         hitl_data=_gate_hitl_json(state.get("hitl_data")),
+        options_note=_gate_options_note(state.get("pending_options")),
         intent=intent or "（空）",
         template=template or "（无字段模板，data 输出 {}）",
     )
@@ -218,6 +238,27 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         }
 
     pending_question = (state.get("pending_question") or "").strip()
+
+    # Refund candidate-pick rounds answer with a #id — the question's own
+    # text dictates that shape（「回复序号（如 #12）」）and the option values
+    # are #ids. A bare #id means "that expense" under every reading while
+    # this question is open, so resume deterministically — the gate can't
+    # see the options and is a coin flip on bare #ids, and a false verdict
+    # falls into the router's bare-#id rule → update_or_delete.
+    if (
+        pending_question
+        and re.fullmatch(r"#\d+", (state.get("text") or "").strip() or "")
+        and (
+            (state.get("hitl_data") or {}).get("user_choice") == "refund_pick"
+            or (state.get("preliminary_data") or {}).get("user_choice") == "refund_pick"
+        )
+    ):
+        return {
+            "intent": state.get("intent") or "record_transaction",
+            "intent_confidence": 1.0,
+            "preliminary_data": state.get("preliminary_data") or {},
+            "answers_pending": True,
+        }
 
     # Pending-answer gate: a small dedicated call decides whether this message
     # answers the pending question — the router prompt is out of the resume

@@ -1062,7 +1062,21 @@ async def update_or_delete_node(state: LedgerGraphState) -> dict:
         return {"reply": f"删除失败: {r.get('error')}"}
 
     elif action == "update":
-        updates = data.get("updates", {})
+        updates = data.get("updates") or {}
+        if not isinstance(updates, dict) or all(v in (None, "", [], {}) for v in updates.values()):
+            # Zero fields to change: a no-op PUT would report ✅ and mask a
+            # misroute landing here with nothing to update. Ask which field
+            # instead — the parked tx_id survives the standard resume merge;
+            # after two asks fall back to a terminal how-to (refund re-ask
+            # uses the same asked_count cap).
+            if (state.get("asked_count") or 0) >= 2:
+                return {"reply": f"请直接说明要改交易 #{tx_id} 的哪一项，例如「更新 #{tx_id} 金额 100」。"}
+            return {
+                "pending_interrupt_reason": (
+                    f"要改交易 #{tx_id} 的哪一项？例如「金额 100」「分类改成餐饮」「备注打车」"),
+                "intent": "update_or_delete_transaction",
+                "preliminary_data": {"action": "update", "tx_id": tx_id},
+            }
         # user_id MUST come last: updates is classifier free-form output and
         # must never override the server-side identity
         invoke_args = {"tx_id": tx_id, **updates, "user_id": state.get("user_id")}

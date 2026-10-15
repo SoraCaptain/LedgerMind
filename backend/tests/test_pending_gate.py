@@ -41,6 +41,140 @@ def _base_state(**overrides) -> dict:
     return base
 
 
+async def test_refund_pick_id_bypass_beats_hostile_gate(monkeypatch):
+    """The refund candidate-pick round answers with a bare #id — an option
+    value the question itself offered. The gate can't see those options and
+    may flip such answers to answers=false (temp=0 doesn't save it), after
+    which the router's bare-#id rule reroutes the message to
+    update_or_delete and an empty update reports ✅. The bypass must resume
+    with ZERO LLM calls — even a hostile gate/router never runs."""
+    from app.agent.graphs import classifier
+
+    class _RaisingLLM:
+        async def ainvoke(self, messages):
+            raise AssertionError(
+                "refund_pick #id answer must resume deterministically — no LLM call")
+
+    monkeypatch.setattr(
+        "app.agent.graphs.classifier.get_text_llm",
+        lambda temperature=0.0: _RaisingLLM(),
+    )
+    out = await classifier.intent_classifier_node(_base_state(
+        text=" #279 ",
+        intent="record_transaction",
+        pending_question="退款对应哪笔支出？",
+        pending_options=[{"label": "#279", "value": "#279"}],
+        # on a real resume both keys hold the checkpoint's parked slots
+        hitl_data={"type": "refund", "amount": 278.54, "user_choice": "refund_pick"},
+        preliminary_data={"type": "refund", "amount": 278.54, "user_choice": "refund_pick"},
+    ))
+    assert out["intent"] == "record_transaction"
+    assert out["intent_confidence"] == 1.0
+    assert out["answers_pending"] is True
+    # the checkpoint's slots ride through untouched — the record node
+    # consumes the #id from state.text itself (original_ref)
+    assert out["preliminary_data"]["user_choice"] == "refund_pick"
+
+
+async def test_refund_pick_bypass_requires_hash_shape(monkeypatch):
+    """The bypass is #id-shaped only: a bare "279" or prose keeps going
+    through the gate (they may carry fresh info the extractor must see)."""
+    from app.agent.graphs import classifier
+
+    calls = []
+
+    async def _extractor_spy(intent, state):
+        calls.append(intent)
+        return {"type": "refund", "amount": 279}
+
+    monkeypatch.setattr("app.agent.graphs.classifier.extract_slots", _extractor_spy)
+    _patch_router(monkeypatch, '{"answers": true, "data": {}}')
+    out = await classifier.intent_classifier_node(_base_state(
+        text="279",
+        intent="record_transaction",
+        pending_question="退款对应哪笔支出？",
+        hitl_data={"type": "refund", "user_choice": "refund_pick"},
+    ))
+    # the gate answered (true) and the fat-intent extractor ran — i.e. the
+    # deterministic bypass did NOT fire on the hash-less number
+    assert calls == ["record_transaction"]
+    assert out["answers_pending"] is True
+    assert out["intent"] == "record_transaction"
+
+
+async def test_id_bypass_only_for_refund_pick(monkeypatch):
+    """Other pending rounds with #id-looking answers (e.g. the generic
+    amount question) still go through the gate — the bypass is scoped to
+    the round whose question dictates a #id answer."""
+    from app.agent.graphs import classifier
+
+    _patch_router(monkeypatch,
+        '{"answers": false, "intent": "query_transactions", "confidence": 0.9, "data": {"limit": 5}}')
+    out = await classifier.intent_classifier_node(_base_state(
+        text="#279",
+        intent="record_transaction",
+        pending_question="这笔的金额是多少？",
+        hitl_data={"type": "expense"},
+    ))
+    assert out["intent"] == "query_transactions"
+    assert out["answers_pending"] is False
+
+
+async def test_gate_prompt_lists_option_values():
+    """The gate must see the option values the pending question offered —
+    without them a bare "#279" is indistinguishable from a new txn id."""
+    from app.agent.graphs.classifier import _pending_gate
+
+    captured = {}
+
+    class _CaptureLLM:
+        async def ainvoke(self, messages):
+            captured["system"] = messages[0]["content"]
+
+            class _Resp:
+                content = '{"answers": true, "data": {}}'
+
+            return _Resp()
+
+    with patch("app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _CaptureLLM()):
+        await _pending_gate(_base_state(
+            intent="record_transaction",
+            pending_question="退款对应哪笔支出？",
+            pending_options=[
+                {"label": "#279", "value": "#279"},
+                {"label": "#281", "value": "#281"},
+            ],
+            hitl_data={"type": "refund"},
+        ))
+
+    assert "快捷选项" in captured["system"]
+    assert "#279、#281" in captured["system"]
+
+
+async def test_gate_prompt_without_options_has_no_note():
+    from app.agent.graphs.classifier import _pending_gate
+
+    captured = {}
+
+    class _CaptureLLM:
+        async def ainvoke(self, messages):
+            captured["system"] = messages[0]["content"]
+
+            class _Resp:
+                content = '{"answers": true, "data": {}}'
+
+            return _Resp()
+
+    with patch("app.agent.graphs.classifier.get_text_llm", lambda temperature=0.0: _CaptureLLM()):
+        await _pending_gate(_base_state(
+            intent="record_transaction",
+            pending_question="这笔的金额是多少？",
+            hitl_data={"type": "expense"},
+        ))
+
+    assert "快捷选项" not in captured["system"]
+
+
 async def test_gate_true_thin_merges_here(monkeypatch):
     """Thin pending intent: the gate itself outputs the merged data."""
     from app.agent.graphs import classifier

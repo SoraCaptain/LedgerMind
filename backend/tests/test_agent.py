@@ -208,6 +208,78 @@ class TestAgentHITL:
         assert result.get("intent") != "create_ledger"
 
 
+class TestUpdateEmptyUpdates:
+    """A misrouted refund-pick "#279" can land here with updates={} — the
+    zero-field PUT would report ✅ and mask the misroute. Empty updates must
+    ask which field instead."""
+
+    async def test_empty_updates_asks_which_field(self):
+        from app.agent.graphs.ledger_graph import update_or_delete_node
+
+        result = await update_or_delete_node(_base_state(
+            intent="update_or_delete_transaction",
+            preliminary_data={"action": "update", "tx_id": 279, "updates": {}},
+        ))
+        assert "已更新" not in result.get("reply", "")
+        assert result["pending_interrupt_reason"].startswith("要改交易 #279 的哪一项？")
+        # tx_id parks with the pending so the follow-up resumes with it
+        assert result["preliminary_data"] == {"action": "update", "tx_id": 279}
+        assert result["intent"] == "update_or_delete_transaction"
+
+    async def test_all_null_updates_count_as_empty(self):
+        from app.agent.graphs.ledger_graph import update_or_delete_node
+
+        result = await update_or_delete_node(_base_state(
+            intent="update_or_delete_transaction",
+            preliminary_data={"action": "update", "tx_id": 279,
+                              "updates": {"title": None, "category": ""}},
+        ))
+        assert "pending_interrupt_reason" in result
+        assert "已更新" not in result.get("reply", "")
+
+    async def test_empty_updates_ask_caps_at_two_rounds(self):
+        """After two parked asks (asked_count reaches 2) a still-empty round
+        gets a terminal how-to, not another question — mirrors the refund
+        re-ask cap."""
+        from app.agent.graphs.ledger_graph import update_or_delete_node
+
+        result = await update_or_delete_node(_base_state(
+            intent="update_or_delete_transaction", asked_count=2,
+            preliminary_data={"action": "update", "tx_id": 279, "updates": {}},
+        ))
+        assert "pending_interrupt_reason" not in result
+        assert result["reply"].startswith("请直接说明要改交易 #279 的哪一项")
+
+    async def test_nondict_updates_treated_as_empty(self):
+        """A malformed non-dict updates payload asks instead of crashing on
+        .values() / ** later."""
+        from app.agent.graphs.ledger_graph import update_or_delete_node
+
+        result = await update_or_delete_node(_base_state(
+            intent="update_or_delete_transaction",
+            preliminary_data={"action": "update", "tx_id": 279, "updates": ["金额"]},
+        ))
+        assert result["pending_interrupt_reason"].startswith("要改交易 #279 的哪一项？")
+
+    async def test_nonempty_updates_still_update(self, monkeypatch):
+        from app.agent.graphs.ledger_graph import update_or_delete_node
+
+        class _Tool:
+            def invoke(self, args):
+                assert args["tx_id"] == 279 and args["title"] == "午餐"
+                assert args["user_id"] == 1  # identity rides last, unbeatable
+                return '{"ok": true}'
+
+        import app.agent.graphs.nodes.transactions as txn_nodes
+        monkeypatch.setattr(txn_nodes, "update_transaction", _Tool())
+        result = await update_or_delete_node(_base_state(
+            intent="update_or_delete_transaction",
+            preliminary_data={"action": "update", "tx_id": 279,
+                              "updates": {"title": "午餐"}},
+        ))
+        assert result["reply"] == "✅ 已更新交易 #279"
+
+
 class TestBudgetAdviceReply:
     """Regression: budget_advice must end with a concrete, copy-pasteable
     「设置预算 ...」 command (no literal '...' placeholder) and must not crash

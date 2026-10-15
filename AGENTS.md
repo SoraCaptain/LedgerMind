@@ -46,7 +46,7 @@ CSV/XLSX exports (WeChat bills, other apps' ledgers — tuantuan etc.) route to 
 - Supported flows: missing `amount`, missing `account`, currency mismatch (3-choice with rate confirm), `create_ledger`/`create_account` missing name/currency
 - Clarify questions can carry quick options (`interrupt_payload.options` → `ChatResponse.options` → 前端按钮)：账户选项按分类内使用频次 Top-3，按钮点击 = 把 value 当普通文本发送，打字路径不变
 - 旁路请求（P2a）：对账/导入 pending 存活期间来的无关请求不再丢进度——一问一答的当场重挂 walk（⏳ 尾注）；自带 HITL 的（如合并账户）挂起 walk（`_suspended` 单槽，2h TTL，⏸️ 前注），办完自动恢复（✅ 尾注）。classifier 的 parse_statement 零 LLM 直通旁路仅限语法形状回复（`_statement_answer_shaped`），散文走 gate
-- Resume 关联性：pending gate（classifier 内的独立小 LLM 调用）判定本条是否回答追问——是则按挂起意图续走（瘦意图在 gate 内合并字段，肥意图由 extractor 合并），无关消息落回全新分类且 `answers_pending=false` 使各合并点丢弃 hitl_data；TTL 内外均不劫持
+- Resume 关联性：pending gate（classifier 内的独立小 LLM 调用）判定本条是否回答追问——是则按挂起意图续走（瘦意图在 gate 内合并字段，肥意图由 extractor 合并），无关消息落回全新分类且 `answers_pending=false` 使各合并点丢弃 hitl_data；TTL 内外均不劫持。零 LLM 确定性恢复：菜单答案（_MENU_ANSWERS）、switch_ledger 选择轮、refund_pick 轮的 `^#\d+$`；追问的 options 值随 pending 持久化（state.pending_options）注入 gate prompt，等于某选项值即算回答
 
 ### 新增 agent 能力的落点判定（classifier 已瘦身，别再喂胖它）
 

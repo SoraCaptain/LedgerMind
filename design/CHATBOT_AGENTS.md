@@ -5,7 +5,8 @@
    │   ├─ 仅 PDF 无文本 ───────────→ parse_statement
    │   ├─ pending + parse_statement 追问中（序号/密码/改A…）→ 原路回流
    │   ├─ pending + 菜单答案（①②③/1/yes/取消…）→ 原路回流
-   │   └─ pending + 账本名（switch 选择轮）────→ 原路回流
+   │   ├─ pending + 账本名（switch 选择轮）────→ 原路回流
+   │   └─ pending + 退款候选轮 #id（refund_pick）→ 原路回流
    │
    ├─ L1 前门 router ── classifier.py INTENT_PROMPT（11 意图，无任何槽位）
    │   ├─ record_transaction      记账（支/收/转/补记）
@@ -71,7 +72,8 @@ LedgerMind Agent
        │   ├── 仅 PDF、无文本 ──────────────────────→ parse_statement
        │   ├── 对账追问进行中（序号/密码/改A…）────→ 回流 parse_statement 节点
        │   ├── 追问 + 菜单答案（①②③/1/yes/取消…）─→ 回流发问节点
-       │   └── 追问 + 账本名（切账本选择轮）───────→ 回流记账节点
+       │   ├── 追问 + 账本名（切账本选择轮）───────→ 回流记账节点
+       │   └── 追问 + 退款候选轮 #id（refund_pick）→ 回流记账节点
        │
        ├── L1 前门路由 INTENT_PROMPT 【11 意图 · 无槽位】
        │   ├── record_transaction …………… 记一笔（支/收/转/补记）
@@ -87,7 +89,7 @@ LedgerMind Agent
        │   └── help ……………………………… 闲聊/无关兜底
        │                                        │
        ├── L2 专职小调用（每类一个聚焦 prompt）◀──┘
-       │   ├── pending gate（pending 窗口时最先跑）
+       │   ├── pending gate（pending 窗口时最先跑；选项值随 pending 入 state，注进 gate prompt——等于某选项值/明确选某项算回答）
        │   │   ├── 判定=回答 → 按挂起意图续走
        │   │   │   ├── 瘦意图 → gate 内合并字段
        │   │   │   └── 肥意图 → 交 extractor 合并

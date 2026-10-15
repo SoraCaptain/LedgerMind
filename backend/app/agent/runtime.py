@@ -89,13 +89,18 @@ class LedgerGraphRuntime:
         finally:
             db.close()
 
-    def _set_pending(self, uid: str, state: dict, step: str, question: str):
+    def _set_pending(self, uid: str, state: dict, step: str, question: str,
+                     options: list | None = None):
         # a NEW import pending supersedes any parked walk — resurrecting the
         # old one later would replay chunks the new import already recorded
         if step == "parse_statement":
             self._suspended.pop(uid, None)
         self._pending[uid] = {
             "state": state, "step": step, "question": question,
+            # the options shown with the question — the resume injects them
+            # into the graph state so the pending gate can see its own
+            # suggested values (bare "#279" otherwise looks unanswerable)
+            "options": options or [],
             "ts": time.monotonic(),
         }
 
@@ -130,6 +135,7 @@ class LedgerGraphRuntime:
             "state": pending.get("state") or {},
             "step": pending.get("step", ""),
             "question": pending.get("question", ""),
+            "options": pending.get("options") or [],
             "ts": time.monotonic(),
             "desc": self._walk_desc(pending.get("state") or {}),
         }
@@ -153,6 +159,7 @@ class LedgerGraphRuntime:
             self._pending[uid] = {
                 "state": {}, "step": "category_correction",
                 "question": result.get("reply", ""),
+                "options": [],
                 "tx_id": hint["tx_id"], "ts": time.monotonic(),
             }
 
@@ -258,7 +265,8 @@ class LedgerGraphRuntime:
         if restored is not None:
             self._set_pending(uid, restored["state"],
                               restored.get("step", "parse_statement"),
-                              restored.get("question", ""))
+                              restored.get("question", ""),
+                              restored.get("options"))
             return (f"\n\n✅ 已回到对账（{restored['desc']}），"
                     "回「继续」接着走。")
         if parked:
@@ -282,6 +290,7 @@ class LedgerGraphRuntime:
         # Preserve the question + extracted fields: the classifier overwrites
         # preliminary_data on resume, so the merge source must live elsewhere.
         saved["pending_question"] = pending.get("question") or ""
+        saved["pending_options"] = pending.get("options") or []
         saved["hitl_data"] = saved.get("preliminary_data") or {}
 
         # Re-run graph with saved state for all interrupt types (including create_ledger)
@@ -308,7 +317,8 @@ class LedgerGraphRuntime:
                 saved_state = self._build_saved_state(ctx, result, base)
                 reply = suspend_note + result.get("pending_interrupt_reason", "请提供更多信息。")
                 options = (result.get("interrupt_payload") or {}).get("options")
-                self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply)
+                self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply,
+                                  options)
             else:
                 reply = result.get("reply", "完成。")
                 # the correction window and the walk re-arm both want the
@@ -324,7 +334,8 @@ class LedgerGraphRuntime:
                     # abandoned clarify must not resurface on its own).
                     self._set_pending(ctx.uid, pending["state"],
                                       pending.get("step", "parse_statement"),
-                                      pending.get("question", ""))
+                                      pending.get("question", ""),
+                                      pending.get("options"))
                     reply += (f"\n\n⏳ 对账还在进行（{self._walk_desc(pending['state'])}）"
                               "——回「继续」接着走。")
                 else:
@@ -361,7 +372,8 @@ class LedgerGraphRuntime:
                     "current_ledger_name": result.get("current_ledger_name")}
             saved_state = self._build_saved_state(ctx, result, base)
             reply = result.get("pending_interrupt_reason", "请提供更多信息。")
-            self._set_pending(ctx.uid, saved_state, intent or "create_ledger", reply)
+            self._set_pending(ctx.uid, saved_state, intent or "create_ledger", reply,
+                              (result.get("interrupt_payload") or {}).get("options"))
             ctx.mem.add_assistant_message(reply)
             ctx.persist("assistant", reply, intent=intent)
             return self._assistant_envelope(
@@ -415,7 +427,8 @@ class LedgerGraphRuntime:
                 # Not a real langgraph interrupt — just a dict we set in the node
                 saved_state = self._build_saved_state(ctx, result, initial_state)
                 reply = result.get("pending_interrupt_reason", "请提供更多信息。")
-                self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply)
+                self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply,
+                                  (result.get("interrupt_payload") or {}).get("options"))
             else:
                 reply = result.get("reply", "完成。")
                 self._maybe_set_correction_pending(ctx.uid, result)

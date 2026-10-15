@@ -388,6 +388,27 @@ class _FakeLLM:
         return _Resp()
 
 
+class _HostileGateLLM:
+    """Mimics the failure chain: the pending gate answers false on a
+    bare #id (it can't see the option values it offered), and the router
+    then classifies the bare #id as update_or_delete with high confidence.
+    Router payloads are consumed one per router call."""
+
+    def __init__(self, router_payloads: list[str]):
+        self.router_payloads = router_payloads
+
+    async def ainvoke(self, messages):
+        system = messages[0]["content"]
+
+        class _Resp:
+            content = (
+                '{"answers": false, "intent": "update_or_delete_transaction", "data": {}}'
+                if "追问应答判定模块" in system else self.router_payloads.pop(0)
+            )
+
+        return _Resp()
+
+
 class TestAgentRefund:
     """Seeds via its own committed session — the runtime's sessions
     close-and-rollback the shared StaticPool connection, so db/client-fixture
@@ -516,6 +537,110 @@ class TestAgentRefund:
             rt._pending.pop(str(TEST_USER_ID), None)
             self._cleanup(acc1)
             self._cleanup(acc2)
+
+    async def test_pick_option_value_survives_hostile_gate(self, monkeypatch):
+        """Clicking a refund candidate button sends "#279" as plain text;
+        if the pending gate judged it unrelated (answers=false), the router
+        would reroute it to update_or_delete, which no-op'd an empty update
+        and reported ✅. With a hostile gate+router, the option-value #id
+        must still resume and record."""
+        acc1, tx1 = self._seed_expense("AgentRefundH1", amount=100.0)
+        acc2, tx2 = self._seed_expense("AgentRefundH2", amount=120.0)
+        rt = await self._runtime()
+        record_data = {
+            "type": "refund", "amount": 97, "currency": "CNY",
+            "original_ref": "amazon", "account": "", "category": "",
+        }
+        hostile_update = json.dumps({
+            "intent": "update_or_delete_transaction", "confidence": 0.9,
+            "data": {"action": "update", "tx_id": tx1, "updates": {}},
+        })
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _HostileGateLLM([
+                json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                            "data": record_data}),
+                hostile_update,   # would only fire WITHOUT the fix
+            ]),
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(record_data)),
+        )
+        try:
+            r1 = await rt.chat(text="亚马逊那笔退款97", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("退款对应哪笔支出？")
+            values = [o["value"] for o in r1["options"]]
+            assert f"#{tx1}" in values and f"#{tx2}" in values
+            # the options ride along with the pending state (gate visibility)
+            pending = rt._pending[str(TEST_USER_ID)]
+            assert f"#{tx1}" in [o["value"] for o in pending["options"]]
+
+            # the button click — hostile gate says false, hostile router
+            # says update_or_delete; both must never be consulted
+            r2 = await rt.chat(text=f"#{tx1}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录退款 97")
+            assert f"冲减「Amazon 订单」(#{tx1})" in r2["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                refund = s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == tx1).one()
+                assert refund.type == "refund"
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc1)
+            self._cleanup(acc2)
+
+    async def test_reask_round_bare_id_survives_hostile_gate(self, monkeypatch):
+        """The zero-candidate re-ask（「回复序号（如 #12）」）carries NO
+        options — only the refund_pick #id shape rule rescues its "#12"
+        answer from the hostile gate."""
+        acc_id, tx_id = self._seed_expense("AgentRefundR", amount=100.0)
+        rt = await self._runtime()
+        record_data = {
+            "type": "refund", "amount": 33, "currency": "CNY",
+            "original_ref": "不存在商店", "account": "", "category": "",
+        }
+        hostile_update = json.dumps({
+            "intent": "update_or_delete_transaction", "confidence": 0.9,
+            "data": {"action": "update", "tx_id": tx_id, "updates": {}},
+        })
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _HostileGateLLM([
+                json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                            "data": record_data}),
+                hostile_update,
+            ]),
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(record_data)),
+        )
+        try:
+            r1 = await rt.chat(text="不存在商店退款33", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("没找到匹配的原支出")
+            # re-ask round offers no buttons — the pending options are empty
+            assert rt._pending[str(TEST_USER_ID)]["options"] == []
+
+            r2 = await rt.chat(text=f"#{tx_id}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录退款 33")
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                refund = s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == tx_id).one()
+                assert float(refund.original_amount) == 33.0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
 
     async def test_zero_candidate_asks_for_reference(self, monkeypatch):
         acc_id, _ = self._seed_expense("AgentRefundZ", amount=100.0)
