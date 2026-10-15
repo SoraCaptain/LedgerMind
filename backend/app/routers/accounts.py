@@ -12,10 +12,11 @@ from app.models.balance_adjustment import BalanceAdjustment
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.account import (
-    AccountCreate, AccountMergeRequest, AccountRead, AccountReorder, AccountUpdate,
+    AccountCreate, AccountMergeRequest, AccountRead, AccountReorder, AccountSummary,
+    AccountUpdate,
 )
 from app.schemas.balance_adjustment import BalanceAdjustmentCreate, BalanceAdjustmentRead
-from app.services.account_balance import record_balance_adjustment
+from app.services.account_balance import account_flow_summary, record_balance_adjustment
 from app.services.account_currency import cascade_account_currency
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -102,6 +103,22 @@ def get_account(account_id: int, user: User = Depends(get_current_user), db: Ses
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     return account
+
+
+@router.get("/{account_id}/summary", response_model=AccountSummary)
+def get_account_summary(
+    account_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """Total income / total expense of an account in its own currency.
+
+    A needed exchange rate that cannot be fetched → 503."""
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == user.id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    try:
+        return account_flow_summary(db, account)
+    except ValueError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
 
 @router.put("/{account_id}", response_model=AccountRead)

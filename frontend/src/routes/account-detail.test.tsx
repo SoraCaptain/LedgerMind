@@ -43,11 +43,16 @@ beforeEach(() => {
     if (url === '/accounts/1') {
       return { id: 1, name: 'Alipay', type: 'alipay', default_currency: 'HKD', number: null, off_book: false };
     }
+    if (url === '/accounts/1/summary') {
+      return { currency: 'HKD', total_income: 50, total_expense: 350 };
+    }
     if (url === '/accounts/') return [{ id: 1, name: 'Alipay', default_currency: 'HKD' }];
     if (url === '/reports/balance') return [];
     if (url.startsWith('/transactions/')) {
       return [
-        { id: 10, type: 'expense', account_id: 1, original_amount: 30, currency: 'HKD', base_amount: 30, base_currency: 'HKD', category_id: null, title: '午餐', txn_date: '2026-10-14T02:00:00', created_at: '2026-10-14T02:00:00' },
+        // TWD-ledger txn on an HKD account — the old client-side sum would
+        // label totals with this row's base_currency (TWD)
+        { id: 10, type: 'expense', account_id: 1, original_amount: 30, currency: 'HKD', base_amount: 123, base_currency: 'TWD', category_id: null, title: '午餐', txn_date: '2026-10-14T02:00:00', created_at: '2026-10-14T02:00:00' },
       ];
     }
     if (url === '/categories/') return [];
@@ -73,5 +78,23 @@ describe('AccountDetail table layout stability', () => {
     act(() => setLang('en'));
     expect(ths()[2]).toBe('Amount'); // re-rendered under the new language
     expect(colWidths()).toEqual(before); // declared layout untouched
+  });
+});
+
+describe('AccountDetail summary cards', () => {
+  /** Regression: totals were summed client-side from base_amount (ledger
+   * currency) and labeled with the first row's base_currency — an HKD account
+   * with TWD-ledger txns showed TWD totals. They now come from
+   * /accounts/:id/summary in the account's own currency. */
+  it('shows income/expense totals in the account currency from the summary endpoint', async () => {
+    renderPage();
+    await screen.findAllByText('午餐');
+
+    const totalInCard = screen.getByText(/总收入/).closest('div')!;
+    expect(totalInCard).toHaveTextContent('(HKD)');
+    expect(totalInCard).toHaveTextContent('50.00 HKD');
+    const totalOutCard = screen.getByText(/总支出/).closest('div')!;
+    expect(totalOutCard).toHaveTextContent('(HKD)');
+    expect(totalOutCard).toHaveTextContent('350.00 HKD');
   });
 });

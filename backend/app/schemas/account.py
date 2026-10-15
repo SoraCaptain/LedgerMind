@@ -95,6 +95,14 @@ class AccountReorder(BaseModel):
     account_ids: List[int] = []
 
 
+class AccountSummary(BaseModel):
+    """Income/expense totals of one account, in the account's own currency."""
+
+    currency: str
+    total_income: Decimal
+    total_expense: Decimal
+
+
 class AccountRead(AccountBase):
     id: int
     sort_order: Optional[int] = None

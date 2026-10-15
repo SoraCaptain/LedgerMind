@@ -24,6 +24,14 @@ type BalanceRow = {
   balance_currency?: string;
 };
 
+// Income/expense totals in the account's own currency (server-side conversion —
+// txns may sit in ledgers whose base currency differs from the account's)
+type AccountSummary = {
+  currency: string;
+  total_income: number | string;
+  total_expense: number | string;
+};
+
 type Tx = {
   id: number;
   type: 'expense' | 'income' | 'transfer' | 'adjustment';
@@ -100,6 +108,13 @@ export function AccountDetail() {
     enabled: Number.isFinite(accountId),
   });
 
+  const { data: summary } = useQuery<AccountSummary>({
+    queryKey: ['account-summary', accountId],
+    queryFn: () => api.get<AccountSummary>(`/accounts/${accountId}/summary`),
+    enabled: Number.isFinite(accountId),
+  });
+  const summaryCurrency = summary?.currency ?? account?.default_currency;
+
   const { data: categories } = useQuery<any[]>({
     queryKey: ['categories'],
     queryFn: () => api.get('/categories/'),
@@ -118,6 +133,7 @@ export function AccountDetail() {
   const refreshTx = () => {
     qc.invalidateQueries({ queryKey: ['txs'] });
     qc.invalidateQueries({ queryKey: ['balances'] });
+    qc.invalidateQueries({ queryKey: ['account-summary'] });
     qc.invalidateQueries({ queryKey: ['account', accountId] });
   };
 
@@ -163,16 +179,6 @@ export function AccountDetail() {
   });
 
   const list = txs ?? [];
-  // Income / expense totals in base currency (transfers excluded — they net to zero across accounts)
-  let totalIn = 0;
-  let totalOut = 0;
-  for (const t of list) {
-    const base = toNumber(t.base_amount);
-    if (base === null) continue;
-    if (t.type === 'income') totalIn += base;
-    else if (t.type === 'expense') totalOut += base;
-  }
-  const baseCurrency = list[0]?.base_currency ?? balanceCurrency;
 
   if (accountError) {
     return (
@@ -266,12 +272,12 @@ export function AccountDetail() {
           </p>
         </div>
         <div className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-          <p className="text-sm text-gray-400">{tr('acctd.totalIn')} {baseCurrency ? `(${baseCurrency})` : ''}</p>
-          <p className="text-2xl font-bold text-green-400">{totalIn.toLocaleString()}</p>
+          <p className="text-sm text-gray-400">{tr('acctd.totalIn')} {summaryCurrency ? `(${summaryCurrency})` : ''}</p>
+          <p className="text-2xl font-bold text-green-400">{summary ? formatAmount(toNumber(summary.total_income) ?? 0, summary.currency) : '—'}</p>
         </div>
         <div className="bg-surface-light border border-border rounded-lg p-4 w-fit min-w-[10rem]">
-          <p className="text-sm text-gray-400">{tr('acctd.totalOut')} {baseCurrency ? `(${baseCurrency})` : ''}</p>
-          <p className="text-2xl font-bold text-red-400">{totalOut.toLocaleString()}</p>
+          <p className="text-sm text-gray-400">{tr('acctd.totalOut')} {summaryCurrency ? `(${summaryCurrency})` : ''}</p>
+          <p className="text-2xl font-bold text-red-400">{summary ? formatAmount(toNumber(summary.total_expense) ?? 0, summary.currency) : '—'}</p>
         </div>
       </div>
 

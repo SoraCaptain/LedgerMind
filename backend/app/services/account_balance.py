@@ -120,15 +120,35 @@ def record_balance_adjustment(
     }
 
 
+def _converted_to_account_currency(
+    txn: Transaction, account_currency: str, rate_cache: dict[str, Decimal | None]
+) -> Decimal:
+    """Txn amount in ``account_currency``: the recorded side whose currency
+    matches, else ``base_amount`` converted with a live (1h-cached) rate.
+    Raises ``ValueError`` when that rate cannot be fetched."""
+    if txn.currency and txn.currency.upper() == account_currency:
+        return txn.original_amount
+    if txn.base_currency and txn.base_currency.upper() == account_currency:
+        return txn.base_amount
+    base = txn.base_currency.upper()
+    if base not in rate_cache:
+        fetched = get_rate(base, account_currency)
+        rate_cache[base] = Decimal(str(fetched)) if fetched is not None else None
+    rate = rate_cache[base]
+    if rate is None:
+        raise ValueError(
+            f"Cannot fetch exchange rate {base}→{account_currency} "
+            "needed to compute this account's amount"
+        )
+    return (txn.base_amount * rate).quantize(Decimal("0.0001"))
+
+
 def transaction_flows(db: Session, account: Account, ledger_id: int | None = None) -> Decimal:
     """Net transaction flow for an account, in the **account's own currency**.
 
     income − expense + transfer_in − transfer_out + adjustment. Each txn
-    contributes an amount converted to ``account.default_currency``:
-    ``original_amount`` when the txn currency matches the account currency,
-    ``base_amount`` when its ledger (base) currency matches, otherwise
-    ``base_amount`` converted with a live (1h-cached) rate — raises
-    ``ValueError`` when that rate cannot be fetched. Mixing in the ledger
+    contributes an amount converted to ``account.default_currency``
+    (:func:`_converted_to_account_currency`). Mixing in the ledger
     currency instead would silently corrupt cross-currency account balances
     (a JPY account in a CNY ledger must not subtract CNY ``base_amount``
     numerals from a JPY balance).
@@ -142,21 +162,7 @@ def transaction_flows(db: Session, account: Account, ledger_id: int | None = Non
     rate_cache: dict[str, Decimal | None] = {}
 
     def _in_account_currency(txn: Transaction) -> Decimal:
-        if txn.currency and txn.currency.upper() == account_currency:
-            return txn.original_amount
-        if txn.base_currency and txn.base_currency.upper() == account_currency:
-            return txn.base_amount
-        base = txn.base_currency.upper()
-        if base not in rate_cache:
-            fetched = get_rate(base, account_currency)
-            rate_cache[base] = Decimal(str(fetched)) if fetched is not None else None
-        rate = rate_cache[base]
-        if rate is None:
-            raise ValueError(
-                f"Cannot fetch exchange rate {base}→{account_currency} "
-                "needed to compute this account's balance"
-            )
-        return (txn.base_amount * rate).quantize(Decimal("0.0001"))
+        return _converted_to_account_currency(txn, account_currency, rate_cache)
 
     q = db.query(Transaction).filter(
         (Transaction.account_id == account.id) | (Transaction.to_account_id == account.id)
@@ -186,6 +192,48 @@ def transaction_flows(db: Session, account: Account, ledger_id: int | None = Non
             # exact recorded destination amount when present, else converted
             flows += txn.to_amount if txn.to_amount is not None else _in_account_currency(txn)
     return flows
+
+
+def account_flow_summary(db: Session, account: Account) -> dict:
+    """Total income / total expense of an account, in the account's own currency.
+
+    Same per-txn conversion as :func:`transaction_flows` — summing raw
+    ``base_amount`` would add numerals of different ledger currencies
+    together. Membership mirrors the stats口径 (AGENTS.md): income →
+    total_income; expense → total_expense; refunds are never income and
+    deduct from total_expense. Transfers and adjustments are not part of
+    these totals; off_book txns are included (account-centric view, like
+    the balance). Raises ``ValueError`` when a needed exchange rate cannot
+    be fetched.
+    """
+    account_currency = (account.default_currency or settings.BASE_CURRENCY).upper()
+    rate_cache: dict[str, Decimal | None] = {}
+    total_income = Decimal("0")
+    total_expense = Decimal("0")
+    txns = (
+        db.query(Transaction)
+        .filter(
+            Transaction.user_id == account.user_id,
+            Transaction.account_id == account.id,
+            Transaction.type.in_(
+                [TransactionType.income, TransactionType.expense, TransactionType.refund]
+            ),
+        )
+        .all()
+    )
+    for txn in txns:
+        amount = _converted_to_account_currency(txn, account_currency, rate_cache)
+        if txn.type == TransactionType.income:
+            total_income += amount
+        elif txn.type == TransactionType.refund:
+            total_expense -= amount
+        else:
+            total_expense += amount
+    return {
+        "currency": account_currency,
+        "total_income": total_income.quantize(Decimal("0.01")),
+        "total_expense": total_expense.quantize(Decimal("0.01")),
+    }
 
 
 def current_balance(db: Session, account: Account, ledger_id: int | None = None) -> Decimal:
