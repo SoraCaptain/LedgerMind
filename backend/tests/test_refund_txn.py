@@ -392,17 +392,22 @@ class _HostileGateLLM:
     """Mimics the failure chain: the pending gate answers false on a
     bare #id (it can't see the option values it offered), and the router
     then classifies the bare #id as update_or_delete with high confidence.
-    Router payloads are consumed one per router call."""
+    Router payloads are consumed one per router call; gate_payload lets a
+    test flip the gate's verdict (the #974 shape: a true gate whose
+    extractor still flips type back to expense)."""
 
-    def __init__(self, router_payloads: list[str]):
+    def __init__(self, router_payloads: list[str], gate_payload: str | None = None):
         self.router_payloads = router_payloads
+        self.gate_payload = gate_payload or (
+            '{"answers": false, "intent": "update_or_delete_transaction", "data": {}}'
+        )
 
     async def ainvoke(self, messages):
         system = messages[0]["content"]
 
         class _Resp:
             content = (
-                '{"answers": false, "intent": "update_or_delete_transaction", "data": {}}'
+                self.gate_payload
                 if "追问应答判定模块" in system else self.router_payloads.pop(0)
             )
 
@@ -642,6 +647,115 @@ class TestAgentRefund:
             rt._pending.pop(str(TEST_USER_ID), None)
             self._cleanup(acc_id)
 
+    async def test_prose_answer_keeps_refund_type(self, monkeypatch):
+        """Regression (prod #974): answering the which-expense re-ask with a
+        prose description (no 退款 word) re-ran the record extractor, which
+        read it as a NEW expense — type flipped back, amount/account came
+        from the parked hitl fields, and a duplicate expense #280 was
+        recorded instead of resuming the refund. A live refund round pins
+        type=refund."""
+        acc_id, tx_id = self._seed_expense("AgentRefundP", amount=100.0,
+                                           merchant="trip.com", title="台中到台北")
+        rt = await self._runtime()
+        # 33 is far from 100: round 1 finds no candidate and re-asks —
+        # the parked refund fields (amount 33) are what the old bug
+        # recycled into the duplicate expense
+        record_data = {
+            "type": "refund", "amount": 33, "currency": "CNY",
+            "original_ref": "不存在商店", "account": "", "category": "",
+        }
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _HostileGateLLM(
+                [json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                             "data": record_data})],
+                gate_payload='{"answers": true, "intent": "record_transaction", "data": {}}',
+            ),
+        )
+        # round-2 extractor: the bare prose reads as a fresh expense — the
+        # type flip that produced the duplicate #280
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(
+                {"type": "expense", "original_ref": "trip.com 台中到台北"})),
+        )
+        try:
+            r1 = await rt.chat(text="不存在商店退款33", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("没找到匹配的原支出")
+
+            r2 = await rt.chat(text="trip.com 台中到台北 10.8", user_id=TEST_USER_ID)
+            # the refund flow resumed: unique trip.com hit → confirm round,
+            # NOT a recorded duplicate expense
+            assert r2["reply"].startswith("退款冲减这笔支出？"), r2["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                assert s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "expense").count() == 1
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_unrelated_message_during_refund_pending_records_normally(self, monkeypatch):
+        """The type pin's escape hatch: an unrelated message during a live
+        refund round (gate answers=false) drops hitl_data and records the
+        NEW expense untouched — the pin must not leak into it."""
+        acc_id, tx_id = self._seed_expense("AgentRefundG", amount=100.0)
+        rt = await self._runtime()
+        refund_data = {
+            "type": "refund", "amount": 33, "currency": "CNY",
+            "original_ref": "不存在商店", "account": "", "category": "",
+        }
+        expense_data = {
+            "type": "expense", "amount": 30, "currency": "CNY",
+            "title": "午餐", "account": "AgentRefundG", "category": "",
+        }
+        # ONE shared instance — the lambda would otherwise hand every call a
+        # fresh payload list and round 2 would replay payload #1
+        hostile = _HostileGateLLM(
+            [json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                         "data": refund_data}),
+             json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                         "data": expense_data})],
+            # round 2: the gate correctly says the message is unrelated
+            gate_payload='{"answers": false, "intent": "record_transaction", "data": {}}',
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: hostile,
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(expense_data)),
+        )
+        try:
+            r1 = await rt.chat(text="不存在商店退款33", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("没找到匹配的原支出")
+
+            r2 = await rt.chat(text="记一笔午餐 30", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 expense"), r2["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                # the new expense landed; no refund was recorded
+                lunch = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id, Transaction.title == "午餐",
+                ).one()
+                assert lunch.type == "expense" and float(lunch.original_amount) == 30.0
+                assert s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == tx_id).count() == 0
+            finally:
+                s.close()
+            # cleanup covers the seeded + the new expense rows (same account)
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
     async def test_zero_candidate_asks_for_reference(self, monkeypatch):
         acc_id, _ = self._seed_expense("AgentRefundZ", amount=100.0)
         rt = await self._runtime()
@@ -848,6 +962,35 @@ class TestAgentRefund:
         finally:
             rt._pending.pop(str(TEST_USER_ID), None)
             self._cleanup(acc_id)
+
+    def test_candidate_scoring_cross_currency_via_base(self, db, client, monkeypatch):
+        """Regression (prod 970/972): the original is TWD while the refund
+        states another currency — same-currency compare misses (t.currency ≠
+        refund's) and the ledger-default path scored 0 too. The refund must
+        reach base_amount: directly when stated in the ledger currency,
+        converted (≈, cached rate) when stated in a foreign one."""
+        from app.services import refunds as refunds_svc
+        from app.services.refunds import search_refund_candidates
+
+        acc = _account_via_api(client, "RefundCrossAcc")
+        _expense_via_api(client, acc["id"], amount=1140.96, currency="TWD",
+                         exchange_rate=0.2438, title="台中到台北")  # base ≈ 278.18
+
+        # stated in the LEDGER currency vs a TWD original: direct base compare
+        hits = search_refund_candidates(db, TEST_USER_ID, 1, "", Decimal("278.18"), "CNY")
+        assert hits and hits[0].currency == "TWD"
+        assert float(hits[0].original_amount) == 1140.96
+
+        # stated foreign currency: converted to base at the live rate (≈) —
+        # 35.66 HKD only lands near the 278.18 base AFTER the ×7.8 conversion
+        monkeypatch.setattr(refunds_svc, "get_rate", lambda f, t, on_date=None: 7.8)
+        hits2 = search_refund_candidates(db, TEST_USER_ID, 1, "", Decimal("35.66"), "HKD")
+        assert hits2 and hits2[0].currency == "TWD"
+
+        # rate unavailable → no amount signal → never a wrong match
+        monkeypatch.setattr(refunds_svc, "get_rate", lambda f, t, on_date=None: None)
+        hits3 = search_refund_candidates(db, TEST_USER_ID, 1, "", Decimal("35.66"), "HKD")
+        assert hits3 == []
 
     def test_candidate_scoring_same_currency_original(self, db, client):
         """Regression (prod hit): a 340.97 HKD refund found nothing because

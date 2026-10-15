@@ -663,6 +663,19 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     # restore it before the missing-amount check can misfire
     if data.get("user_choice") == "transfer_side" and "side_amount" in data:
         data["amount"] = data.pop("side_amount")
+    # A live refund flow owns the pending: a prose answer to the which-expense
+    # round re-runs the record extractor, which reads the bare description
+    # (商户/日期, no 退款 word) as a NEW expense and flips type back —
+    # recording a duplicate expense with the parked amount instead of
+    # resuming the refund (prod: #280). While a refund round is being
+    # answered type stays refund; an unrelated message drops hitl_data via
+    # answers_pending=False and escapes the pin.
+    if (
+        state.get("pending_question")
+        and state.get("answers_pending") is not False
+        and (state.get("hitl_data") or {}).get("type") == "refund"
+    ):
+        data["type"] = "refund"
     ledger_currency = state.get("current_ledger_currency", "")
 
     # ── Missing field check ──

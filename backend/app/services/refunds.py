@@ -18,7 +18,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, aliased, joinedload
 
 from app.models.account import Account
+from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
+from app.services.exchange_rate import get_rate
 
 
 def resolve_refund_original(
@@ -159,14 +161,26 @@ def search_refund_candidates(
     substring / amount closeness, recency as tiebreaker. Amount closeness
     compares in the refund's OWN currency against original_amount when the
     candidate shares it (a 340.97 HKD refund must find a 351.99 HKD original
-    whose base is 1400 TWD — raw base vs amount would miss it); with no
-    stated currency both sides default to the ledger currency and base
-    amounts compare directly. No hard amount pre-filter — cross-currency
-    bases make it wrong, and the write path enforces the real cap anyway.
-    Zero-hit callers fall back to the HITL ask (a #id answer bypasses this
-    search entirely)."""
+    whose base is 1400 TWD — raw base vs amount would miss it); any other
+    stated currency converts to the ledger base at the live rate (≈) and
+    compares base_amount — cross-currency originals must stay visible (a
+    278.54 HKD refund against a 1140.96 TWD original scored 0 before; rate
+    unavailable → no amount signal, never a wrong one). With no stated
+    currency the refund is ledger-denominated and base amounts compare
+    directly. No hard amount pre-filter — cross-currency bases make it
+    wrong, and the write path enforces the real cap anyway. Zero-hit
+    callers fall back to the HITL ask (a #id answer bypasses this search
+    entirely)."""
     ref = (original_ref or "").strip().lower()
     refund_amt = float(refund_amount)
+    ledger = db.get(Ledger, ledger_id)
+    ledger_cur = ((ledger.currency if ledger else None) or "").upper()
+    refund_base = refund_amt   # unstated currency = ledger-denominated
+    if refund_currency and refund_currency.upper() != ledger_cur:
+        # a foreign-stated refund needs the ledger base for comparison; an
+        # unknown ledger currency leaves no comparable denomination
+        rate = get_rate(refund_currency, ledger_cur) if ledger_cur else None
+        refund_base = refund_amt * rate if rate is not None else None
     rows = (
         db.query(Transaction)
         .filter(
@@ -192,14 +206,17 @@ def search_refund_candidates(
                     score += 3.0 * ratio
             if title and (ref in title or title in ref):
                 score += 3.0
-        # amount signal only in comparable denominations
-        cmp_amt = None
+        # amount signal only in comparable denominations: same currency →
+        # original_amount vs the refund's own amount; else the refund
+        # converted to the ledger base vs base_amount — BOTH sides of the
+        # gap must be in the same denomination
+        cmp_amt = cmp_refund = None
         if refund_currency and (t.currency or "").upper() == refund_currency.upper():
-            cmp_amt = float(t.original_amount)
-        elif not refund_currency:
-            cmp_amt = float(t.base_amount)  # both sides ledger-denominated
-        if cmp_amt and refund_amt:
-            gap = abs(cmp_amt - refund_amt) / cmp_amt
+            cmp_amt, cmp_refund = float(t.original_amount), refund_amt
+        elif refund_base is not None:
+            cmp_amt, cmp_refund = float(t.base_amount), refund_base
+        if cmp_amt and cmp_refund:
+            gap = abs(cmp_amt - cmp_refund) / cmp_amt
             score += 1.5 if gap == 0 else (0.75 if gap <= 0.1 else 0.0)
         elif not ref:
             continue  # no reference text and no usable amount signal — noise
