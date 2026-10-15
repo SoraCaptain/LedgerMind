@@ -24,19 +24,24 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
 # Point uv cache to a writable location inside /app (ledger system user has no home dir)
 ENV UV_CACHE_DIR=/app/.uv-cache
 
-# Install Python deps via uv (layer cached until pyproject.toml / uv.lock changes)
-COPY pyproject.toml uv.lock* ./
+# /app itself writable by the runtime user (dir only — no tree walk), so the
+# venv and uv cache can be created in place as ledger below
+RUN chown ledger:ledger /app
+
+# Install Python deps via uv (layer cached until pyproject.toml / uv.lock changes).
+# Everything from here down runs as ledger, so the venv, uv cache, and source
+# are born owned by the runtime user — no chown -R re-copy of the whole tree
+COPY --chown=ledger:ledger pyproject.toml uv.lock* ./
+USER ledger
 RUN uv sync --frozen --no-dev --no-install-project
 
 # Copy application source
-COPY . .
+COPY --chown=ledger:ledger . .
 
 # Install the project itself (editable not needed in prod)
 RUN uv sync --frozen --no-dev
 
-# Own all files as the non-root user
-RUN chown -R ledger:ledger /app
-
+USER root
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
@@ -44,8 +49,9 @@ USER ledger
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+# Health check — 10s interval so `compose up --wait` sees healthy within one
+# probe; 30s start-period covers cold boot (alembic + imports) on weak boxes
+HEALTHCHECK --interval=10s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 
 EXPOSE 8000
