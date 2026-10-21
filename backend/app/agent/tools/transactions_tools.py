@@ -300,17 +300,25 @@ def update_transaction(
     merchant: str | None = None,
     notes: str | None = None,
     txn_date: str | None = None,
+    proxy_closed: bool | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     """Update fields on an existing transaction. Pass only the fields you want to change.
     txn_date is the actual occurrence time (ISO "YYYY-MM-DD" or full datetime), e.g. to fix
-    a transaction recorded with the wrong date. user_id is the server-side caller identity
+    a transaction recorded with the wrong date. proxy_closed (代购垫付认赔) is only
+    accepted on a proxy_out advance: true = close (shortfall restates into the advance
+    month's expense), false = reopen. user_id is the server-side caller identity
     (graph state) — a txn of another user is indistinguishable from a missing one."""
     db = _get_session()
     try:
         tx = db.get(Transaction, tx_id)
         if not tx or tx.user_id != user_id:
             return json.dumps({"error": f"Transaction {tx_id} not found"})
+
+        if proxy_closed is not None:
+            if (tx_type or tx.type) != "proxy_out":
+                return json.dumps({"error": "认赔（proxy_closed）只能在代购垫付上设置"})
+            tx.proxy_closed = bool(proxy_closed)
 
         if tx_type:
             tx.type = tx_type

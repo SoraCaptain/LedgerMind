@@ -367,9 +367,11 @@ _RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图�
 对话历史（供追问指代消解）：{history}
 {resume_context}
 把用户消息抽取为一笔交易，严格输出 JSON：
-{{"type":"expense|income|transfer|refund","amount":数字|null,"currency":"3位货币码|null","category":"","account":"","to_account":"仅转账填","to_amount":数字|null,"original_ref":"仅退款填：原支出引用（#序号/商户/标题/原价/大概日期）","title":"一句话摘要","merchant":"","notes":"","date":"YYYY-MM-DD|null"}}
+{{"type":"expense|income|transfer|refund|proxy_out|proxy_in","amount":数字|null,"currency":"3位货币码|null","category":"","account":"","to_account":"仅转账填","to_amount":数字|null,"original_ref":"仅退款填：原支出引用（#序号/商户/标题/原价/大概日期）","proxy_ref":"仅代购回款填：垫付交易引用（#序号/买的东西/商户/大概日期）","title":"一句话摘要","merchant":"","notes":"","date":"YYYY-MM-DD|null"}}
 规则：
 - type：退款/退货/退回/退了/冲正 → refund（绝不当 income）；amount = 实际退回到账金额（扣了手续费就是到手数）；account = 退款到账账户，未提则留空（默认退回原支付账户）；category 不填（自动沿用原支出）
+- type 代购：帮人垫钱买东西 → proxy_out（触发词：代购/垫付/垫了/代付/帮(朋友|他|她|同事)付/帮买，如「帮朋友垫付了100奶茶钱」）；对方把垫的钱还回来 → proxy_in（触发词：代购收/回款/把(钱|款)(转|给|还)我/垫付(的钱)?还我/报销给我，如「他把代购的钱105转我了」，绝不当 income）；「剩下的他不会给了/认赔/算我的」不是记新账，type 留空
+- proxy_ref：代购回款时用户提到的原垫付线索照抄（#12、奶茶那笔、上周帮他买球鞋的100）；用户没提且对话历史有明确所指可从历史填；都没有留空
 - original_ref：退款时用户提到的原支出线索照抄（#12、亚马逊那笔、3月5号 100 块那单）；用户没提且对话历史有明确所指（如刚查过那笔）可从历史填；都没有留空
 - currency 仅在用户明确提到货币时填：块/元→CNY，港币/港纸→HKD，日元→JPY，美元→USD，欧元→EUR，英镑→GBP。绝不能从对话历史、账本货币或追问选项里推断——哪怕历史出现过货币，仅当前这条用户消息里出现才算
 - to_amount：跨币种转账且用户明示到账金额时填到账侧数字（如「恒生转招行 58564.45HKD->50000RMB」→ amount=58564.45、currency=HKD、to_amount=50000）；同币种转账或未明示留 null
@@ -417,7 +419,8 @@ _UPDATE_DELETE = """你是交易修改/删除参数抽取模块。今天是 {tod
 规则：
 - 「第N笔」「那一笔」指上一条交易列表回复中的第 N 条：从该回复的 #编号 解析出交易 id 填 tx_id
 - 「#12」「交易12」→ tx_id=12
-- updates 只含用户明确要改的字段（title/amount/category/date/account 等），未提及的不填"""
+- updates 只含用户明确要改的字段（title/amount/category/date/account 等），未提及的不填
+- 代购垫付认赔：「剩下的X他不会给了/这笔认赔(关了)/差的部分算我的/当坏账」且指代某笔代购垫付 → updates 填 {{"proxy_closed": true}}；「重开/不认赔/又还了钱」→ {{"proxy_closed": false}}（只能在代购垫付上设，tx_id 指向它）"""
 
 _PROMPTS = {
     "record_transaction": _RECORD,

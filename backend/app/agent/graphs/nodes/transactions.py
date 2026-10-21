@@ -19,6 +19,8 @@ from app.agent.graphs.nodes.txn_flows import (
     _SIDE_FLOW_MARKERS,
     _currency_mismatch_flow,
     _currency_stated,
+    _proxy_close_flow,
+    _proxy_prepare,
     _refund_prepare,
     _transfer_sides_flow,
     _user_ledgers,
@@ -41,6 +43,11 @@ from app.services.refunds import (
     refund_legs,
     refunded_base_total,
     resolve_refund_original,
+)
+from app.services.proxy import (
+    ensure_proxy_income_category,
+    proxy_repayment_totals,
+    resolve_proxy_original,
 )
 from app.models.category import Category
 from app.models.ledger import Ledger
@@ -93,13 +100,15 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     # recording a duplicate expense with the parked amount instead of
     # resuming the refund (prod: #280). While a refund round is being
     # answered type stays refund; an unrelated message drops hitl_data via
-    # answers_pending=False and escapes the pin.
+    # answers_pending=False and escapes the pin. Proxy repayments pin the
+    # same way (the pick round's prose answer reads as income otherwise).
+    _pinned_type = (state.get("hitl_data") or {}).get("type")
     if (
         state.get("pending_question")
         and state.get("answers_pending") is not False
-        and (state.get("hitl_data") or {}).get("type") == "refund"
+        and _pinned_type in ("refund", "proxy_in")
     ):
-        data["type"] = "refund"
+        data["type"] = _pinned_type
     ledger_currency = state.get("current_ledger_currency", "")
 
     # ── Missing field check ──
@@ -123,6 +132,15 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if early is not None:
             return early
 
+    # ── Proxy repayment: resolve + confirm the advance (or run the lump
+    # settlement plan) before anything else. Account is not asked upfront —
+    # a single repayment defaults to the advance's rail, the settlement
+    # flow asks its own rail question. ──
+    if (data.get("type") or "expense") == "proxy_in":
+        early = _proxy_prepare(state, data)
+        if early is not None:
+            return early
+
     # captured before the ledger-default fill; the evidence check keeps a
     # history-inherited currency from counting as user-stated
     raw_currency = (data.get("currency") or "").strip()
@@ -133,7 +151,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     data["currency"] = currency.upper()
 
     account = data.get("account")
-    if not account and (data.get("type") or "expense") != "refund":
+    if not account and (data.get("type") or "expense") not in ("refund", "proxy_in"):
         return {
             "pending_interrupt_reason": "用哪个账户付款？（或直接输入其他账户）",
             "interrupt_payload": {"options": _account_options(state, data)},
@@ -153,13 +171,23 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     # A refund in the ORIGINAL's currency carries no independent rate
     # decision: it inherits the original's booking rate, so the booked net
     # equals the fee (no drift between legs) and no menu round is needed.
+    # A proxy repayment in the ADVANCE's currency likewise (PROXY §5.2).
+    _inherit_rate_of = None
     if (
         (data.get("type") or "expense") == "refund"
         and data.get("refund_target_currency")
         and currency.upper() == str(data["refund_target_currency"]).upper()
     ):
-        if data.get("refund_target_rate") is not None:
-            data["exchange_rate"] = data["refund_target_rate"]
+        _inherit_rate_of = "refund_target_rate"
+    elif (
+        (data.get("type") or "expense") == "proxy_in"
+        and data.get("proxy_target_currency")
+        and currency.upper() == str(data["proxy_target_currency"]).upper()
+    ):
+        _inherit_rate_of = "proxy_target_rate"
+    if _inherit_rate_of is not None:
+        if data.get(_inherit_rate_of) is not None:
+            data["exchange_rate"] = data[_inherit_rate_of]
     else:
         mismatch, ledger_currency = _currency_mismatch_flow(state, data, currency, ledger_currency)
         if mismatch is not None:
@@ -202,10 +230,29 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     "intent": "record_transaction",
                 }
 
+        proxy_advance = None
+        if tx_type == "proxy_in":
+            target_id = data.get("proxy_target_id")
+            if not target_id:
+                return {
+                    "reply": "代购回款缺少垫付链接，请重发（如「奶茶那笔回款 105」或「#12 回款 105」）。",
+                    "intent": "record_transaction",
+                }
+            try:
+                proxy_advance = resolve_proxy_original(db, state_user_id, int(target_id), ledger_id)
+            except HTTPException as exc:
+                return {
+                    "reply": f"❌ {exc.detail} 这笔回款没有记录。",
+                    "intent": "record_transaction",
+                }
+
         acc_name = data.get("account", "")
         if tx_type == "refund" and not acc_name:
             # money usually returns to the payer — the original's account
             account = refund_original.account
+        elif tx_type == "proxy_in" and not acc_name:
+            # the repayment usually rides the same rail the advance left on
+            account = proxy_advance.account
         else:
             account, acc_reason = _resolve_account(db, acc_name, state_user_id)
             if account is None:
@@ -319,12 +366,18 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         foreign_cur = cur if cur != ledger_currency else None
         foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
 
+        # first proxy txn of the user lazily creates the fixed surplus
+        # category 「代购收入」 (PROXY §5.5) — same call the REST router makes
+        if tx_type in ("proxy_out", "proxy_in"):
+            ensure_proxy_income_category(db, state_user_id)
+
         tx = Transaction(
             type=tx_type, ledger_id=ledger_id,
             category_id=(refund_original.category_id if refund_original is not None else (cat.id if cat else None)),
             user_id=state.get("user_id"),
             account_id=account.id, to_account_id=to_account.id if to_account else None,
             refunded_txn_id=refund_original.id if refund_original is not None else None,
+            proxy_txn_id=proxy_advance.id if proxy_advance is not None else None,
             to_amount=to_amount_val, to_currency=to_currency_val,
             original_amount=amt, currency=cur,
             exchange_rate=computed_rate, base_amount=base_amount, base_currency=ledger_currency,
@@ -361,6 +414,34 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply = (
                 f"✅ 已记录退款 {amt} {cur} · 冲减「{label}」(#{refund_original.id})\n{back}"
             )
+        elif proxy_advance is not None:
+            # settlement AFTER this leg: Σ includes it (already committed);
+            # NO cap — a negative net IS the surplus (代购收入), a positive
+            # one the pending shortfall (认赔后进垫付月支出)
+            sum_orig, sum_base, all_same = proxy_repayment_totals(db, proxy_advance)
+            label = proxy_advance.title or proxy_advance.merchant or "代购垫付"
+            reply = f"✅ 已记录代购回款 {amt} {cur} · 冲抵「{label}」(#{proxy_advance.id})"
+            if all_same and cur.upper() == (proxy_advance.currency or "").upper():
+                net = float(proxy_advance.original_amount) - float(sum_orig)
+                if net < 0:
+                    reply += f"\n💰 差价 +{abs(net):g} {cur}（计入「代购收入」，与汇率无关）"
+                elif net > 0:
+                    reply += (f"\n⏳ 还差 {net:g} {cur} 未回"
+                              f"（垫付认赔后计入 {proxy_advance.txn_date:%Y-%m} 支出）")
+                else:
+                    reply += "\n✅ 恰好结清"
+            else:
+                net = float(proxy_advance.base_amount) - float(sum_base)
+                if net < 0:
+                    reply += f"\n💰 差价 ≈ {abs(net):g} {ledger_currency}（计入「代购收入」）"
+                elif net > 0:
+                    reply += (f"\n⏳ 还差 ≈ {net:g} {ledger_currency} 未回"
+                              f"（垫付认赔后计入 {proxy_advance.txn_date:%Y-%m} 支出）")
+                else:
+                    reply += "\n✅ 恰好结清"
+        elif tx_type == "proxy_out":
+            reply = f"✅ 已记录代购垫付 {amt} {cur} · {cat.name if cat else '未分类'}"
+            reply += "\n⏳ 回款时说「他把代购的钱转我了」，差价会自动计入「代购收入」"
         else:
             reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '未分类'} · {amt} {cur}"
         if data.get("ledger_id") and data.get("ledger_id") != state.get("current_ledger_id"):
@@ -385,8 +466,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply += f" (≈ {base_amount} {ledger_currency})"
         reply += f"\n#ID{tx.id}"
         reply += cat_warning
-        if refund_original is None:
-            # the original expense would false-positive as a near-duplicate
+        if refund_original is None and proxy_advance is None:
+            # the original expense would false-positive as a near-duplicate;
+            # a proxy_in shares merchant/title with its advance by nature
             reply += _dup_warning(tx, state.get("user_id"))
         # A mismatch-flow ledger switch moved the active ledger — propagate
         # the new one into the graph state so the runtime response (and the
@@ -485,7 +567,11 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
 
 
 async def update_or_delete_node(state: LedgerGraphState) -> dict:
-    data = state.get("preliminary_data", {})
+    # merge_resume_fields (not bare preliminary_data): the proxy-close
+    # confirm round parks user_choice in hitl_data, and a PROSE answer rides
+    # the gate→extractor path whose output never carries it — the record
+    # node's merge keeps such parked markers alive
+    data = merge_resume_fields(state)
     action = data.get("action", "")
     tx_id = data.get("tx_id")
 
@@ -514,11 +600,27 @@ async def update_or_delete_node(state: LedgerGraphState) -> dict:
                 "intent": "update_or_delete_transaction",
                 "preliminary_data": {"action": "update", "tx_id": tx_id},
             }
+        # 认赔 close/reopen gates on one preview confirm — the shortfall
+        # restates into the advance month, so the user sees the effect first.
+        # Coerce first: the extractor may emit "true"/"false" strings, and a
+        # truthy "false" would close when the user meant reopen
+        if "proxy_closed" in updates:
+            v = updates["proxy_closed"]
+            updates["proxy_closed"] = v is True or (
+                isinstance(v, str) and v.strip().lower() in ("true", "1")
+            )
+            early = _proxy_close_flow(state, data, tx_id, updates)
+            if early is not None:
+                return early
         # user_id MUST come last: updates is classifier free-form output and
         # must never override the server-side identity
         invoke_args = {"tx_id": tx_id, **updates, "user_id": state.get("user_id")}
         r = json.loads(update_transaction.invoke(invoke_args))
         if r.get("ok"):
+            if "proxy_closed" in updates and updates["proxy_closed"]:
+                return {"reply": f"✅ 已认赔关闭 #{tx_id}，缺口将计入垫付当月支出（回款会自动冲减；说「重开 #{tx_id}」可撤销）"}
+            if "proxy_closed" in updates:
+                return {"reply": f"✅ 已重开 #{tx_id}，回到等待回款状态"}
             return {"reply": f"✅ 已更新交易 #{tx_id}"}
         return {"reply": f"更新失败: {r.get('error')}"}
 

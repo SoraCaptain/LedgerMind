@@ -1,6 +1,7 @@
 """HITL sub-state-machines of the record intent — currency mismatch,
-cross-currency transfer sides, refund resolve/confirm — plus the
-ledger-switch and currency-evidence helpers they share. The handler nodes
+cross-currency transfer sides, refund resolve/confirm, proxy repayment
+resolve/confirm/lump-settlement — plus the ledger-switch and
+currency-evidence helpers they share. The handler nodes
 (transactions.py) drive these flows; each flow returns a node-return dict
 (an interrupt or abort) or None when the caller may proceed."""
 
@@ -18,6 +19,13 @@ from app.models.ledger import Ledger
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.services.exchange_rate import get_rate
+from app.services.proxy import (
+    plan_proxy_settlement,
+    proxy_repayment_totals,
+    resolve_proxy_original,
+    search_proxy_candidates,
+    unsettled_advances,
+)
 from app.services.refunds import (
     refund_legs,
     resolve_refund_original,
@@ -602,6 +610,452 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
             "interrupt_payload": {"options": [_refund_option(t) for t in candidates]},
             "intent": "record_transaction",
             "preliminary_data": {**data, "user_choice": "refund_pick"},
+        }
+    finally:
+        db.close()
+
+
+# ── proxy (代购) repayment: resolve + confirm + lump settlement ──────
+
+# whole-message shape words that mean "one transfer covering several
+# advances" — only consulted INSIDE a proxy_in flow, so the false-positive
+# surface is a mis-typed repayment message, never a fresh expense
+_PROXY_SETTLE_WORDS_RE = re.compile(
+    r"几笔|那几笔|(?:[一两二三四五六七八九\d]+\s*笔)|一起|一次性|全都|都转|全部")
+
+
+def _proxy_option(tx: Transaction) -> dict:
+    label = [f"#{tx.id}", tx.txn_date.strftime("%m-%d")]
+    if tx.title or tx.merchant:
+        label.append(tx.title or tx.merchant)
+    label.append(f"{tx.original_amount:g} {tx.currency}")
+    return {"label": " · ".join(label), "value": f"#{tx.id}"}
+
+
+def _proxy_pair_net(db, advance: Transaction, amt: float, collect_cur: str) -> str:
+    """One-line settlement preview AFTER adding a `collect_cur amt` leg:
+    差价（this repayment overshoots）/ 还差（shortfall pending）/ 恰好结清.
+    Same-currency pairs quote the ORIGINAL-currency difference
+    (rate-independent); any cross-currency leg (this one or history) nets in
+    the ledger base with this leg converted at the live rate (≈) — sum_orig
+    alone would silently ignore cross-currency history legs."""
+    sum_orig, sum_base, all_same = proxy_repayment_totals(db, advance)
+    adv_cur = (advance.currency or "").upper()
+    if all_same and collect_cur == adv_cur:
+        net = float(advance.original_amount) - float(sum_orig) - amt
+        dim, approx = adv_cur, ""
+    else:
+        base_cur = (advance.base_currency or "").upper()
+        amt_base, approx = None, ""
+        if collect_cur and base_cur and collect_cur != base_cur:
+            fetched = get_rate(collect_cur, base_cur)
+            if fetched is not None:
+                amt_base, approx = amt * float(fetched), "≈ "
+            else:
+                return f"本次回款 {amt:g} {collect_cur}（实时汇率不可用，净额到记账时按你确认的汇率折算）"
+        else:
+            amt_base = amt
+        net = float(advance.base_amount) - float(sum_base) - amt_base
+        dim = base_cur or collect_cur
+    if net < 0:
+        return f"本次回款 {amt:g} {collect_cur} · 差价 +{abs(net):g} {dim}（计入「代购收入」{'' if not approx else '，' + approx.strip() + '折算'}）"
+    if net > 0:
+        return (f"本次回款 {amt:g} {collect_cur} · 还差 {approx}{net:g} {dim} 未回"
+                f"（垫付认赔后计入 {advance.txn_date:%Y-%m} 支出）")
+    return f"本次回款 {amt:g} {collect_cur} · 恰好结清"
+
+
+def _proxy_confirm_interrupt(db, data: dict, advance: Transaction) -> dict:
+    """One yes/no round previewing the pair's settlement before anything is
+    written (mirror of _refund_confirm_interrupt; over-repayment is LEGAL
+    here — the surplus is the fee — so no cap warning line)."""
+    if not (data.get("currency") or "").strip():
+        # unstated currency = the money returns on the advance's rail
+        data["currency"] = advance.currency
+    amt = float(data.get("amount") or 0)
+    collect_cur = (data.get("currency") or "").upper()
+    label = advance.title or advance.merchant or "代购垫付"
+    header = (
+        f"#{advance.id} {advance.txn_date:%Y-%m-%d} {label} "
+        f"{advance.original_amount:g} {advance.currency}"
+    )
+    return {
+        "pending_interrupt_reason": (
+            f"代购回款冲这笔垫付？\n{header}\n{_proxy_pair_net(db, advance, amt, collect_cur)}"
+        ),
+        "interrupt_payload": {
+            "options": [
+                {"label": "✅ 确认记回款", "value": "确认"},
+                {"label": "取消", "value": "取消"},
+            ]
+        },
+        "intent": "record_transaction",
+        "preliminary_data": {
+            **data,
+            "user_choice": "proxy_confirm",
+            "proxy_target_id": advance.id,
+            # same-currency legs inherit the advance's booking rate — the
+            # mismatch flow is skipped for them (see record node)
+            "proxy_target_currency": advance.currency,
+            "proxy_target_rate": (
+                float(advance.exchange_rate) if advance.exchange_rate is not None else None
+            ),
+        },
+    }
+
+
+def _settle_plan_lines(plan: list[dict], total: str, cur: str, ledger_cur: str = "") -> str:
+    lines = []
+    for row in plan:
+        tag = f"（含差价 {float(row['surplus']):g}）" if float(row.get("surplus") or 0) > 0 else ""
+        lines.append(f"· {float(row['amount']):g} {row['currency']} → #{row['advance_id']} {row['label']}{tag}")
+    surplus_total = sum(float(r.get("surplus") or 0) for r in plan)
+    dim = f" {ledger_cur}" if ledger_cur else ""
+    tail = (f"\n差价合计 {surplus_total:g}{dim}（计入「代购收入」）" if surplus_total > 0
+            else "\n恰好按欠款分配，无差价")
+    return f"一次性结清 {total} {cur}：\n" + "\n".join(lines) + tail
+
+
+def _settle_plan_payload(db, allocations) -> list[dict]:
+    rows = []
+    for a in allocations:
+        label = a.advance.title or a.advance.merchant or "代购垫付"
+        rows.append({
+            "advance_id": a.advance.id, "amount": str(a.amount),
+            "currency": a.currency, "surplus": str(a.surplus), "label": label,
+        })
+    return rows
+
+
+def _proxy_settlement_flow(state: LedgerGraphState, data: dict, db) -> dict | None:
+    """Lump settlement (one transfer covering several advances): compute the
+    deterministic plan, one interrupt, one confirm → N proxy_in rows in ONE
+    db transaction (PROXY_DESIGN §8). Returns an interrupt/abort/success
+    dict, or None when the plan can't cover ≥2 advances (single-pair flow
+    proceeds instead). Only called inside a proxy_in record."""
+    user_id = state.get("user_id")
+    ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
+    amt = data.get("amount")
+    if amt in (None, "", 0) or not ledger_id:
+        return None
+    try:
+        total = Decimal(str(amt))
+    except Exception:
+        return None
+    cur = ((data.get("currency") or "").strip() or state.get("current_ledger_currency") or "").upper()
+
+    # the receiving rail must be known before the plan: one account gets the
+    # whole transfer and every leg books against it
+    if not (data.get("account") or "").strip():
+        from app.services.suggestions import top_account_options
+        try:
+            options = top_account_options(db, user_id, None)
+        except Exception:
+            options = []
+        return {
+            "pending_interrupt_reason": "几笔一起结清，回款到了哪个账户？（之后每一笔都记到它）",
+            "interrupt_payload": {"options": options},
+            "intent": "record_transaction",
+            "preliminary_data": {**data, "user_choice": "proxy_settle_account"},
+        }
+
+    allocations = plan_proxy_settlement(db, user_id, ledger_id, total, cur)
+    if not allocations or len(allocations) < 2:
+        return None  # nothing multi to settle — the single-pair flow takes over
+    plan = _settle_plan_payload(db, allocations)
+    return {
+        "pending_interrupt_reason": _settle_plan_lines(
+            plan, f"{total:g}", cur, (state.get("current_ledger_currency") or "").upper()
+        ),
+        "interrupt_payload": {
+            "options": [
+                {"label": f"✅ 按此计划记 {len(plan)} 笔回款", "value": "确认"},
+                {"label": "取消", "value": "取消"},
+            ]
+        },
+        "intent": "record_transaction",
+        "preliminary_data": {**data, "user_choice": "proxy_settle", "proxy_settle_plan": plan},
+    }
+
+
+def _proxy_settle_execute(state: LedgerGraphState, data: dict) -> dict:
+    """Confirm landed: insert the parked plan's N proxy_in legs in ONE db
+    transaction (all-or-nothing)."""
+    from app.agent.graphs.resolvers import _resolve_account
+    from app.agent.tools.transactions_tools import _compute_base, RateFetchError
+    from app.schemas.transaction import normalize_txn_date
+    from app.services.proxy import ensure_proxy_income_category
+
+    plan = data.get("proxy_settle_plan") or []
+    user_id = state.get("user_id")
+    ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
+    ledger_cur = (state.get("current_ledger_currency") or "").upper()
+    db = _get_session()
+    try:
+        account, acc_reason = _resolve_account(db, (data.get("account") or "").strip(), user_id)
+        if account is None:
+            return {"reply": f"没找到账户「{data.get('account')}」，请重发回款（如「支付宝收 445，几笔一起结清」）。"}
+        raw_dt = _parse_txn_date(data.get("date"))
+        txn_dt = normalize_txn_date(raw_dt)
+        on_date = (
+            txn_dt.date().isoformat()
+            if txn_dt is not None and txn_dt.date() < datetime.utcnow().date()
+            else None
+        )
+        ensure_proxy_income_category(db, user_id)
+        legs = []
+        for row in plan:
+            try:
+                advance = resolve_proxy_original(db, user_id, int(row["advance_id"]), ledger_id)
+            except HTTPException as exc:
+                db.rollback()
+                return {"reply": f"❌ #{row['advance_id']} {exc.detail} 本批回款没有记录。"}
+            amt = Decimal(row["amount"])
+            leg_cur = (row["currency"] or "").upper()
+            if leg_cur == (advance.currency or "").upper():
+                rate = advance.exchange_rate
+                base = amt * rate if rate is not None else amt
+            else:
+                try:
+                    rate, base = _compute_base(amt, leg_cur, ledger_cur, None, on_date)
+                except RateFetchError as exc:
+                    db.rollback()
+                    return {"reply": f"❌ {exc} 本批回款没有记录。"}
+            legs.append(Transaction(
+                type="proxy_in", ledger_id=ledger_id, user_id=user_id,
+                account_id=account.id, proxy_txn_id=advance.id,
+                original_amount=amt, currency=leg_cur,
+                exchange_rate=rate, base_amount=base, base_currency=ledger_cur,
+                title=data.get("title") or None, merchant=data.get("merchant") or None,
+                foreign_currency=leg_cur if leg_cur != ledger_cur else None,
+                foreign_currency_rate=rate if leg_cur != ledger_cur else None,
+                txn_date=txn_dt,
+            ))
+        db.add_all(legs)
+        db.commit()
+        reply = f"✅ 已记录 {len(legs)} 笔代购回款 · 到账 {account.name}\n" + "\n".join(
+            f"· #{tx.id} {tx.original_amount:g} {tx.currency} → #{row['advance_id']} {row['label']}"
+            for tx, row in zip(legs, plan)
+        )
+        surplus_total = sum(float(r.get("surplus") or 0) for r in plan)
+        if surplus_total > 0:
+            reply += f"\n💰 差价合计 {surplus_total:g} {ledger_cur}（计入「代购收入」）"
+        return {"reply": reply}
+    except Exception as e:
+        db.rollback()
+        return {"reply": f"回款记录失败: {e}"}
+    finally:
+        db.close()
+
+
+def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
+    """Resolve + confirm the advance for a proxy repayment, or run the lump
+    settlement plan (HITL rounds included). Returns an interrupt/abort/
+    SUCCESS dict (settlement records its own rows), or None when ``data``
+    carries a confirmed ``proxy_target_id`` — the execute block then records
+    the single linked leg. Deterministic throughout: explicit #id, else
+    candidate scoring; a pick from the options counts as confirmed."""
+    text = (state.get("text") or "").strip()
+    user_choice = data.get("user_choice")
+
+    # settlement rounds own the flow before any single-pair logic
+    if user_choice == "proxy_settle" and data.get("proxy_settle_plan"):
+        low = text.lower()
+        if low in _REFUND_YES or text in _REFUND_YES:
+            return _proxy_settle_execute(state, data)
+        if low in _REFUND_NO or text in _REFUND_NO:
+            return {"reply": "已取消，这笔回款没有记录。"}
+        return {
+            "pending_interrupt_reason": _settle_plan_lines(
+                data["proxy_settle_plan"], f"{float(data.get('amount') or 0):g}",
+                (data.get("currency") or "").upper() or "",
+                (state.get("current_ledger_currency") or "").upper(),
+            ),
+            "interrupt_payload": {
+                "options": [
+                    {"label": "✅ 按此计划记回款", "value": "确认"},
+                    {"label": "取消", "value": "取消"},
+                ]
+            },
+            "intent": "record_transaction",
+            "preliminary_data": data,
+        }
+
+    # confirmed once → never re-ask (intermediate HITL rounds must not
+    # re-trigger the confirm — the refund ping-pong lesson)
+    if data.get("proxy_confirmed") and data.get("proxy_target_id"):
+        return None
+
+    if user_choice == "proxy_pick" and text:
+        data["proxy_ref"] = text
+    elif user_choice == "proxy_confirm":
+        low = text.lower()
+        if low in _REFUND_YES or text in _REFUND_YES:
+            if data.get("proxy_target_id"):
+                data["proxy_confirmed"] = True
+                return None
+        if low in _REFUND_NO or text in _REFUND_NO:
+            return {"reply": "已取消，这笔回款没有记录。"}
+
+    ref = (data.get("proxy_ref") or "").strip()
+    m = re.fullmatch(r"#(\d+)", ref)
+
+    db = _get_session()
+    try:
+        user_id = state.get("user_id")
+        ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
+        if not ledger_id:
+            return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
+        ledger = db.get(Ledger, ledger_id)
+        if not ledger or ledger.owner_id != user_id:
+            return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
+
+        # lump trigger №1: the message says "several together", or this is
+        # the account-answer round of exactly that flow (the words lived in
+        # the ORIGINAL message, not in the account answer). Confirm rounds are
+        # excluded — "确认一起记" must settle the pair, not relaunch a plan
+        if user_choice in (None, "proxy_pick", "proxy_settle_account") and (
+            user_choice == "proxy_settle_account" or _PROXY_SETTLE_WORDS_RE.search(text)
+        ):
+            early = _proxy_settlement_flow(state, data, db)
+            if early is not None:
+                return early
+
+        if m:
+            try:
+                advance = resolve_proxy_original(db, user_id, int(m.group(1)), ledger_id)
+            except HTTPException as exc:
+                return {
+                    "reply": f"❌ {exc.detail} 请确认序号，或描述那笔垫付（买了什么/大概日期/金额）。",
+                    "intent": "record_transaction",
+                    "preliminary_data": {**data, "user_choice": "proxy_pick"},
+                }
+            if user_choice == "proxy_pick":
+                data["proxy_target_id"] = advance.id
+                data["proxy_confirmed"] = True
+                data["proxy_target_currency"] = advance.currency
+                data["proxy_target_rate"] = (
+                    float(advance.exchange_rate) if advance.exchange_rate is not None else None
+                )
+                if not (data.get("currency") or "").strip():
+                    data["currency"] = advance.currency
+                return None
+            return _proxy_confirm_interrupt(db, data, advance)
+
+        if user_choice == "proxy_confirm" and data.get("proxy_target_id"):
+            try:
+                advance = resolve_proxy_original(
+                    db, user_id, int(data["proxy_target_id"]), ledger_id
+                )
+            except HTTPException as exc:
+                return {"reply": f"❌ {exc.detail} 这笔回款没有记录。"}
+            return _proxy_confirm_interrupt(db, data, advance)
+
+        candidates = search_proxy_candidates(
+            db, user_id, ledger_id, ref, Decimal(str(data.get("amount") or 0)),
+            (data.get("currency") or "").upper() or None,
+        )
+        if not candidates:
+            if (state.get("asked_count") or 0) >= 2:
+                return {
+                    "reply": "还是没匹配到。请直接回交易序号（如 #12，可先问「最近的代购垫付」），或换个说法描述那笔垫付。"
+                }
+            return {
+                "pending_interrupt_reason": "没找到匹配的代购垫付。是哪笔？回复序号（如 #12）或说说特征（买了什么/日期/金额）",
+                "intent": "record_transaction",
+                "preliminary_data": {**data, "user_choice": "proxy_pick"},
+            }
+        if len(candidates) == 1:
+            advance = candidates[0]
+            # lump trigger №2: the amount dramatically outruns the unique
+            # candidate's remaining balance — the transfer likely covers
+            # several advances (design: extractor 金额显著大于唯一候选).
+            # Compare in ONE denomination (the ledger base): a foreign-stated
+            # amount would silently dodge the trigger otherwise
+            try:
+                this_amt = float(data.get("amount") or 0)
+            except Exception:
+                this_amt = 0.0
+            ledger_cur = ((ledger.currency if ledger else None) or "").upper()
+            this_base = this_amt
+            _stated_cur = (data.get("currency") or "").strip().upper()
+            if _stated_cur and ledger_cur and _stated_cur != ledger_cur:
+                _r = get_rate(_stated_cur, ledger_cur)
+                this_base = this_amt * float(_r) if _r is not None else None
+            _o, repaid_base, _s = proxy_repayment_totals(db, advance)
+            rem_base = float(advance.base_amount or 0) - float(repaid_base)
+            if (
+                this_base is not None
+                and this_base > 2 * max(rem_base, 0.0)
+                and len(unsettled_advances(db, user_id, ledger_id)) >= 2
+            ):
+                early = _proxy_settlement_flow(state, data, db)
+                if early is not None:
+                    return early
+            return _proxy_confirm_interrupt(db, data, advance)
+        return {
+            "pending_interrupt_reason": "代购回款对应哪笔垫付？",
+            "interrupt_payload": {"options": [_proxy_option(t) for t in candidates]},
+            "intent": "record_transaction",
+            "preliminary_data": {**data, "user_choice": "proxy_pick"},
+        }
+    finally:
+        db.close()
+
+
+def _proxy_close_flow(state: LedgerGraphState, data: dict, tx_id, updates: dict) -> dict | None:
+    """认赔 close/reopen gets ONE confirm round previewing the shortfall and
+    the advance month it restates into (PROXY §8: 「缺口 40 将计入 3 月支出」).
+    Returns the interrupt/abort dict, or None when confirmed — the update
+    node then applies `updates` through the update_transaction tool (the
+    REST PUT path enforces the same proxy_out-only rule)."""
+    text = (state.get("text") or "").strip()
+    low = text.lower()
+    if data.get("user_choice") == "proxy_close_confirm":
+        if low in _REFUND_YES or text in _REFUND_YES:
+            return None  # confirmed — apply
+        if low in _REFUND_NO or text in _REFUND_NO:
+            return {"reply": "已取消，这笔垫付保持原样。"}
+        # ambiguous answer — re-show below
+
+    db = _get_session()
+    try:
+        tx = db.get(Transaction, int(tx_id))
+        if not tx or tx.user_id != state.get("user_id") or tx.type != "proxy_out":
+            return {"reply": f"认赔只能在代购垫付交易上设置（#{tx_id} 不是）。"}
+        label = tx.title or tx.merchant or "代购垫付"
+        header = f"#{tx.id} {tx.txn_date:%Y-%m-%d} {label} {float(tx.original_amount):g} {tx.currency}"
+        if bool(updates.get("proxy_closed")):
+            sum_orig, sum_base, all_same = proxy_repayment_totals(db, tx)
+            if all_same:
+                gap = float(tx.original_amount) - float(sum_orig)
+                dim = tx.currency or ""
+            else:
+                gap = float(tx.base_amount) - float(sum_base)
+                dim = tx.base_currency or ""
+            if gap <= 0:
+                return {
+                    "reply": (
+                        f"#{tx.id} 已回满（差价 +{abs(gap):g} {dim}），没有缺口可认赔。"
+                        "如要重开垫付请说「重开」。"
+                    )
+                }
+            question = (
+                f"认赔关闭这笔代购垫付？\n{header}\n"
+                f"缺口 {gap:g} {dim} 将计入 {tx.txn_date:%Y-%m} 支出（后续回款会自动冲减）"
+            )
+        else:
+            question = f"重开这笔代购垫付？\n{header}\n缺口将不再计入支出（回到等待回款状态）"
+        return {
+            "pending_interrupt_reason": question,
+            "interrupt_payload": {
+                "options": [
+                    {"label": "✅ 确认", "value": "确认"},
+                    {"label": "取消", "value": "取消"},
+                ]
+            },
+            "intent": "update_or_delete_transaction",
+            "preliminary_data": {**data, "user_choice": "proxy_close_confirm"},
         }
     finally:
         db.close()

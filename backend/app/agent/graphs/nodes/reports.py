@@ -30,6 +30,7 @@ from app.models.transaction import Transaction, TransactionType
 from app.services.exchange_rate import get_rate
 from app.services.expense_stats import category_display_name
 from app.services.refunds import refunds_by_original_window
+from app.services.proxy import proxy_settlement_window
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
@@ -253,6 +254,14 @@ async def report_summary_node(state: LedgerGraphState) -> dict:
             db, start, None, None if include_off_book else False, ledger_id=led_id
         )
         exp -= sum(float(t.base_amount) * fx for t in refunds)
+        # proxy settlement (PROXY §5.3): the derived surplus joins income, the
+        # closed advance's shortfall joins expense — same ledger scope, so
+        # base_currency == ledger currency and fx converts like any leg
+        surplus_rows, shortfall_rows = proxy_settlement_window(
+            db, start, None, None if include_off_book else False, ledger_id=led_id
+        )
+        inc += sum(float(s) * fx for _leg, s in surplus_rows)
+        exp += sum(float(gap) * fx for _adv, gap in shortfall_rows)
         cnt = len(txs) + len(refunds)
         labels = {"today":"今日","week":"本周","month":"本月","year":"今年","3m":"近三个月","all":"全部"}
         lc = display_cur
@@ -422,6 +431,15 @@ async def report_period_node(state: LedgerGraphState) -> dict:
             None if include_off_book else False, ledger_id=led_id,
         )
         exp -= sum(float(t.base_amount) * fx for t in refunds)
+        # proxy settlement: surplus lands the crossing repayment leg's month,
+        # shortfall lands the advance's month (restatement) — both derived,
+        # no extra count (PROXY §5.3)
+        surplus_rows, shortfall_rows = proxy_settlement_window(
+            db, start_dt, end_dt + timedelta(microseconds=1),
+            None if include_off_book else False, ledger_id=led_id,
+        )
+        inc += sum(float(s) * fx for _leg, s in surplus_rows)
+        exp += sum(float(gap) * fx for _adv, gap in shortfall_rows)
         cnt = len(txs) + len(refunds)
         done({"income": inc, "expense": exp, "net": inc - exp, "count": cnt})
 

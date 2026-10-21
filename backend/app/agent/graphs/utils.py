@@ -20,12 +20,18 @@ def merge_resume_fields(state: dict) -> dict:
 
     When the classifier judged the message UNRELATED to the pending question
     (answers_pending=False), hitl_data is dropped entirely — stale partial
-    fields must not contaminate the fresh message."""
+    fields must not contaminate the fresh message.
+
+    The skip set includes the empty dict/list: extractor resume output never
+    MEANS to clear a parked field (its template just didn't fill it) — an
+    emitted {} would otherwise wipe parked sub-objects such as the close
+    round's updates:{"proxy_closed": true} on a prose "对" answer.
+    """
     if state.get("pending_question") and state.get("answers_pending") is False:
         return dict(state.get("preliminary_data") or {})
     base = dict(state.get("hitl_data") or {})
     for k, v in (state.get("preliminary_data") or {}).items():
-        if v not in (None, "", []):
+        if v not in (None, "", [], {}):
             base[k] = v
     return base
 

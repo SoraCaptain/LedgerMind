@@ -1,6 +1,6 @@
 # 代购记账设计（proxy）
 
-> 状态：**Slice 1 已实现并测试通过**（迁移 `f2dd8380af53`；后端全量 1118 例零回归，含 tests/test_proxy_txn.py 33 例；agent/前端待 Slice 2/3）。三个 open question 已拍板（§13 已并入正文）：缺口显式关闭后计支出（§5.1）；差价挂固定类别「代购收入」（§5.5）；类型值用英文（proxy_out / proxy_in）。列名/函数名仍为 proposal；口径规则（§1、§5）是本设计的契约，不接受隐式偏离。
+> 状态：**Slice 1、Slice 2 已实现并测试通过**（Slice 1：迁移 `f2dd8380af53`、后端全量零回归含 tests/test_proxy_txn.py 33 例；Slice 2：agent 全链路——extractor 槽位/触发词、`search_proxy_candidates`+`plan_proxy_settlement`（服务层补齐）、HITL confirm/pick（sticky/钉死/#id 旁路/同币种跳菜单）、lump settlement 计划流（§8 的「确认时可改挂」未实现，接受/取消二元，改挂靠取消后逐笔记）、认赔关闭与预览、agent 报表差价与缺口、eval 四例；测试 54 例，全量 1139 例零回归，eval 100/100 intent 零回退（两次连跑）；前端待 Slice 3）。前门 11 意图集合不变，仅给 update_or_delete 描述加了认赔消歧子句（§8 落点判定：不是新对话类别，是既有意图的措辞消歧）。三个 open question 已拍板（§13 已并入正文）：缺口显式关闭后计支出（§5.1）；差价挂固定类别「代购收入」（§5.5）；类型值用英文（proxy_out / proxy_in）。口径规则（§1、§5）是本设计的契约，不接受隐式偏离。
 > 结构镜像 `design/REFUND_DESIGN.md`（refund 是最近的同构先例：链接式对消 + 统计层净额）。
 
 ## 1. 需求与目标口径
@@ -210,8 +210,8 @@ Alembic additive revision：`proxy_txn_id` nullable FK（带索引）+ `proxy_cl
 
 - **Slice 1（核心记账 + 总口径）**：✅ 已实现（模型/迁移/服务层/REST/flows/summary+monthly 差价与缺口；测试 33 例）
   done-when：垫付 100 + 回款 105 → summary `income=5, expense=0`，count 含两腿；只垫付 → `0/0` 且账户余额 −100；垫 100 回 60 + 认赔关闭 → 垫付月 `expense=40`，关闭后余额不变；认赔后再回 50 → 缺口回 0、差价 +10 落新回款月；拆分回款 60+50 → 第二腿当月差价 10；同币种跨期汇率漂移 → 差价恰为原币差（0）、缺口恰为原币差；PUT 改链 / 转型 / 他型带字段 422、删带链垫付 409。
-- **Slice 2（agent）**：extractor 槽位与触发词、候选打分、HITL confirm/pick（sticky / 钉死 / #id 旁路 / 同币种跳菜单）、lump settlement 计划流（planner 单测：精确匹配 / FIFO / 部分到账 / 差价承载腿）、认赔关闭与预览、agent 报表差价与缺口、eval 四例。
-  done-when："帮朋友垫付了100" 落 proxy_out；"他把代购的钱105转我了" 候选确认带差价预览后落链接的 proxy_in；"他把之前三笔的钱445一起转我了" 出完整分配计划、一次确认落 3 行；"剩下的40他不会给了" 关闭带缺口预览；eval (96+4)/(96+4) 零回退。
+- **Slice 2（agent）**：✅ 已实现（extractor type/proxy_ref 槽位与触发词；`search_proxy_candidates`/`plan_proxy_settlement`/`proxy_repayment_totals`/`unsettled_advances` 服务层；HITL confirm/pick：sticky `proxy_confirmed`、type 钉死、`^#\d+$` 零 LLM 旁路（marker `proxy_pick`）、同币种继承垫付汇率跳 mismatch 菜单、未提币种默认垫付币种、未提账户默认垫付账户（回执披露）；lump settlement：触发=lump 词（几笔/一起/一次性等，仅在 proxy_in 流内）或唯一候选金额>2×剩余且≥2 未结清，流程=账户问→计划 interrupt→一次确认→一个事务落 N 行（全额腿=垫付币种继承汇率，尾腿=回款币种）；认赔：update 意图 + `proxy_closed`（字符串先纠正），确认 interrupt 预览缺口与归属月，重开同路径；agent 报表：reports 两处 + monthly_summary_tool 补差价/缺口；eval 四例全过，连续两次 100/100 intent、零回退）。
+  done-when："帮朋友垫付了100" 落 proxy_out；"他把代购的钱105转我了" 候选确认带差价预览后落链接的 proxy_in；"他把之前三笔的钱445一起转我了" 出完整分配计划、一次确认落 3 行；"剩下的40他不会给了" 关闭带缺口预览；eval (96+4)/(96+4) 零回退。独立 review 修复：`merge_resume_fields` 跳过空容器（认赔散文确认轮 updates:{} 不再拍掉存量）、`_proxy_pair_net` 跨币种历史腿改 base 口径、trigger №2 统一账本币比较。
 - **Slice 3（前端）**：TypeBadge / 筛选 / ↩ 链接 / 关闭标记 / locales 双字典 + parity 测试 / daySummary 跳过钉回归。
 - **Slice 4（次级口径，可缓）**：`account_flow_summary` 差价与缺口进账户合计；月报「代购差价 / 认赔缺口」披露行；收入分组挂「代购收入」桶的报表呈现细化。
 

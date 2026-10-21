@@ -22,6 +22,7 @@ from app.models.ledger import Ledger
 from app.models.transaction import Transaction, TransactionType
 from app.services.expense_stats import expense_breakdown
 from app.services.refunds import refunds_by_original_window
+from app.services.proxy import proxy_settlement_window
 from app.services.suggestions import strong_suggestion, suggest_category
 
 # A double-send lands seconds after its twin; anything at least this many
@@ -196,12 +197,19 @@ def monthly_summary_tool(
                 exp += float(t.base_amount)
             elif t.type == TransactionType.income:
                 inc += float(t.base_amount)
-        # refunds net against the ORIGINAL's window/payer (restatement)
+        # refunds net against the ORIGINAL's window/payer (restatement);
+        # proxy surplus joins income / closed-advance shortfall joins expense
+        # on the same windows (derived values — no extra count)
         refunds = refunds_by_original_window(db, start, end, False, ledger_id=ledger_id)
         exp -= sum(float(t.base_amount) for t in refunds)
         cnt += len(refunds)
         off_refunds = refunds_by_original_window(db, start, end, True, ledger_id=ledger_id)
         off_book -= sum(float(t.base_amount) for t in off_refunds)
+        surplus_rows, shortfall_rows = proxy_settlement_window(db, start, end, False, ledger_id=ledger_id)
+        inc += sum(float(s) for _leg, s in surplus_rows)
+        exp += sum(float(gap) for _adv, gap in shortfall_rows)
+        _off_surplus, off_shortfall = proxy_settlement_window(db, start, end, True, ledger_id=ledger_id)
+        off_book += sum(float(gap) for _adv, gap in off_shortfall)
         return json.dumps({
             "month": month, "group_by": group_by, "currency": _ledger_currency(db, ledger_id),
             "expense_total": round(exp, 2), "income_total": round(inc, 2),
