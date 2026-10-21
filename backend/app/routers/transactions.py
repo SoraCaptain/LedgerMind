@@ -23,6 +23,11 @@ from app.schemas.transaction import (
     normalize_txn_date,
 )
 from app.services.exchange_rate import get_rate
+from app.services.proxy import (
+    ensure_proxy_income_category,
+    proxy_legs,
+    resolve_proxy_original,
+)
 from app.services.refunds import (
     check_refund_cap,
     refund_legs,
@@ -151,6 +156,7 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
     # the account's own currency with no conversion, and carry no ledger
     # (ledger_id NULL — enforced by ck_transactions_ledger_scope).
     refund_original = None
+    proxy_original = None
     if payload.type == TransactionType.adjustment:
         if payload.currency.upper() != _account_currency(account):
             raise HTTPException(
@@ -171,6 +177,26 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
                 # the booked net equals the fee, immune to rate drift between
                 # the two legs — no independent rate decision exists here
                 exchange_rate = refund_original.exchange_rate
+                base_amount = (
+                    payload.original_amount * exchange_rate
+                    if exchange_rate is not None
+                    else payload.original_amount
+                )
+            else:
+                exchange_rate, base_amount = _compute_base_amount(
+                    payload.original_amount, payload.currency, payload.exchange_rate, base_currency,
+                    _backdate_on(payload.txn_date),
+                )
+        elif payload.type == TransactionType.proxy_in:
+            # mirror of the refund inheritance: a same-currency repayment
+            # inherits the advance's booking rate so the surplus is exactly
+            # the original-currency margin, immune to rate drift between the
+            # legs (PROXY_DESIGN §5.2)
+            proxy_original = resolve_proxy_original(
+                db, user_id, payload.proxy_txn_id, payload.ledger_id
+            )
+            if payload.currency.upper() == (proxy_original.currency or "").upper():
+                exchange_rate = proxy_original.exchange_rate
                 base_amount = (
                     payload.original_amount * exchange_rate
                     if exchange_rate is not None
@@ -204,6 +230,18 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         title = title or refund_original.title
         merchant = merchant or refund_original.merchant
 
+    # Proxy legs: resolve the link (owned / proxy_out / same ledger —
+    # proxy_original above), NO cap (over-repayment is the feature) and NO
+    # display snapshot (a repayment is independent consideration, not a
+    # correction of the advance). First proxy txn of the user lazily creates
+    # the fixed surplus category 「代购收入」 (PROXY_DESIGN §4/§5.5).
+    proxy_txn_id = None
+    if payload.type == TransactionType.proxy_in:
+        # proxy_original is always resolved above (proxy_in ≠ adjustment)
+        proxy_txn_id = proxy_original.id
+    if payload.type in (TransactionType.proxy_out, TransactionType.proxy_in):
+        ensure_proxy_income_category(db, user_id)
+
     # Convert item_lines Pydantic models → list[dict] for JSON column.
     # mode="json" renders Decimal as str — psycopg2 cannot json-encode Decimal.
     item_lines_raw = None
@@ -225,6 +263,8 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         account_id=payload.account_id,
         to_account_id=payload.to_account_id,
         refunded_txn_id=refunded_txn_id,
+        proxy_txn_id=proxy_txn_id,
+        proxy_closed=bool(payload.proxy_closed) if payload.type == TransactionType.proxy_out else False,
         to_amount=to_amount,
         to_currency=to_currency,
         original_amount=payload.original_amount,
@@ -324,11 +364,24 @@ def update_transaction(
     # for stats: re-linking or re-typing happens by delete + recreate
     if "refunded_txn_id" in updates:
         raise HTTPException(status_code=422, detail="refunded_txn_id 不可修改；要换目标请删除后重记")
+    if "proxy_txn_id" in updates:
+        raise HTTPException(status_code=422, detail="proxy_txn_id 不可修改；要换目标请删除后重记")
     eff_type = updates.get("type") or tx.type
     if (tx.type == TransactionType.refund) != (eff_type == TransactionType.refund):
         raise HTTPException(
             status_code=422, detail="退款交易不能转型（其他交易也不能改成退款）；请删除后重记"
         )
+    _proxy_types = (TransactionType.proxy_out, TransactionType.proxy_in)
+    if (tx.type in _proxy_types) != (eff_type in _proxy_types) or (
+        tx.type in _proxy_types and tx.type != eff_type
+    ):
+        raise HTTPException(
+            status_code=422, detail="代购交易不能转型（其他交易也不能改成代购）；请删除后重记"
+        )
+    # proxy_closed only bites on a proxy_out advance; surplus/shortfall are
+    # stateless derivations, so close/reopen needs no extra re-validation
+    if "proxy_closed" in updates and eff_type != TransactionType.proxy_out:
+        raise HTTPException(status_code=422, detail="proxy_closed 只能在代购垫付（proxy_out）上设置")
 
     # category references are client-supplied ids — scope them to the owner
     if "category_id" in updates and updates["category_id"] is not None:
@@ -418,6 +471,16 @@ def update_transaction(
                 status_code=422,
                 detail="退款必须与原支出同账本，不能迁移",
             )
+        if tx.type == TransactionType.proxy_in:
+            raise HTTPException(
+                status_code=422,
+                detail="代购回款必须与垫付同账本，不能迁移",
+            )
+        if tx.type == TransactionType.proxy_out and proxy_legs(db, tx.id):
+            raise HTTPException(
+                status_code=422,
+                detail="该垫付已有回款腿，迁移会拆散配对；先删除回款交易",
+            )
         if updates["ledger_id"] is None:
             raise HTTPException(
                 status_code=422,
@@ -491,6 +554,11 @@ def delete_transaction(tx_id: int, user: User = Depends(get_current_user), db: S
     if db.query(Transaction.id).filter(Transaction.refunded_txn_id == tx_id).first() is not None:
         raise HTTPException(
             status_code=409, detail="该支出有退款记录，先删除退款交易"
+        )
+    # likewise an advance with repayments (the surplus keys on the pairing)
+    if db.query(Transaction.id).filter(Transaction.proxy_txn_id == tx_id).first() is not None:
+        raise HTTPException(
+            status_code=409, detail="该垫付有回款记录，先删除回款交易"
         )
     # attachments: rows go with the txn (plain FK, no DB cascade), files after
     keys = [

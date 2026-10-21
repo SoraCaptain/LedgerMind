@@ -64,6 +64,11 @@ class TransactionCreate(BaseModel):
     # the original expense a refund nets against — required for type=refund,
     # forbidden for every other type
     refunded_txn_id: Optional[int] = None
+    # the proxy_out advance a proxy_in repayment settles against — required
+    # for type=proxy_in, forbidden for every other type
+    proxy_txn_id: Optional[int] = None
+    # 坏账实现标记: only meaningful on type=proxy_out (TRUE = 认赔，缺口进垫付月支出)
+    proxy_closed: Optional[bool] = None
     # actual amount the destination received, in its own currency — cross-
     # currency transfers only; to_currency is derived server-side, not trusted
     to_amount: Optional[Decimal] = None
@@ -106,6 +111,15 @@ class TransactionCreate(BaseModel):
                 raise ValueError("refund transactions have no destination account")
         elif self.refunded_txn_id is not None:
             raise ValueError("refunded_txn_id is only allowed on refund transactions")
+        if self.type == TransactionType.proxy_in:
+            if self.proxy_txn_id is None:
+                raise ValueError("proxy_in transactions require proxy_txn_id (the proxy_out advance)")
+            if self.to_account_id is not None:
+                raise ValueError("proxy_in transactions have no destination account")
+        elif self.proxy_txn_id is not None:
+            raise ValueError("proxy_txn_id is only allowed on proxy_in transactions")
+        if self.proxy_closed is not None and self.type != TransactionType.proxy_out:
+            raise ValueError("proxy_closed is only allowed on proxy_out transactions")
         # adjustment txns carry a SIGNED amount (positive=increase,
         # negative=decrease); all other types must stay positive
         if self.type == TransactionType.adjustment:
@@ -132,6 +146,13 @@ class TransactionUpdate(BaseModel):
     # immutable link: present in any form → 422 (refunds are created/deleted,
     # never re-linked or re-typed — see update_transaction)
     refunded_txn_id: Optional[int] = None
+    # immutable link likewise: a proxy_in and its link are created together
+    # or not at all (surplus math keys on the pairing)
+    proxy_txn_id: Optional[int] = None
+    # TRUE = 认赔关闭 (shortfall restates into expense); FALSE = reopen.
+    # Only settable on proxy_out — enforced against the effective type in
+    # update_transaction
+    proxy_closed: Optional[bool] = None
     to_amount: Optional[Decimal] = None  # None clears it (falls back to conversion)
     original_amount: Optional[Decimal] = None
     currency: Optional[str] = None
@@ -169,6 +190,10 @@ class TransactionRead(BaseModel):
     to_currency: Optional[str] = None
     # NULL except on refunds: the original expense this row nets against
     refunded_txn_id: Optional[int] = None
+    # NULL except on proxy_in: the proxy_out advance this row settles against
+    proxy_txn_id: Optional[int] = None
+    # FALSE except on a closed (认赔) proxy_out advance
+    proxy_closed: bool = False
     original_amount: Decimal
     currency: str
     exchange_rate: Optional[Decimal]

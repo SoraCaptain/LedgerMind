@@ -64,7 +64,7 @@
 | 字段 | 类型 | 约束 / 默认值 | 说明 |
 |---|---|---|---|
 | id | Integer | PK, index | |
-| type | Enum(TransactionType) | NOT NULL, VARCHAR(20) | expense / income / transfer / adjustment / refund（退款，挂 `refunded_txn_id` 冲减原支出） |
+| type | Enum(TransactionType) | NOT NULL, VARCHAR(20) | expense / income / transfer / adjustment / refund（退款，挂 `refunded_txn_id` 冲减原支出）/ proxy_out（代购垫付，毛额不进支出统计）/ proxy_in（代购回款，挂 `proxy_txn_id`，毛额不进收入统计，差价进收入） |
 | user_id | Integer | FK → `users.id`, **NOT NULL**, index | |
 | ledger_id | Integer | FK → `ledgers.id`, nullable, index | 交易属于账本；**adjustment 为 NULL**（账户级，不关联账本，由 `ck_transactions_ledger_scope` 约束强制：adjustment 必须 NULL，其他类型必须非 NULL） |
 | category_id | Integer | FK → `categories.id`, nullable | |
@@ -73,6 +73,8 @@
 | to_amount | Numeric(18,4) | nullable | 跨币种 transfer 的实际到账金额（转入账户货币）；NULL 时转入侧由 original/base 换算。仅 transfer 可设，且转入账户币种 ≠ 交易币种时才有意义 |
 | to_currency | String(3) | nullable | to_amount 的币种快照（服务端从转入账户派生）；账户改币时由 `cascade_account_currency` 同步 re-label |
 | refunded_txn_id | Integer | FK → `transactions.id`, nullable, index（迁移 `62dc40a7ddac`，含 `ck_transactions_refund_link`：仅 refund 可非空） | 退款冲减的原支出；创建时从原支出快照复制 category/title/merchant（展示用，统计净额按原交易维度 join）。写入校验（`services/refunds.py`，REST 与 agent 共用）：原交易同 user/同账本/type=expense、Σ退款 base ≤ 原支出 base（封顶防超退）；链接与 type 不可 PUT 修改；原支出有退款时 DELETE 409 |
+| proxy_txn_id | Integer | FK → `transactions.id`, nullable, index（迁移 `f2dd8380af53`，含 `ck_transactions_proxy_link`：仅 proxy_in 可非空） | 代购回款结算的垫付腿；写入校验（`services/proxy.py`，REST 与 agent 共用）：原交易同 user/同账本/type=proxy_out，无封顶（超收即差价）；同币种回款继承垫付入账汇率；链接与 type 不可 PUT；垫付有回款时 DELETE 409。统计：毛额两侧永不进收支，差价 = max(0, Σ回款−垫付) 计入收入（归属 crossing 回款腿月份），认赔缺口 = max(0, 垫付−Σ回款) 计入支出（归属垫付月） |
+| proxy_closed | Boolean | NOT NULL, default false（`ck_transactions_proxy_closed`：仅 proxy_out 可为 TRUE） | 坏账实现标记：TRUE = 认赔，缺口 restatement 进垫付月支出；纯派生口径开关，重开即回算，不影响余额 |
 | original_amount | Numeric(18,4) | NOT NULL | 原始金额 |
 | currency | String(3) | NOT NULL | 交易币种 |
 | exchange_rate | Numeric(18,6) | nullable | 币种 = 账本币种时为 NULL |

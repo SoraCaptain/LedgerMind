@@ -17,6 +17,7 @@ from app.services.account_balance import current_balance
 from app.services.exchange_rate import get_rate
 from app.services.jetson_monitor import get_jetson_stats
 from app.services.refunds import refunds_by_original_window
+from app.services.proxy import proxy_settlement_window
 
 router = APIRouter(tags=["reports"])
 logger = structlog.get_logger()
@@ -88,6 +89,30 @@ def get_summary(
         )
         g["count"] += 1
         g["expense"] -= tx.base_amount
+
+    # proxy settlement (PROXY_DESIGN §5): surplus joins income on the crossing
+    # repayment leg's currency, shortfall joins expense on the advance's
+    # currency — derived values, so they add no transaction_count
+    surplus_rows, shortfall_rows = proxy_settlement_window(
+        db,
+        from_date,
+        (to_date + timedelta(days=1)) if to_date else None,
+        None if include_off_book else False,
+        user_id=user.id,
+        ledger_id=ledger_id,
+    )
+    for leg, s_k in surplus_rows:
+        g = totals.setdefault(
+            leg.base_currency,
+            {"income": Decimal("0"), "expense": Decimal("0"), "count": 0},
+        )
+        g["income"] += s_k
+    for advance, gap in shortfall_rows:
+        g = totals.setdefault(
+            advance.base_currency,
+            {"income": Decimal("0"), "expense": Decimal("0"), "count": 0},
+        )
+        g["expense"] += gap
 
     if display_currency:
         display_currency = display_currency.upper()
@@ -264,6 +289,30 @@ def get_monthly(
             {"income": Decimal("0"), "expense": Decimal("0")},
         )
         g["expense"] -= tx.base_amount
+
+    # proxy settlement: surplus lands the crossing repayment leg's month,
+    # shortfall lands the advance's month (restatement — a March advance
+    # written off in June raises March, not June)
+    surplus_rows, shortfall_rows = proxy_settlement_window(
+        db,
+        date(year, 1, 1),
+        date(year + 1, 1, 1),
+        None if include_off_book else False,
+        user_id=user.id,
+        ledger_id=ledger_id,
+    )
+    for leg, s_k in surplus_rows:
+        g = totals.setdefault(
+            (leg.txn_date.month, leg.base_currency),
+            {"income": Decimal("0"), "expense": Decimal("0")},
+        )
+        g["income"] += s_k
+    for advance, gap in shortfall_rows:
+        g = totals.setdefault(
+            (advance.txn_date.month, advance.base_currency),
+            {"income": Decimal("0"), "expense": Decimal("0")},
+        )
+        g["expense"] += gap
 
     def _rates(target: str) -> dict[str, Decimal]:
         """One live rate per source currency → target (1 for same)."""

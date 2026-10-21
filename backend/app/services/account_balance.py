@@ -185,7 +185,8 @@ def transaction_flows(db: Session, account: Account, ledger_id: int | None = Non
             flows += (
                 amount
                 if txn.type
-                in (TransactionType.income, TransactionType.adjustment, TransactionType.refund)
+                in (TransactionType.income, TransactionType.adjustment,
+                    TransactionType.refund, TransactionType.proxy_in)
                 else -amount
             )
         if txn.to_account_id == account.id and txn.type == TransactionType.transfer:
