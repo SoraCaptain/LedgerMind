@@ -43,8 +43,12 @@ class TestRecordHITL:
 
         fake_llm({**_RECORD, "data": {**_RECORD["data"], "amount": 50}})
         r2 = await rt.chat(text="50", user_id=user.id)
-        assert str(user.id) not in rt._pending
         assert "#ID" in r2["reply"]
+        # the unmatched-category record parks the one-shot correction window
+        # (runtime._maybe_set_correction_pending) in the same slot — the amount
+        # question itself must be gone
+        pend = rt._pending.get(str(user.id))
+        assert pend is None or pend["step"] == "category_correction"
 
         tx = db.query(Transaction).filter(Transaction.user_id == user.id).one()
         assert tx.original_amount == Decimal("50")
@@ -75,8 +79,8 @@ class TestCurrencyMismatchGraph:
         import app.agent.tools.transactions_tools as tools_tx
 
         # Deterministic "live" rate regardless of frankfurter availability
-        monkeypatch.setattr(node_tx, "get_rate", lambda f, t: 7.8)
-        monkeypatch.setattr(tools_tx, "get_rate", lambda f, t: 7.8)
+        monkeypatch.setattr(node_tx, "get_rate", lambda f, t, on_date=None: 7.8)
+        monkeypatch.setattr(tools_tx, "get_rate", lambda f, t, on_date=None: 7.8)
 
         user, ledger = seed_user("+8523100011")  # HKD ledger
 
@@ -132,8 +136,8 @@ class TestCurrencyMismatchGraph:
         import app.agent.graphs.nodes.txn_flows as node_tx
         import app.agent.tools.transactions_tools as tools_tx
 
-        monkeypatch.setattr(node_tx, "get_rate", lambda f, t: 7.8)
-        monkeypatch.setattr(tools_tx, "get_rate", lambda f, t: 7.8)
+        monkeypatch.setattr(node_tx, "get_rate", lambda f, t, on_date=None: 7.8)
+        monkeypatch.setattr(tools_tx, "get_rate", lambda f, t, on_date=None: 7.8)
 
         user, ledger = seed_user("+8523100012")
         rt = agent_rt

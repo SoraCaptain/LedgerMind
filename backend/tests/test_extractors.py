@@ -43,6 +43,20 @@ class TestSingleDateRules:
     def test_month_day_future_wraps_to_last_year(self):
         assert _resolve_single_date("12月25号聚餐", TODAY) == date(2025, 12, 25)
 
+    def test_year_pinned_month_day(self):
+        # 去年/前年/明年 with a month-day must not fall into the current-year
+        # bucket (regression: 去年6月1号 used to resolve to this year's 6月1日)
+        assert _resolve_single_date("去年6月1号午饭花了50", TODAY) == date(2025, 6, 1)
+        assert _resolve_single_date("前年8月15日聚餐", TODAY) == date(2024, 8, 15)
+        assert _resolve_single_date("大前年8月15日聚餐", TODAY) == date(2023, 8, 15)
+        assert _resolve_single_date("明年3月1号交押金", TODAY) == date(2027, 3, 1)
+        assert _resolve_single_date("后年3月1号交押金", TODAY) == date(2028, 3, 1)
+        # explicit 4-digit year wins; 今年 (even a future date) is respected
+        assert _resolve_single_date("2025年6月1号买机票", TODAY) == date(2025, 6, 1)
+        assert _resolve_single_date("今年12月1号聚餐", TODAY) == date(2026, 12, 1)
+        # same date text a year apart: last-year past date stays last-year
+        assert _resolve_single_date("去年12月25号聚餐", TODAY) == date(2025, 12, 25)
+
     def test_this_month_day(self):
         assert _resolve_single_date("本月2号交房租", TODAY) == date(2026, 10, 2)
 

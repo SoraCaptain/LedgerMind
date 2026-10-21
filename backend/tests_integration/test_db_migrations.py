@@ -66,7 +66,9 @@ def test_default_currencies_seeded(integration_engine):
     cfg = AlembicConfig(os.path.join(BACKEND_DIR, "alembic.ini"))
     cfg.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
     try:
-        command.downgrade(cfg, "-1")
+        # anchor below the seed migration by revision id — a "-1" offset
+        # rots as new migrations land on top of head
+        command.downgrade(cfg, "b41f017eaa20")
         # pre-migration state plus user edits: a renamed default row and a
         # deleted one — ON CONFLICT must keep the former, resurrect the latter.
         # Clear first: in isolation no sibling teardown has truncated yet.

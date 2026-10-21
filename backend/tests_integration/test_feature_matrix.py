@@ -58,7 +58,7 @@ def rates(monkeypatch):
     """Pin every get_rate reference the routers/services hold (from,to)->r."""
     table: dict[tuple[str, str], float | None] = {}
 
-    def fake(f, t):
+    def fake(f, t, on_date=None):
         return table.get((f.upper(), t.upper()))
 
     import app.routers.currencies as cur_mod
@@ -313,7 +313,7 @@ class TestFx:
         rates[("JPY", "CNY")] = 0.048
         r = client.get("/api/v1/currencies/rate?from_currency=jpy&to_currency=cny")
         assert r.status_code == 200
-        assert r.json() == {"from": "JPY", "to": "CNY", "rate": 0.048}
+        assert r.json() == {"from": "JPY", "to": "CNY", "rate": 0.048, "date": None}
         rates[("XXX", "YYY")] = None
         assert client.get("/api/v1/currencies/rate?from_currency=xxx&to_currency=yyy").status_code == 503
 
@@ -325,7 +325,8 @@ class TestFx:
         }).json()
         assert Decimal(tx["exchange_rate"]) == Decimal("0.05")
         assert Decimal(tx["base_amount"]) == Decimal("50.0000")
-        assert tx["foreign_currency"] is None  # REST create keeps markers unset
+        assert tx["foreign_currency"] == "JPY"  # create derives the markers
+        assert Decimal(tx["foreign_currency_rate"]) == Decimal("0.05")
 
         rates[("JPY", "CNY")] = 0.06
         # amount-only edit KEEPS the recorded rate (original conversion preserved)

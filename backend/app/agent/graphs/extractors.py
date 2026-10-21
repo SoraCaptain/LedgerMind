@@ -65,12 +65,24 @@ def _resolve_single_date(text: str, today: date) -> date | None:
     m = re.search(r"本月(\d{1,2})[日号]", text)
     if m:
         return _safe_date(today.year, today.month, int(m.group(1)))
-    m = re.search(r"(\d{1,2})月(\d{1,2})[日号]", text)
+    m = re.search(r"(?:(大前|[前去今明后])年|(\d{4})\s*年)?\s*(\d{1,2})月(\d{1,2})[日号]", text)
     if m:
-        d = _safe_date(today.year, int(m.group(1)), int(m.group(2)))
+        rel, explicit_y, mo, day = m.groups()
+        _YEAR_OFFSETS = {"大前": -3, "前": -2, "去": -1, "今": 0, "明": 1, "后": 2}
+        if explicit_y is not None:
+            y = int(explicit_y)
+        elif rel is not None:
+            y = today.year + _YEAR_OFFSETS[rel]
+        else:
+            y = today.year
+        d = _safe_date(y, int(mo), int(day))
         if d is None:
             return None
-        return _shift_year(d, -1) if d > today else d  # future date → last year
+        # a stated year (去年/前年/大前年/后年/今年/20XX年) pins it; only a
+        # bare future date is assumed to be last year's occurrence
+        if rel is None and explicit_y is None:
+            return _shift_year(d, -1) if d > today else d
+        return d
     return None
 
 
