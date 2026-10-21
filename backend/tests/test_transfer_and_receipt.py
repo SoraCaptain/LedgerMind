@@ -289,7 +289,7 @@ async def test_transfer_side_answer_ignores_stray_currency():
 
 
 def test_currency_stated_evidence():
-    from app.agent.graphs.nodes.transactions import _currency_stated
+    from app.agent.graphs.nodes.txn_flows import _currency_stated
 
     assert _currency_stated("HKD", "恒生转招行 58564.45港币")
     assert _currency_stated("CNY", "到账5000块")

@@ -864,7 +864,7 @@ class TestAgentRefund:
             title="美国运通订单", currency="USD", exchange_rate=7.0, base=700.0,
         )
         monkeypatch.setattr(
-            "app.agent.graphs.nodes.transactions.get_rate",
+            "app.agent.graphs.nodes.txn_flows.get_rate",
             lambda cur, base, on_date=None: 0.14,  # 1 CNY ≈ 0.14 USD
         )
         rt = await self._runtime()
@@ -926,7 +926,7 @@ class TestAgentRefund:
             title="美国运通订单", currency="USD", exchange_rate=7.0, base=700.0,
         )
         monkeypatch.setattr(
-            "app.agent.graphs.nodes.transactions.get_rate",
+            "app.agent.graphs.nodes.txn_flows.get_rate",
             lambda cur, base, on_date=None: 0.01,  # JPY→USD preview: 1000 JPY ≈ 10 USD
         )
         rt = await self._runtime()

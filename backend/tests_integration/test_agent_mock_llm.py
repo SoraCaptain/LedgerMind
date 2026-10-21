@@ -71,7 +71,7 @@ class TestCurrencyMismatchGraph:
     """The designed ①→汇率→确认 sequence, driven at graph level."""
 
     async def test_user_provided_rate_flow(self, fake_llm, db, seed_user, monkeypatch):
-        import app.agent.graphs.nodes.transactions as node_tx
+        import app.agent.graphs.nodes.txn_flows as node_tx
         import app.agent.tools.transactions_tools as tools_tx
 
         # Deterministic "live" rate regardless of frankfurter availability
@@ -129,7 +129,7 @@ class TestCurrencyMismatchGraph:
         user_choice-branching fix (the asked_count double-bump used to skip
         the menu and record on turn 2). ② fetches the rate and asks for
         confirmation; yes records."""
-        import app.agent.graphs.nodes.transactions as node_tx
+        import app.agent.graphs.nodes.txn_flows as node_tx
         import app.agent.tools.transactions_tools as tools_tx
 
         monkeypatch.setattr(node_tx, "get_rate", lambda f, t: 7.8)

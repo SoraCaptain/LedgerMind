@@ -206,7 +206,7 @@ async def test_node_switch_ledger_backdated_uses_historical(monkeypatch, db):
     finally:
         db2.close()
 
-    from app.agent.graphs.nodes import transactions as txn_nodes
+    from app.agent.graphs.nodes import txn_flows as txn_nodes
     seen: list[str | None] = []
 
     def fake(frm, to, on_date=None):
@@ -246,7 +246,7 @@ async def test_node_agent_rate_branch_backdated(monkeypatch, db):
     """The mismatch「②查实时汇率确认」branch quotes the dated rate for a
     backdated txn (it used to quote today's)."""
     acc = _mk_account("HR节点账户")
-    from app.agent.graphs.nodes import transactions as txn_nodes
+    from app.agent.graphs.nodes import txn_flows as txn_nodes
 
     seen: list[str | None] = []
 

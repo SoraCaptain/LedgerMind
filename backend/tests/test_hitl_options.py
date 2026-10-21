@@ -225,7 +225,7 @@ async def test_mismatch_menu_options():
 async def test_switch_ledger_options_exclude_current(client, db):
     """Ledger quick options list every ledger EXCEPT the active one."""
     from app.models.ledger import Ledger
-    from app.agent.graphs.nodes.transactions import _ledger_options
+    from app.agent.graphs.nodes.txn_flows import _ledger_options
 
     other = Ledger(owner_id=TEST_USER_ID, name="旅行", currency="JPY")
     db.add(other)
