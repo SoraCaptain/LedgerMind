@@ -221,14 +221,14 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             target_id = data.get("refund_target_id")
             if not target_id:
                 return {
-                    "reply": "退款缺少原支出链接，请重发（如「亚马逊那笔退款 97」或「#12 退款 97」）。",
+                    "reply": tr(lang, "txn.refund_missing_link"),
                     "intent": "record_transaction",
                 }
             try:
                 refund_original = resolve_refund_original(db, state_user_id, int(target_id), ledger_id)
             except HTTPException as exc:
                 return {
-                    "reply": f"❌ {exc.detail} 这笔退款没有记录。",
+                    "reply": tr(lang, "txn.refund_not_recorded", error=exc.detail),
                     "intent": "record_transaction",
                 }
 
@@ -237,14 +237,14 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             target_id = data.get("proxy_target_id")
             if not target_id:
                 return {
-                    "reply": "代购回款缺少垫付链接，请重发（如「奶茶那笔回款 105」或「#12 回款 105」）。",
+                    "reply": tr(lang, "txn.proxy_missing_link"),
                     "intent": "record_transaction",
                 }
             try:
                 proxy_advance = resolve_proxy_original(db, state_user_id, int(target_id), ledger_id)
             except HTTPException as exc:
                 return {
-                    "reply": f"❌ {exc.detail} 这笔回款没有记录。",
+                    "reply": tr(lang, "txn.proxy_not_recorded", error=exc.detail),
                     "intent": "record_transaction",
                 }
 
@@ -270,7 +270,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             if to_account is None:
                 return {"reply": _account_clarify_text(db, to_name, state_user_id, to_reason, role="转入", lang=lang)}
             if to_account.id == account.id:
-                return {"reply": "转出和转入不能是同一个账户，请换一个转入账户。"}
+                return {"reply": tr(lang, "txn.same_account")}
             from_cur = (account.default_currency or settings.BASE_CURRENCY).upper()
             dest_cur = (to_account.default_currency or settings.BASE_CURRENCY).upper()
             # An unstated currency on a transfer means the from-account's own
@@ -368,7 +368,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             try:
                 check_refund_cap(db, refund_original, amt, cur, base_amount)
             except HTTPException as exc:
-                return {"reply": f"❌ {exc.detail} 这笔退款没有记录。", "intent": "record_transaction"}
+                return {"reply": tr(lang, "txn.refund_not_recorded", error=exc.detail), "intent": "record_transaction"}
 
         foreign_cur = cur if cur != ledger_currency else None
         foreign_rate = Decimal(str(data.get("foreign_currency_rate"))) if data.get("foreign_currency_rate") else (computed_rate if cur != ledger_currency else None)
@@ -411,44 +411,59 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             # that is the number that matches the user's fee intuition
             sum_orig, _, all_same = refund_legs(db, refund_original)
             refunded = refunded_base_total(db, refund_original.id)
-            label = refund_original.title or refund_original.merchant or "原支出"
-            back = (
-                f"↩ {refund_original.txn_date:%Y-%m-%d} {float(refund_original.original_amount):g} {refund_original.currency}"
+            label = refund_original.title or refund_original.merchant or tr(lang, "txn.orig_expense_label")
+            back = tr(
+                lang, "txn.refund_back_line",
+                date=refund_original.txn_date.strftime("%Y-%m-%d"),
+                amount=f"{float(refund_original.original_amount):g}",
+                currency=refund_original.currency,
             )
             if all_same and cur.upper() == (refund_original.currency or "").upper():
-                back += f" · 原币净支出 {float(refund_original.original_amount - sum_orig):g} {refund_original.currency}"
-            back += f" · 账本币净支出 {float(refund_original.base_amount - refunded):g} {ledger_currency}"
-            reply = (
-                f"✅ 已记录退款 {amt} {cur} · 冲减「{label}」(#{refund_original.id})\n{back}"
+                back += tr(
+                    lang, "txn.refund_back_net_orig",
+                    net=f"{float(refund_original.original_amount - sum_orig):g}",
+                    currency=refund_original.currency,
+                )
+            back += tr(
+                lang, "txn.refund_back_net_base",
+                net=f"{float(refund_original.base_amount - refunded):g}",
+                currency=ledger_currency,
             )
+            reply = tr(
+                lang, "txn.refund_recorded",
+                amount=amt, currency=cur, label=label, tx_id=refund_original.id,
+            ) + "\n" + back
         elif proxy_advance is not None:
             # settlement AFTER this leg: Σ includes it (already committed);
             # NO cap — a negative net IS the surplus (代购收入), a positive
             # one the pending shortfall (认赔后进垫付月支出)
             sum_orig, sum_base, all_same = proxy_repayment_totals(db, proxy_advance)
-            label = proxy_advance.title or proxy_advance.merchant or "代购垫付"
-            reply = f"✅ 已记录代购回款 {amt} {cur} · 冲抵「{label}」(#{proxy_advance.id})"
+            label = proxy_advance.title or proxy_advance.merchant or tr(lang, "txn.advance_label")
+            reply = tr(
+                lang, "txn.proxy_in_recorded",
+                amount=amt, currency=cur, label=label, tx_id=proxy_advance.id,
+            )
+            month = proxy_advance.txn_date.strftime("%Y-%m")
             if all_same and cur.upper() == (proxy_advance.currency or "").upper():
                 net = float(proxy_advance.original_amount) - float(sum_orig)
                 if net < 0:
-                    reply += f"\n💰 差价 +{abs(net):g} {cur}（计入「代购收入」，与汇率无关）"
+                    reply += tr(lang, "txn.proxy_surplus_orig", net=f"{abs(net):g}", currency=cur)
                 elif net > 0:
-                    reply += (f"\n⏳ 还差 {net:g} {cur} 未回"
-                              f"（垫付认赔后计入 {proxy_advance.txn_date:%Y-%m} 支出）")
+                    reply += tr(lang, "txn.proxy_short_orig", net=f"{net:g}", currency=cur, month=month)
                 else:
-                    reply += "\n✅ 恰好结清"
+                    reply += tr(lang, "txn.proxy_settled")
             else:
                 net = float(proxy_advance.base_amount) - float(sum_base)
                 if net < 0:
-                    reply += f"\n💰 差价 ≈ {abs(net):g} {ledger_currency}（计入「代购收入」）"
+                    reply += tr(lang, "txn.proxy_surplus_base", net=f"{abs(net):g}", currency=ledger_currency)
                 elif net > 0:
-                    reply += (f"\n⏳ 还差 ≈ {net:g} {ledger_currency} 未回"
-                              f"（垫付认赔后计入 {proxy_advance.txn_date:%Y-%m} 支出）")
+                    reply += tr(lang, "txn.proxy_short_base", net=f"{net:g}", currency=ledger_currency, month=month)
                 else:
-                    reply += "\n✅ 恰好结清"
+                    reply += tr(lang, "txn.proxy_settled")
         elif tx_type == "proxy_out":
-            reply = f"✅ 已记录代购垫付 {amt} {cur} · {cat.name if cat else '未分类'}"
-            reply += "\n⏳ 回款时说「他把代购的钱转我了」，差价会自动计入「代购收入」"
+            cat_label = cat.name if cat else tr(lang, "txn.uncategorized")
+            reply = tr(lang, "txn.proxy_out_recorded", amount=amt, currency=cur, category=cat_label)
+            reply += tr(lang, "txn.proxy_out_hint")
         else:
             cat_label = cat.name if cat else tr(lang, "txn.uncategorized")
             reply = tr(lang, "txn.recorded", type=tx_type, category=cat_label, amount=amt, currency=cur)
@@ -461,11 +476,11 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         if to_account is not None:
             reply += f"\n{account.name} → {to_account.name}"
             if to_amount_val is not None:
-                reply += f"（到账 {to_amount_val} {to_currency_val}）"
+                reply += tr(lang, "txn.transfer_to_amount", amount=to_amount_val, currency=to_currency_val)
             elif to_currency_val is not None:
-                reply += "（到账金额待折算，可编辑补填）"
+                reply += tr(lang, "txn.transfer_to_pending")
             if invalid_to_amount:
-                reply += "\n⚠️ 到账金额无效，未记录；可在交易编辑里补填到账金额"
+                reply += tr(lang, "txn.transfer_to_invalid")
         else:
             # Echo the resolved account — especially important when the name
             # was typo-matched, so the user can catch a wrong resolution.
@@ -503,6 +518,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
 
 
 async def query_transactions_node(state: LedgerGraphState) -> dict:
+    lang = lang_of(state)
     data = state.get("preliminary_data", {})
     category_id = None
     uncategorized = False
@@ -517,7 +533,7 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         finally:
             db.close()
         if cat is None:
-            return {"reply": f"没有叫「{cat_name}」的分类，可以说「分类列表」看看有哪些。"}
+            return {"reply": tr(lang, "query.no_such_category", name=cat_name)}
         category_id = cat.id
     account_id = None
     acc_name = (data.get("account") or "").strip()
@@ -526,7 +542,7 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
         try:
             account, acc_reason = _resolve_account(db, acc_name, state.get("user_id"))
             if account is None:
-                return {"reply": _account_clarify_text(db, acc_name, state.get("user_id"), acc_reason)}
+                return {"reply": _account_clarify_text(db, acc_name, state.get("user_id"), acc_reason, lang=lang)}
         finally:
             db.close()
         account_id = account.id
@@ -559,12 +575,12 @@ async def query_transactions_node(state: LedgerGraphState) -> dict:
     done({"returned": len(r) if isinstance(r, list) else 0,
           "error": r.get("error") if isinstance(r, dict) else None})
     if isinstance(r, dict) and "error" in r:
-        return {"reply": f"查询失败: {r['error']}"}
+        return {"reply": tr(lang, "query.failed", error=r["error"])}
     if not r:
-        return {"reply": "没有匹配的交易记录。"}
-    scope = f"账本 {ledger_label} " if ledger_label else ""
-    order_label = {"amount_desc": "金额最高", "amount_asc": "金额最低"}.get(order)
-    lines = [f"📋 {scope}{order_label or '最近'} {len(r)} 笔交易："]
+        return {"reply": tr(lang, "query.empty")}
+    scope = tr(lang, "query.scope_ledger", label=ledger_label) if ledger_label else ""
+    order_label = {"amount_desc": tr(lang, "query.order_desc"), "amount_asc": tr(lang, "query.order_asc")}.get(order)
+    lines = [tr(lang, "query.header", scope=scope, order=order_label or tr(lang, "query.order_recent"), n=len(r))]
     for tx in r:
         emoji = {"expense": "💸", "income": "💰", "transfer": "🔄"}.get(tx.get("type",""), "📝")
         # amount-ranked rows mix original currencies — disclose the comparable base value
@@ -580,17 +596,18 @@ async def update_or_delete_node(state: LedgerGraphState) -> dict:
     # the gate→extractor path whose output never carries it — the record
     # node's merge keeps such parked markers alive
     data = merge_resume_fields(state)
+    lang = lang_of(state)
     action = data.get("action", "")
     tx_id = data.get("tx_id")
 
     if not tx_id:
-        return {"reply": "请提供要更新/删除的交易编号 #ID。"}
+        return {"reply": tr(lang, "upd.no_txid")}
 
     if action == "delete":
         r = json.loads(delete_transaction.invoke({"tx_id": tx_id, "user_id": state.get("user_id")}))
         if r.get("ok"):
-            return {"reply": f"✅ 已删除交易 #{tx_id}"}
-        return {"reply": f"删除失败: {r.get('error')}"}
+            return {"reply": tr(lang, "upd.deleted", tx_id=tx_id)}
+        return {"reply": tr(lang, "upd.delete_failed", error=r.get("error"))}
 
     elif action == "update":
         updates = data.get("updates") or {}
@@ -601,10 +618,9 @@ async def update_or_delete_node(state: LedgerGraphState) -> dict:
             # after two asks fall back to a terminal how-to (refund re-ask
             # uses the same asked_count cap).
             if (state.get("asked_count") or 0) >= 2:
-                return {"reply": f"请直接说明要改交易 #{tx_id} 的哪一项，例如「更新 #{tx_id} 金额 100」。"}
+                return {"reply": tr(lang, "upd.ask_field_final", tx_id=tx_id)}
             return {
-                "pending_interrupt_reason": (
-                    f"要改交易 #{tx_id} 的哪一项？例如「金额 100」「分类改成餐饮」「备注打车」"),
+                "pending_interrupt_reason": tr(lang, "upd.ask_field", tx_id=tx_id),
                 "intent": "update_or_delete_transaction",
                 "preliminary_data": {"action": "update", "tx_id": tx_id},
             }
@@ -626,10 +642,10 @@ async def update_or_delete_node(state: LedgerGraphState) -> dict:
         r = json.loads(update_transaction.invoke(invoke_args))
         if r.get("ok"):
             if "proxy_closed" in updates and updates["proxy_closed"]:
-                return {"reply": f"✅ 已认赔关闭 #{tx_id}，缺口将计入垫付当月支出（回款会自动冲减；说「重开 #{tx_id}」可撤销）"}
+                return {"reply": tr(lang, "upd.proxy_closed", tx_id=tx_id)}
             if "proxy_closed" in updates:
-                return {"reply": f"✅ 已重开 #{tx_id}，回到等待回款状态"}
-            return {"reply": f"✅ 已更新交易 #{tx_id}"}
-        return {"reply": f"更新失败: {r.get('error')}"}
+                return {"reply": tr(lang, "upd.proxy_reopened", tx_id=tx_id)}
+            return {"reply": tr(lang, "upd.updated", tx_id=tx_id)}
+        return {"reply": tr(lang, "upd.update_failed", error=r.get("error"))}
 
-    return {"reply": "请指定操作：更新 #ID 金额 100 或 删除 #ID"}
+    return {"reply": tr(lang, "upd.unknown_action")}

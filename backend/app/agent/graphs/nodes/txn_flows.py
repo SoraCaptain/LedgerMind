@@ -312,6 +312,7 @@ def _transfer_sides_flow(
     the sides are settled and the caller records with the returned amt/cur.
     Mutates data in place (amount / to_amount / side-stash keys / currency).
     """
+    lang = lang_of(state)
     user_answer = (state.get("text") or "").strip()
     if dest_cur != from_cur:
         # Both sides of a cross-currency transfer are mandatory: with
@@ -356,9 +357,10 @@ def _transfer_sides_flow(
     # A transfer leaves the from-account in its own currency — any
     # other stated currency corrupts the from-side balance.
     if cur != from_cur:
-        return {"reply": (
-            f"{account.name} 是 {from_cur} 账户，转出金额需用 {from_cur}（本次按 {cur} 记）。"
-            f"请用 {from_cur} 金额重发，例如「{account.name}转{to_account.name} 5000 {from_cur}」。"
+        return {"reply": tr(
+            lang, "side.from_currency_reject",
+            account=account.name, from_cur=from_cur, cur=cur,
+            to_account=to_account.name,
         )}, amt, cur
     if dest_cur != from_cur:
         folded_answer = fold_script(user_answer)
@@ -368,19 +370,18 @@ def _transfer_sides_flow(
             and not stated_currency
             and data.get("user_choice") in (None, "transfer_side")
         ):
-            menu = (
-                f"「{amt}」是支出还是收入？\n"
-                f"① 支出：转出 {amt} {from_cur}（{account.name} 扣款）\n"
-                f"② 收入：到账 {amt} {dest_cur}（{to_account.name} 入账）\n"
-                f"回复后请再告诉我另一侧的金额"
+            menu = tr(
+                lang, "side.menu",
+                amount=amt, from_cur=from_cur, dest_cur=dest_cur,
+                account=account.name, to_account=to_account.name,
             )
             asked = state.get("asked_count", 0)
             if asked == 0:
                 return {
                     "pending_interrupt_reason": menu,
                     "interrupt_payload": {"options": [
-                        {"label": f"① 支出/转出 {amt} {from_cur}", "value": "1"},
-                        {"label": f"② 收入/到账 {amt} {dest_cur}", "value": "2"},
+                        {"label": tr(lang, "side.opt_expense", amount=amt, from_cur=from_cur), "value": "1"},
+                        {"label": tr(lang, "side.opt_income", amount=amt, dest_cur=dest_cur), "value": "2"},
                     ]},
                     "intent": "record_transaction",
                     "preliminary_data": {
@@ -392,9 +393,9 @@ def _transfer_sides_flow(
             if (user_answer in ("1", "①") or "支出" in folded_answer
                     or "转出" in folded_answer or _EN_EXPENSE_RE.search(user_answer)):
                 return {
-                    "pending_interrupt_reason": (
-                        f"转出 {amt} {from_cur}（{account.name} 扣款）。"
-                        f"到账金额是多少（{dest_cur}）？"
+                    "pending_interrupt_reason": tr(
+                        lang, "side.ask_to_amount",
+                        amount=amt, from_cur=from_cur, account=account.name, dest_cur=dest_cur,
                     ),
                     "intent": "record_transaction",
                     "preliminary_data": {
@@ -406,9 +407,9 @@ def _transfer_sides_flow(
             if (user_answer in ("2", "②") or "收入" in folded_answer
                     or "到账" in folded_answer or _EN_INCOME_RE.search(user_answer)):
                 return {
-                    "pending_interrupt_reason": (
-                        f"到账 {amt} {dest_cur}（{to_account.name} 入账）。"
-                        f"转出金额是多少（{from_cur}）？"
+                    "pending_interrupt_reason": tr(
+                        lang, "side.ask_from_amount",
+                        amount=amt, dest_cur=dest_cur, to_account=to_account.name, from_cur=from_cur,
                     ),
                     "intent": "record_transaction",
                     "preliminary_data": {
@@ -418,10 +419,10 @@ def _transfer_sides_flow(
                     "asked_count": 2,
                 }, amt, cur
             return {
-                "pending_interrupt_reason": f"请回复 ①/②：\n{menu}",
+                "pending_interrupt_reason": tr(lang, "side.reask", menu=menu),
                 "interrupt_payload": {"options": [
-                    {"label": f"① 支出/转出 {amt} {from_cur}", "value": "1"},
-                    {"label": f"② 收入/到账 {amt} {dest_cur}", "value": "2"},
+                    {"label": tr(lang, "side.opt_expense", amount=amt, from_cur=from_cur), "value": "1"},
+                    {"label": tr(lang, "side.opt_income", amount=amt, dest_cur=dest_cur), "value": "2"},
                 ]},
                 "intent": "record_transaction",
                 "preliminary_data": {
@@ -433,9 +434,9 @@ def _transfer_sides_flow(
         if data.get("to_amount") is None and data.get("amount") not in (None, "", 0):
             known_out = data.get("amount")
             return {
-                "pending_interrupt_reason": (
-                    f"转出 {known_out} {from_cur}（{account.name} 扣款）。"
-                    f"到账金额是多少（{dest_cur}）？"
+                "pending_interrupt_reason": tr(
+                    lang, "side.ask_to_amount",
+                    amount=known_out, from_cur=from_cur, account=account.name, dest_cur=dest_cur,
                 ),
                 "intent": "record_transaction",
                 "preliminary_data": {
@@ -447,9 +448,9 @@ def _transfer_sides_flow(
         if data.get("amount") in (None, "", 0) and data.get("to_amount") is not None:
             raw_in = data.get("to_amount")
             return {
-                "pending_interrupt_reason": (
-                    f"到账 {raw_in} {dest_cur}（{to_account.name} 入账）。"
-                    f"转出金额是多少（{from_cur}）？"
+                "pending_interrupt_reason": tr(
+                    lang, "side.ask_from_amount",
+                    amount=raw_in, dest_cur=dest_cur, to_account=to_account.name, from_cur=from_cur,
                 ),
                 "intent": "record_transaction",
                 "preliminary_data": {
@@ -475,7 +476,7 @@ def _refund_option(tx: Transaction) -> dict:
     return {"label": " · ".join(label), "value": f"#{tx.id}"}
 
 
-def _refund_confirm_interrupt(db, data: dict, original: Transaction) -> dict:
+def _refund_confirm_interrupt(db, data: dict, original: Transaction, lang: str) -> dict:
     """One yes/no round showing the net effect before anything is written.
     Same-currency refunds net in the ORIGINAL's currency (rate-independent);
     a cross-currency refund previews against the original converted at the
@@ -489,16 +490,19 @@ def _refund_confirm_interrupt(db, data: dict, original: Transaction) -> dict:
     refund_cur = (data.get("currency") or "").upper()
     orig_cur = (original.currency or "").upper() or (refund_cur or "")
     sum_orig, _sum_base, all_same = refund_legs(db, original)
-    label = original.title or original.merchant or "原支出"
+    label = original.title or original.merchant or tr(lang, "txn.orig_expense_label")
     header = (
         f"#{original.id} {original.txn_date:%Y-%m-%d} {label} "
         f"{original.original_amount:g} {original.currency}"
     )
     if all_same and refund_cur == orig_cur:
         net = float(original.original_amount) - float(sum_orig) - amt
-        detail = f"本次退款 {amt:g} {refund_cur}，冲减后净支出 {net:g} {orig_cur}（原币差额，与汇率无关）"
+        detail = tr(
+            lang, "refund.detail_same",
+            amount=f"{amt:g}", currency=refund_cur, net=f"{net:g}", orig_currency=orig_cur,
+        )
         if net < 0:
-            detail += "；⚠️ 超出未退部分，确认时会被拒绝"
+            detail += tr(lang, "refund.detail_over")
     else:
         # cross-currency: compare in the ORIGINAL's currency at the live rate
         amt_cmp, approx = amt, False
@@ -510,18 +514,19 @@ def _refund_confirm_interrupt(db, data: dict, original: Transaction) -> dict:
                 amt_cmp = None
         if amt_cmp is not None:
             net = float(original.original_amount) - float(sum_orig) - amt_cmp
-            detail = (
-                f"本次退款 {amt:g} {refund_cur}，冲减后净支出 "
-                f"{'≈ ' if approx else ''}{net:g} {orig_cur}（按实时汇率折算比）"
+            detail = tr(
+                lang, "refund.detail_cross",
+                amount=f"{amt:g}", currency=refund_cur,
+                approx="≈ " if approx else "", net=f"{net:g}", orig_currency=orig_cur,
             )
         else:
-            detail = f"本次退款 {amt:g} {refund_cur}（实时汇率不可用，净额到记账时按你确认的汇率折算）"
+            detail = tr(lang, "refund.detail_no_rate", amount=f"{amt:g}", currency=refund_cur)
     return {
-        "pending_interrupt_reason": f"退款冲减这笔支出？\n{header}\n{detail}",
+        "pending_interrupt_reason": tr(lang, "refund.confirm_ask", header=header, detail=detail),
         "interrupt_payload": {
             "options": [
-                {"label": "✅ 确认冲减", "value": "确认"},
-                {"label": "取消", "value": "取消"},
+                {"label": tr(lang, "refund.opt_confirm"), "value": "确认"},
+                {"label": tr(lang, "refund.opt_cancel"), "value": "取消"},
             ]
         },
         "intent": "record_transaction",
@@ -545,6 +550,7 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
     a confirmed ``refund_target_id`` — the execute block then records the
     linked txn. Deterministic throughout: explicit #id, else candidate
     scoring; unique hit confirms once, picks from options count as confirmed."""
+    lang = lang_of(state)
     text = (state.get("text") or "").strip()
     user_choice = data.get("user_choice")
 
@@ -566,7 +572,7 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 return None
             # stash lost — fall through to resolution below
         if low in _REFUND_NO or text in _REFUND_NO:
-            return {"reply": "已取消，这笔退款没有记录。"}
+            return {"reply": tr(lang, "refund.cancelled")}
 
     ref = (data.get("original_ref") or "").strip()
     m = re.fullmatch(r"#(\d+)", ref)
@@ -576,17 +582,17 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
         user_id = state.get("user_id")
         ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
         if not ledger_id:
-            return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
+            return {"reply": tr(lang, "txn.no_ledger")}
         ledger = db.get(Ledger, ledger_id)
         if not ledger or ledger.owner_id != user_id:
-            return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
+            return {"reply": tr(lang, "txn.ledger_not_found", ledger_id=ledger_id)}
 
         if m:
             try:
                 original = resolve_refund_original(db, user_id, int(m.group(1)), ledger_id)
             except HTTPException as exc:
                 return {
-                    "reply": f"❌ {exc.detail} 请确认序号，或描述原支出（商户/日期/金额）。",
+                    "reply": tr(lang, "refund.resolve_error", error=exc.detail),
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "user_choice": "refund_pick"},
                 }
@@ -603,7 +609,7 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 if not (data.get("currency") or "").strip():
                     data["currency"] = original.currency
                 return None
-            return _refund_confirm_interrupt(db, data, original)
+            return _refund_confirm_interrupt(db, data, original, lang)
 
         if user_choice == "refund_confirm" and data.get("refund_target_id"):
             # ambiguous confirm answer — re-show the round
@@ -612,8 +618,8 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                     db, user_id, int(data["refund_target_id"]), ledger_id
                 )
             except HTTPException as exc:
-                return {"reply": f"❌ {exc.detail} 这笔退款没有记录。"}
-            return _refund_confirm_interrupt(db, data, original)
+                return {"reply": tr(lang, "refund.not_recorded", error=exc.detail)}
+            return _refund_confirm_interrupt(db, data, original, lang)
 
         candidates = search_refund_candidates(
             db, user_id, ledger_id, ref, Decimal(str(data.get("amount") or 0)),
@@ -622,17 +628,17 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
         if not candidates:
             if (state.get("asked_count") or 0) >= 2:
                 return {
-                    "reply": "还是没匹配到。请直接回交易序号（如 #12，可先问「最近的大额支出」），或换个说法描述那笔支出。"
+                    "reply": tr(lang, "refund.no_match_final")
                 }
             return {
-                "pending_interrupt_reason": "没找到匹配的原支出。是哪笔？回复序号（如 #12）或说说特征（商户/日期/金额）",
+                "pending_interrupt_reason": tr(lang, "refund.no_match_ask"),
                 "intent": "record_transaction",
                 "preliminary_data": {**data, "user_choice": "refund_pick"},
             }
         if len(candidates) == 1:
-            return _refund_confirm_interrupt(db, data, candidates[0])
+            return _refund_confirm_interrupt(db, data, candidates[0], lang)
         return {
-            "pending_interrupt_reason": "退款对应哪笔支出？",
+            "pending_interrupt_reason": tr(lang, "refund.pick_ask"),
             "interrupt_payload": {"options": [_refund_option(t) for t in candidates]},
             "intent": "record_transaction",
             "preliminary_data": {**data, "user_choice": "refund_pick"},
@@ -658,7 +664,7 @@ def _proxy_option(tx: Transaction) -> dict:
     return {"label": " · ".join(label), "value": f"#{tx.id}"}
 
 
-def _proxy_pair_net(db, advance: Transaction, amt: float, collect_cur: str) -> str:
+def _proxy_pair_net(db, advance: Transaction, amt: float, collect_cur: str, lang: str) -> str:
     """One-line settlement preview AFTER adding a `collect_cur amt` leg:
     差价（this repayment overshoots）/ 还差（shortfall pending）/ 恰好结清.
     Same-currency pairs quote the ORIGINAL-currency difference
@@ -678,20 +684,23 @@ def _proxy_pair_net(db, advance: Transaction, amt: float, collect_cur: str) -> s
             if fetched is not None:
                 amt_base, approx = amt * float(fetched), "≈ "
             else:
-                return f"本次回款 {amt:g} {collect_cur}（实时汇率不可用，净额到记账时按你确认的汇率折算）"
+                return tr(lang, "proxy.net_no_rate", amount=f"{amt:g}", currency=collect_cur)
         else:
             amt_base = amt
         net = float(advance.base_amount) - float(sum_base) - amt_base
         dim = base_cur or collect_cur
     if net < 0:
-        return f"本次回款 {amt:g} {collect_cur} · 差价 +{abs(net):g} {dim}（计入「代购收入」{'' if not approx else '，' + approx.strip() + '折算'}）"
+        fx_note = "" if not approx else tr(lang, "proxy.fx_converted_note")
+        return tr(lang, "proxy.net_surplus", amount=f"{amt:g}", currency=collect_cur,
+                  net=f"{abs(net):g}", dim=dim, fx_note=fx_note)
     if net > 0:
-        return (f"本次回款 {amt:g} {collect_cur} · 还差 {approx}{net:g} {dim} 未回"
-                f"（垫付认赔后计入 {advance.txn_date:%Y-%m} 支出）")
-    return f"本次回款 {amt:g} {collect_cur} · 恰好结清"
+        return tr(lang, "proxy.net_short", amount=f"{amt:g}", currency=collect_cur,
+                  approx=approx, net=f"{net:g}", dim=dim,
+                  month=advance.txn_date.strftime("%Y-%m"))
+    return tr(lang, "proxy.net_settled", amount=f"{amt:g}", currency=collect_cur)
 
 
-def _proxy_confirm_interrupt(db, data: dict, advance: Transaction) -> dict:
+def _proxy_confirm_interrupt(db, data: dict, advance: Transaction, lang: str) -> dict:
     """One yes/no round previewing the pair's settlement before anything is
     written (mirror of _refund_confirm_interrupt; over-repayment is LEGAL
     here — the surplus is the fee — so no cap warning line)."""
@@ -700,19 +709,20 @@ def _proxy_confirm_interrupt(db, data: dict, advance: Transaction) -> dict:
         data["currency"] = advance.currency
     amt = float(data.get("amount") or 0)
     collect_cur = (data.get("currency") or "").upper()
-    label = advance.title or advance.merchant or "代购垫付"
+    label = advance.title or advance.merchant or tr(lang, "txn.advance_label")
     header = (
         f"#{advance.id} {advance.txn_date:%Y-%m-%d} {label} "
         f"{advance.original_amount:g} {advance.currency}"
     )
     return {
-        "pending_interrupt_reason": (
-            f"代购回款冲这笔垫付？\n{header}\n{_proxy_pair_net(db, advance, amt, collect_cur)}"
+        "pending_interrupt_reason": tr(
+            lang, "proxy.confirm_ask", header=header,
+            detail=_proxy_pair_net(db, advance, amt, collect_cur, lang),
         ),
         "interrupt_payload": {
             "options": [
-                {"label": "✅ 确认记回款", "value": "确认"},
-                {"label": "取消", "value": "取消"},
+                {"label": tr(lang, "proxy.opt_confirm"), "value": "确认"},
+                {"label": tr(lang, "proxy.opt_cancel"), "value": "取消"},
             ]
         },
         "intent": "record_transaction",
@@ -730,22 +740,27 @@ def _proxy_confirm_interrupt(db, data: dict, advance: Transaction) -> dict:
     }
 
 
-def _settle_plan_lines(plan: list[dict], total: str, cur: str, ledger_cur: str = "") -> str:
+def _settle_plan_lines(plan: list[dict], total: str, cur: str, ledger_cur: str = "", lang: str = "zh") -> str:
     lines = []
     for row in plan:
-        tag = f"（含差价 {float(row['surplus']):g}）" if float(row.get("surplus") or 0) > 0 else ""
-        lines.append(f"· {float(row['amount']):g} {row['currency']} → #{row['advance_id']} {row['label']}{tag}")
+        tag = tr(lang, "proxy.settle_line_surplus", surplus=f"{float(row['surplus']):g}") \
+            if float(row.get("surplus") or 0) > 0 else ""
+        lines.append(tr(
+            lang, "proxy.settle_line",
+            amount=f"{float(row['amount']):g}", currency=row["currency"],
+            tx_id=row["advance_id"], label=row["label"], surplus_tag=tag,
+        ))
     surplus_total = sum(float(r.get("surplus") or 0) for r in plan)
     dim = f" {ledger_cur}" if ledger_cur else ""
-    tail = (f"\n差价合计 {surplus_total:g}{dim}（计入「代购收入」）" if surplus_total > 0
-            else "\n恰好按欠款分配，无差价")
-    return f"一次性结清 {total} {cur}：\n" + "\n".join(lines) + tail
+    tail = (tr(lang, "proxy.settle_surplus_total", total=f"{surplus_total:g}", dim=dim)
+            if surplus_total > 0 else tr(lang, "proxy.settle_no_surplus"))
+    return tr(lang, "proxy.settle_title", total=total, currency=cur) + "\n" + "\n".join(lines) + tail
 
 
-def _settle_plan_payload(db, allocations) -> list[dict]:
+def _settle_plan_payload(db, allocations, lang: str) -> list[dict]:
     rows = []
     for a in allocations:
-        label = a.advance.title or a.advance.merchant or "代购垫付"
+        label = a.advance.title or a.advance.merchant or tr(lang, "txn.advance_label")
         rows.append({
             "advance_id": a.advance.id, "amount": str(a.amount),
             "currency": a.currency, "surplus": str(a.surplus), "label": label,
@@ -759,6 +774,7 @@ def _proxy_settlement_flow(state: LedgerGraphState, data: dict, db) -> dict | No
     db transaction (PROXY_DESIGN §8). Returns an interrupt/abort/success
     dict, or None when the plan can't cover ≥2 advances (single-pair flow
     proceeds instead). Only called inside a proxy_in record."""
+    lang = lang_of(state)
     user_id = state.get("user_id")
     ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
     amt = data.get("amount")
@@ -779,7 +795,7 @@ def _proxy_settlement_flow(state: LedgerGraphState, data: dict, db) -> dict | No
         except Exception:
             options = []
         return {
-            "pending_interrupt_reason": "几笔一起结清，回款到了哪个账户？（之后每一笔都记到它）",
+            "pending_interrupt_reason": tr(lang, "proxy.settle_ask_account"),
             "interrupt_payload": {"options": options},
             "intent": "record_transaction",
             "preliminary_data": {**data, "user_choice": "proxy_settle_account"},
@@ -788,15 +804,15 @@ def _proxy_settlement_flow(state: LedgerGraphState, data: dict, db) -> dict | No
     allocations = plan_proxy_settlement(db, user_id, ledger_id, total, cur)
     if not allocations or len(allocations) < 2:
         return None  # nothing multi to settle — the single-pair flow takes over
-    plan = _settle_plan_payload(db, allocations)
+    plan = _settle_plan_payload(db, allocations, lang)
     return {
         "pending_interrupt_reason": _settle_plan_lines(
-            plan, f"{total:g}", cur, (state.get("current_ledger_currency") or "").upper()
+            plan, f"{total:g}", cur, (state.get("current_ledger_currency") or "").upper(), lang
         ),
         "interrupt_payload": {
             "options": [
-                {"label": f"✅ 按此计划记 {len(plan)} 笔回款", "value": "确认"},
-                {"label": "取消", "value": "取消"},
+                {"label": tr(lang, "proxy.settle_confirm_opt", n=len(plan)), "value": "确认"},
+                {"label": tr(lang, "proxy.settle_cancel_opt"), "value": "取消"},
             ]
         },
         "intent": "record_transaction",
@@ -812,6 +828,7 @@ def _proxy_settle_execute(state: LedgerGraphState, data: dict) -> dict:
     from app.schemas.transaction import normalize_txn_date
     from app.services.proxy import ensure_proxy_income_category
 
+    lang = lang_of(state)
     plan = data.get("proxy_settle_plan") or []
     user_id = state.get("user_id")
     ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
@@ -820,7 +837,7 @@ def _proxy_settle_execute(state: LedgerGraphState, data: dict) -> dict:
     try:
         account, acc_reason = _resolve_account(db, (data.get("account") or "").strip(), user_id)
         if account is None:
-            return {"reply": f"没找到账户「{data.get('account')}」，请重发回款（如「支付宝收 445，几笔一起结清」）。"}
+            return {"reply": tr(lang, "proxy.settle_account_missing", name=data.get("account"))}
         raw_dt = _parse_txn_date(data.get("date"))
         txn_dt = normalize_txn_date(raw_dt)
         on_date = (
@@ -835,7 +852,7 @@ def _proxy_settle_execute(state: LedgerGraphState, data: dict) -> dict:
                 advance = resolve_proxy_original(db, user_id, int(row["advance_id"]), ledger_id)
             except HTTPException as exc:
                 db.rollback()
-                return {"reply": f"❌ #{row['advance_id']} {exc.detail} 本批回款没有记录。"}
+                return {"reply": tr(lang, "proxy.settle_leg_error", tx_id=row["advance_id"], error=exc.detail)}
             amt = Decimal(row["amount"])
             leg_cur = (row["currency"] or "").upper()
             if leg_cur == (advance.currency or "").upper():
@@ -846,7 +863,7 @@ def _proxy_settle_execute(state: LedgerGraphState, data: dict) -> dict:
                     rate, base = _compute_base(amt, leg_cur, ledger_cur, None, on_date)
                 except RateFetchError as exc:
                     db.rollback()
-                    return {"reply": f"❌ {exc} 本批回款没有记录。"}
+                    return {"reply": tr(lang, "proxy.settle_rate_error", error=exc)}
             legs.append(Transaction(
                 type="proxy_in", ledger_id=ledger_id, user_id=user_id,
                 account_id=account.id, proxy_txn_id=advance.id,
@@ -859,17 +876,21 @@ def _proxy_settle_execute(state: LedgerGraphState, data: dict) -> dict:
             ))
         db.add_all(legs)
         db.commit()
-        reply = f"✅ 已记录 {len(legs)} 笔代购回款 · 到账 {account.name}\n" + "\n".join(
-            f"· #{tx.id} {tx.original_amount:g} {tx.currency} → #{row['advance_id']} {row['label']}"
+        reply = tr(lang, "proxy.settle_recorded", n=len(legs), account=account.name) + "\n" + "\n".join(
+            tr(
+                lang, "proxy.settle_leg_line",
+                tx_id=tx.id, amount=f"{tx.original_amount:g}", currency=tx.currency,
+                advance_id=row["advance_id"], label=row["label"],
+            )
             for tx, row in zip(legs, plan)
         )
         surplus_total = sum(float(r.get("surplus") or 0) for r in plan)
         if surplus_total > 0:
-            reply += f"\n💰 差价合计 {surplus_total:g} {ledger_cur}（计入「代购收入」）"
+            reply += tr(lang, "proxy.settle_surplus_note", total=f"{surplus_total:g}", currency=ledger_cur)
         return {"reply": reply}
     except Exception as e:
         db.rollback()
-        return {"reply": f"回款记录失败: {e}"}
+        return {"reply": tr(lang, "proxy.settle_failed", error=e)}
     finally:
         db.close()
 
@@ -881,6 +902,7 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
     carries a confirmed ``proxy_target_id`` — the execute block then records
     the single linked leg. Deterministic throughout: explicit #id, else
     candidate scoring; a pick from the options counts as confirmed."""
+    lang = lang_of(state)
     text = (state.get("text") or "").strip()
     user_choice = data.get("user_choice")
 
@@ -890,17 +912,17 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
         if low in _REFUND_YES or text in _REFUND_YES:
             return _proxy_settle_execute(state, data)
         if low in _REFUND_NO or text in _REFUND_NO:
-            return {"reply": "已取消，这笔回款没有记录。"}
+            return {"reply": tr(lang, "proxy.cancelled")}
         return {
             "pending_interrupt_reason": _settle_plan_lines(
                 data["proxy_settle_plan"], f"{float(data.get('amount') or 0):g}",
                 (data.get("currency") or "").upper() or "",
-                (state.get("current_ledger_currency") or "").upper(),
+                (state.get("current_ledger_currency") or "").upper(), lang,
             ),
             "interrupt_payload": {
                 "options": [
-                    {"label": "✅ 按此计划记回款", "value": "确认"},
-                    {"label": "取消", "value": "取消"},
+                    {"label": tr(lang, "proxy.settle_reconfirm_opt"), "value": "确认"},
+                    {"label": tr(lang, "proxy.settle_cancel_opt"), "value": "取消"},
                 ]
             },
             "intent": "record_transaction",
@@ -921,7 +943,7 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 data["proxy_confirmed"] = True
                 return None
         if low in _REFUND_NO or text in _REFUND_NO:
-            return {"reply": "已取消，这笔回款没有记录。"}
+            return {"reply": tr(lang, "proxy.cancelled")}
 
     ref = (data.get("proxy_ref") or "").strip()
     m = re.fullmatch(r"#(\d+)", ref)
@@ -931,10 +953,10 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
         user_id = state.get("user_id")
         ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
         if not ledger_id:
-            return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
+            return {"reply": tr(lang, "txn.no_ledger")}
         ledger = db.get(Ledger, ledger_id)
         if not ledger or ledger.owner_id != user_id:
-            return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
+            return {"reply": tr(lang, "txn.ledger_not_found", ledger_id=ledger_id)}
 
         # lump trigger №1: the message says "several together", or this is
         # the account-answer round of exactly that flow (the words lived in
@@ -952,7 +974,7 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 advance = resolve_proxy_original(db, user_id, int(m.group(1)), ledger_id)
             except HTTPException as exc:
                 return {
-                    "reply": f"❌ {exc.detail} 请确认序号，或描述那笔垫付（买了什么/大概日期/金额）。",
+                    "reply": tr(lang, "proxy.resolve_error", error=exc.detail),
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "user_choice": "proxy_pick"},
                 }
@@ -966,7 +988,7 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 if not (data.get("currency") or "").strip():
                     data["currency"] = advance.currency
                 return None
-            return _proxy_confirm_interrupt(db, data, advance)
+            return _proxy_confirm_interrupt(db, data, advance, lang)
 
         if user_choice == "proxy_confirm" and data.get("proxy_target_id"):
             try:
@@ -974,8 +996,8 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                     db, user_id, int(data["proxy_target_id"]), ledger_id
                 )
             except HTTPException as exc:
-                return {"reply": f"❌ {exc.detail} 这笔回款没有记录。"}
-            return _proxy_confirm_interrupt(db, data, advance)
+                return {"reply": tr(lang, "proxy.not_recorded", error=exc.detail)}
+            return _proxy_confirm_interrupt(db, data, advance, lang)
 
         candidates = search_proxy_candidates(
             db, user_id, ledger_id, ref, Decimal(str(data.get("amount") or 0)),
@@ -984,10 +1006,10 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
         if not candidates:
             if (state.get("asked_count") or 0) >= 2:
                 return {
-                    "reply": "还是没匹配到。请直接回交易序号（如 #12，可先问「最近的代购垫付」），或换个说法描述那笔垫付。"
+                    "reply": tr(lang, "proxy.no_match_final")
                 }
             return {
-                "pending_interrupt_reason": "没找到匹配的代购垫付。是哪笔？回复序号（如 #12）或说说特征（买了什么/日期/金额）",
+                "pending_interrupt_reason": tr(lang, "proxy.no_match_ask"),
                 "intent": "record_transaction",
                 "preliminary_data": {**data, "user_choice": "proxy_pick"},
             }
@@ -1018,9 +1040,9 @@ def _proxy_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 early = _proxy_settlement_flow(state, data, db)
                 if early is not None:
                     return early
-            return _proxy_confirm_interrupt(db, data, advance)
+            return _proxy_confirm_interrupt(db, data, advance, lang)
         return {
-            "pending_interrupt_reason": "代购回款对应哪笔垫付？",
+            "pending_interrupt_reason": tr(lang, "proxy.pick_ask"),
             "interrupt_payload": {"options": [_proxy_option(t) for t in candidates]},
             "intent": "record_transaction",
             "preliminary_data": {**data, "user_choice": "proxy_pick"},
@@ -1035,21 +1057,22 @@ def _proxy_close_flow(state: LedgerGraphState, data: dict, tx_id, updates: dict)
     Returns the interrupt/abort dict, or None when confirmed — the update
     node then applies `updates` through the update_transaction tool (the
     REST PUT path enforces the same proxy_out-only rule)."""
+    lang = lang_of(state)
     text = (state.get("text") or "").strip()
     low = text.lower()
     if data.get("user_choice") == "proxy_close_confirm":
         if low in _REFUND_YES or text in _REFUND_YES:
             return None  # confirmed — apply
         if low in _REFUND_NO or text in _REFUND_NO:
-            return {"reply": "已取消，这笔垫付保持原样。"}
+            return {"reply": tr(lang, "proxy.close_cancelled")}
         # ambiguous answer — re-show below
 
     db = _get_session()
     try:
         tx = db.get(Transaction, int(tx_id))
         if not tx or tx.user_id != state.get("user_id") or tx.type != "proxy_out":
-            return {"reply": f"认赔只能在代购垫付交易上设置（#{tx_id} 不是）。"}
-        label = tx.title or tx.merchant or "代购垫付"
+            return {"reply": tr(lang, "proxy.close_wrong_type", tx_id=tx_id)}
+        label = tx.title or tx.merchant or tr(lang, "txn.advance_label")
         header = f"#{tx.id} {tx.txn_date:%Y-%m-%d} {label} {float(tx.original_amount):g} {tx.currency}"
         if bool(updates.get("proxy_closed")):
             sum_orig, sum_base, all_same = proxy_repayment_totals(db, tx)
@@ -1061,23 +1084,24 @@ def _proxy_close_flow(state: LedgerGraphState, data: dict, tx_id, updates: dict)
                 dim = tx.base_currency or ""
             if gap <= 0:
                 return {
-                    "reply": (
-                        f"#{tx.id} 已回满（差价 +{abs(gap):g} {dim}），没有缺口可认赔。"
-                        "如要重开垫付请说「重开」。"
+                    "reply": tr(
+                        lang, "proxy.close_full",
+                        tx_id=tx.id, net=f"{abs(gap):g}", dim=dim,
                     )
                 }
-            question = (
-                f"认赔关闭这笔代购垫付？\n{header}\n"
-                f"缺口 {gap:g} {dim} 将计入 {tx.txn_date:%Y-%m} 支出（后续回款会自动冲减）"
+            question = tr(
+                lang, "proxy.close_ask",
+                header=header, gap=f"{gap:g}", dim=dim,
+                month=tx.txn_date.strftime("%Y-%m"),
             )
         else:
-            question = f"重开这笔代购垫付？\n{header}\n缺口将不再计入支出（回到等待回款状态）"
+            question = tr(lang, "proxy.reopen_ask", header=header)
         return {
             "pending_interrupt_reason": question,
             "interrupt_payload": {
                 "options": [
-                    {"label": "✅ 确认", "value": "确认"},
-                    {"label": "取消", "value": "取消"},
+                    {"label": tr(lang, "proxy.close_confirm_opt"), "value": "确认"},
+                    {"label": tr(lang, "proxy.settle_cancel_opt"), "value": "取消"},
                 ]
             },
             "intent": "update_or_delete_transaction",

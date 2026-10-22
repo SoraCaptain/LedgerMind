@@ -13,6 +13,7 @@ from app.agent.graphs.resolvers import (
     _suggest_entities,
 )
 from app.agent.graphs.utils import _normalize_account_currency
+from app.agent.i18n import LIST_SEP, lang_of, ledger_names, tr
 from app.agent.state import LedgerGraphState
 from app.agent.tools.accounts_tools import (
     ACCOUNT_TYPE_LABELS,
@@ -41,6 +42,7 @@ from app.services.exchange_rate import get_rate
 async def create_account_node(state: LedgerGraphState) -> dict:
     """Create a new account. Uses HITL when name/currency are missing —
     the currency is never defaulted silently."""
+    lang = lang_of(state)
     if state.get("pending_question") and state.get("answers_pending") is False:
         # unrelated follow-up — drop the interrupted create-account fields
         saved = {}
@@ -52,7 +54,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
 
     # Safety valve: too many retries
     if asked > 3:
-        return {"reply": "创建账户需要名称和3位货币码。请重新说一次，例如「新建账户 招商银行 HKD」"}
+        return {"reply": tr(lang, "accounts.create_retry")}
 
     name = (data.get("name") or "").strip()
     acc_type = (data.get("type") or "").strip()
@@ -61,7 +63,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
     # HITL round: missing name and currency
     if not name and not currency:
         return {
-            "pending_interrupt_reason": "新账户叫什么名字、用什么货币？例如「招商银行 HKD」",
+            "pending_interrupt_reason": tr(lang, "accounts.ask_name_currency"),
             "intent": "create_account",
             "preliminary_data": data,
             "asked_count": asked + 1,
@@ -70,7 +72,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
     # HITL round: missing name
     if not name:
         return {
-            "pending_interrupt_reason": "好的，告诉我账户名称，例如「招商银行」",
+            "pending_interrupt_reason": tr(lang, "accounts.ask_name"),
             "intent": "create_account",
             "preliminary_data": data,
             "asked_count": asked + 1,
@@ -79,7 +81,7 @@ async def create_account_node(state: LedgerGraphState) -> dict:
     # HITL round: missing/invalid currency (must be a 3-letter code or alias)
     if not currency:
         return {
-            "pending_interrupt_reason": f"账户「{name}」使用哪种货币？回复3位货币码，例如 HKD / CNY / USD / JPY",
+            "pending_interrupt_reason": tr(lang, "accounts.ask_currency", name=name),
             "intent": "create_account",
             "preliminary_data": data,
             "asked_count": asked + 1,
@@ -96,22 +98,24 @@ async def create_account_node(state: LedgerGraphState) -> dict:
         "user_id": state.get("user_id"),
     }))
     if r.get("ok"):
-        off_note = "，表外账户：其交易不计入你的收支统计和资产" if r.get("off_book") else ""
-        return {"reply": f"✅ 账户 '{r['name']}' 已创建 (货币: {currency}{off_note}, ID:{r['account_id']})"}
+        off_note = tr(lang, "accounts.created_off_note") if r.get("off_book") else ""
+        return {"reply": tr(lang, "accounts.created", name=r["name"], currency=currency,
+                           off_note=off_note, account_id=r["account_id"])}
     if "already exists" in str(r.get("error", "")):
-        return {"reply": f"账户「{name}」已存在，无需重复创建。"}
-    return {"reply": f"创建账户失败: {r.get('error')}"}
+        return {"reply": tr(lang, "accounts.exists", name=name)}
+    return {"reply": tr(lang, "accounts.create_failed", error=r.get("error"))}
 
 
 async def update_account_node(state: LedgerGraphState) -> dict:
     """Update an existing account's currency/name/type via conversational entity resolution.
     Direct execution — no confirmation step, no HITL."""
+    lang = lang_of(state)
     data = state.get("preliminary_data", {})
     name = data.get("name")
     updates = data.get("updates") or {}
 
     if not name or not updates:
-        return {"reply": "请告诉我要更新哪个账户的哪个属性，例如「把招商银行的默认货币改成CNY」或「把支付宝改名为支付宝主账户」。"}
+        return {"reply": tr(lang, "accounts.update_missing")}
 
 
     db = _get_session()
@@ -124,13 +128,15 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                 acc_q = acc_q.filter(Account.user_id == state_user_id)
             if reason == "ambiguous":
                 candidates = [a.name for a in acc_q.filter(Account.name.contains(name.strip())).all()]
-                return {"reply": f"账户名「{name}」匹配到多个账户：{'、'.join(candidates)}。请告诉我要操作哪一个。"}
+                return {"reply": tr(lang, "accounts.ambiguous", name=name,
+                                   candidates=LIST_SEP[lang].join(candidates))}
             all_accs = acc_q.all()
             names = [a.name for a in all_accs[:10]]
-            acc_list = ("、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")) if names else "（无）"
-            hints = _suggest_entities(db, name, state_user_id)
-            hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
-            return {"reply": f"未找到账户「{name}」。{hint_line}现有账户：{acc_list}"}
+            acc_list = (LIST_SEP[lang].join(names) + (
+                tr(lang, "acct.more", n=len(all_accs) - 10) if len(all_accs) > 10 else "")) if names else tr(lang, "common.none")
+            hints = _suggest_entities(db, name, state_user_id, lang)
+            hint_line = tr(lang, "accounts.hint", hints=LIST_SEP[lang].join(hints)) if hints else ""
+            return {"reply": tr(lang, "accounts.not_found", name=name, hint_line=hint_line, acc_list=acc_list)}
 
         change_lines: list[str] = []
         ignored_keys: list[str] = []
@@ -139,7 +145,7 @@ async def update_account_node(state: LedgerGraphState) -> dict:
             if key == "currency":
                 cur = str(value).strip().upper()
                 if len(cur) != 3 or not cur.isalpha():
-                    return {"reply": f"货币代码 '{value}' 无效，请用3位货币码（如 HKD、CNY、USD）。"}
+                    return {"reply": tr(lang, "accounts.invalid_currency", value=value)}
                 old = account.default_currency
                 if cur != old:
                     try:
@@ -147,28 +153,30 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                     except ValueError as e:
                         # cascade validates rates before mutating anything —
                         # nothing to roll back, later fields stay unapplied
-                        return {"reply": f"货币修改失败：{e}"}
-                    note = f"（{res['updated']} 笔交易已同步改为 {cur}）" if res["updated"] else ""
-                    change_lines.append(f"货币 {old}→{cur}{note}")
+                        return {"reply": tr(lang, "accounts.currency_failed", error=e)}
+                    note = tr(lang, "accounts.currency_sync_note", n=res["updated"], currency=cur) if res["updated"] else ""
+                    change_lines.append(tr(lang, "accounts.currency_changed", old=old, new=cur, note=note))
             elif key == "name":
                 candidate = str(value).strip()
                 if not candidate:
-                    return {"reply": "新账户名不能为空。"}
+                    return {"reply": tr(lang, "accounts.empty_name")}
                 dup_q = db.query(Account).filter(func.lower(Account.name) == candidate.lower())
                 if state_user_id is not None:
                     dup_q = dup_q.filter(Account.user_id == state_user_id)
                 if candidate.lower() != account.name.lower() and dup_q.first():
-                    return {"reply": f"账户「{candidate}」已存在，改名会冲突，请换一个名字。"}
+                    return {"reply": tr(lang, "accounts.name_conflict", name=candidate)}
                 old = account.name
                 if candidate != old:
-                    change_lines.append(f"名称 {old}→{candidate}")
+                    change_lines.append(tr(lang, "accounts.name_changed", old=old, new=candidate))
                     new_name = candidate
                     account.name = candidate
             elif key == "number":
                 num = str(value or "").strip().replace(" ", "")
                 if num != (account.number or ""):
                     account.number = num or None
-                    change_lines.append(f"卡号 {'→ ' + num if num else '已清除'}")
+                    change_lines.append(
+                        tr(lang, "accounts.number_set", number=num) if num else tr(lang, "accounts.number_cleared")
+                    )
             elif key == "aliases":
                 # replaces the whole alias list; [] clears them
                 raw_list = value if isinstance(value, (list, tuple)) else [value]
@@ -180,14 +188,13 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                         seen.add(a.lower())
                         cleaned.append(a)
                 if len(cleaned) > 8:
-                    return {"reply": "别名最多 8 个。"}
+                    return {"reply": tr(lang, "accounts.too_many_aliases")}
                 old_aliases = list(account.aliases or [])
                 if cleaned != old_aliases:
                     account.aliases = cleaned or None
-                    change_lines.append(
-                        f"别名 {'、'.join(cleaned) if cleaned else '（已清空）'}"
-                        f"（原 {'、'.join(old_aliases) if old_aliases else '无'}）"
-                    )
+                    new_txt = LIST_SEP[lang].join(cleaned) if cleaned else tr(lang, "accounts.aliases_cleared")
+                    old_txt = LIST_SEP[lang].join(old_aliases) if old_aliases else tr(lang, "accounts.aliases_none")
+                    change_lines.append(tr(lang, "accounts.aliases_changed", new=new_txt, old=old_txt))
             elif key == "off_book":
                 raw = value if isinstance(value, bool) else str(value).strip().lower()
                 # truthy synonyms: anything the user (or classifier) phrases as
@@ -204,34 +211,36 @@ async def update_account_node(state: LedgerGraphState) -> dict:
                         | (Transaction.to_account_id == account.id)
                     ).count()
                     account.off_book = flag
-                    label = "转为表外账户（其交易不计入你的收支统计和资产）" if flag else "转回普通账户（其交易将计入统计）"
-                    note = f"，名下 {tx_count} 笔交易随之{'移出' if flag else '纳入'}统计" if tx_count else ""
+                    label = tr(lang, "accounts.off_book_on") if flag else tr(lang, "accounts.off_book_off")
+                    direction = tr(lang, "accounts.off_book_move_out") if flag else tr(lang, "accounts.off_book_move_in")
+                    note = tr(lang, "accounts.off_book_txns_note", n=tx_count, direction=direction) if tx_count else ""
                     change_lines.append(f"{label}{note}")
             elif key == "type":
                 t = str(value).strip().lower()
                 if t not in AccountType.__members__:
-                    return {"reply": f"账户类型 '{value}' 无效。可选类型：{'|'.join(AccountType.__members__)}"}
+                    return {"reply": tr(lang, "accounts.invalid_type",
+                                       value=value, types="|".join(AccountType.__members__))}
                 old_t = account.type.value if hasattr(account.type, "value") else str(account.type)
                 if t != old_t:
-                    change_lines.append(f"类型 {old_t}→{t}")
+                    change_lines.append(tr(lang, "accounts.type_changed", old=old_t, new=t))
                     account.type = AccountType(t)
             else:
                 ignored_keys.append(key)
 
         if not change_lines:
-            return {"reply": f"账户「{account.name}」没有需要修改的字段。"}
+            return {"reply": tr(lang, "accounts.no_change", name=account.name)}
 
         db.commit()
 
-        reply = f"✅ 已更新 {new_name or account.name}：\n" + "\n".join(change_lines)
+        reply = tr(lang, "accounts.updated", name=new_name or account.name) + "\n" + "\n".join(change_lines)
         if reason == "similar":
-            reply += f"\n（你输入的是「{name}」，已按最接近的账户名匹配）"
+            reply += tr(lang, "accounts.similar_note", name=name)
         if ignored_keys:
-            reply += f"\n（已忽略不支持的字段：{'、'.join(ignored_keys)}）"
+            reply += tr(lang, "accounts.ignored_note", fields=LIST_SEP[lang].join(ignored_keys))
         return {"reply": reply}
     except Exception as e:
         db.rollback()
-        return {"reply": f"处理错误: {e}"}
+        return {"reply": tr(lang, "accounts.error", error=e)}
     finally:
         db.close()
 
@@ -271,25 +280,25 @@ async def merge_accounts_node(state: LedgerGraphState) -> dict:
     (source = merged away, target = kept)."""
     from app.agent.tools.accounts_tools import merge_accounts_tool
 
+    lang = lang_of(state)
     data = state.get("preliminary_data") or {}
     user_id = state.get("user_id")
     asked = state.get("asked_count", 0)
     text = (state.get("text") or "").strip().lower()
 
     if asked >= 1 and text in _MERGE_NO:
-        return {"reply": "已取消合并账户。"}
+        return {"reply": tr(lang, "merge.cancelled")}
     if asked > 3:
-        return {"reply": "合并账户需要两个账户名和确认。请重新发起，例如「把八达通w合并到八达通」"}
+        return {"reply": tr(lang, "merge.retry")}
 
     db = _get_session()
     try:
         src_name = (data.get("source") or "").strip()
         tgt_name = (data.get("target") or "").strip()
-        available = _acc_names_line(db, user_id)
+        available = _acc_names_line(db, user_id, lang)
         if not src_name or not tgt_name:
             return _merge_interrupt(
-                "合并账户：请说明「把【源账户】合并到【保留账户】」，"
-                f"例如「把八达通w合并到八达通」。你的账户：{available}", data, asked)
+                tr(lang, "merge.ask", available=available), data, asked)
 
         src, reason_s = _resolve_account(db, src_name, user_id)
         tgt, reason_t = _resolve_account(db, tgt_name, user_id)
@@ -297,10 +306,10 @@ async def merge_accounts_node(state: LedgerGraphState) -> dict:
             if acc is not None:
                 continue
             if reason == "ambiguous":
-                return {"reply": f"「{nm}」匹配到多个账户：{available}。请用完整名称。"}
-            hints = _suggest_entities(db, nm, user_id)
-            hint_line = f"你是不是指：{'、'.join(hints)}？" if hints else ""
-            return {"reply": f"未找到账户「{nm}」。{hint_line}你的账户：{available}"}
+                return {"reply": tr(lang, "merge.ambiguous", name=nm, available=available)}
+            hints = _suggest_entities(db, nm, user_id, lang)
+            hint_line = tr(lang, "merge.hint", hints=LIST_SEP[lang].join(hints)) if hints else ""
+            return {"reply": tr(lang, "merge.not_found", name=nm, hint_line=hint_line, available=available)}
 
         keep = asked >= 1 and text in _MERGE_KEEP
         confirmed = asked >= 1 and (text in _MERGE_YES or keep)
@@ -308,71 +317,83 @@ async def merge_accounts_node(state: LedgerGraphState) -> dict:
             "source_id": src.id, "target_id": tgt.id,
             "execute": confirmed, "keep_source": keep, "user_id": user_id}))
         if "error" in summary:
-            return {"reply": f"❌ 合并失败：{summary['error']}"}
+            return {"reply": tr(lang, "merge.failed", error=summary["error"])}
 
         if not summary["executed"]:
             m = summary["moves"]
-            carry_line = (f"、期初余额 {summary['balance_carry']['amount']} "
-                          f"{tgt.default_currency}{summary['balance_carry']['note']}"
-                          if summary["balance_carry"]["amount"] != "0.00" else "")
-            alias_line = (f"、别名（{'、'.join(m['aliases_added'])}）"
+            # the carry note re-renders from the structured fields (the
+            # service's own note strings are REST-shared data, not localized)
+            carry = summary["balance_carry"]
+            if carry["amount"] == "0.00":
+                carry_note = ""
+            elif carry.get("rate"):
+                carry_note = tr(lang, "merge.carry_note",
+                                amount=carry["amount"], currency=tgt.default_currency,
+                                note=tr(lang, "merge.carry_rate_note",
+                                        from_cur=src.default_currency, rate=carry["rate"]))
+            else:
+                carry_note = tr(lang, "merge.carry_note",
+                                amount=carry["amount"], currency=tgt.default_currency,
+                                note=tr(lang, "merge.carry_same_note"))
+            alias_line = (tr(lang, "merge.alias_note", aliases=LIST_SEP[lang].join(m["aliases_added"]))
                           if m["aliases_added"] else "")
-            lines = [f"把「{src.name}」的交易迁移到「{tgt.name}」：",
-                     f"- 迁移交易 {m['transactions_payer']} 笔（付款方）"
-                     f"+ {m['transactions_to_account']} 笔（转入方），调整记录 {m['adjustments']} 条"]
+            lines = [tr(lang, "merge.dry_title", source=src.name, target=tgt.name),
+                     tr(lang, "merge.dry_moves",
+                        payer=m["transactions_payer"], to_account=m["transactions_to_account"],
+                        adjustments=m["adjustments"])]
+            # service-rendered warnings stay verbatim (REST-shared strings)
             lines += [f"⚠️ {w}" for w in summary["warnings"]]
             lines += [
-                f"迁移完成后是否删除源账户「{src.name}」？",
-                f"- 回「删除」：完成合并——别名与期初余额一并转移{carry_line}"
-                f"{alias_line}，删除「{src.name}」（不可恢复）",
-                f"- 回「保留」：只迁移交易，「{src.name}」连同余额、别名原样保留",
-                "- 回「取消」放弃",
+                tr(lang, "merge.delete_q", source=src.name),
+                tr(lang, "merge.delete_opt", source=src.name,
+                   carry=carry_note, alias=alias_line),
+                tr(lang, "merge.keep_opt", source=src.name),
+                tr(lang, "merge.cancel_opt"),
             ]
             return _merge_interrupt(
                 "\n".join(lines), {**data, "source": src.name, "target": tgt.name}, asked)
 
         m = summary["moves"]
         if summary.get("keep_source"):
-            return {"reply":
-                    f"✅ 已迁移「{src.name}」的 "
-                    f"{m['transactions_payer'] + m['transactions_to_account']} 笔交易、"
-                    f"{m['adjustments']} 条调整记录到「{tgt.name}」，"
-                    f"「{src.name}」账户已保留（余额与别名不动）。"}
-        return {"reply":
-                f"✅ 已合并「{src.name}」→「{tgt.name}」：迁移 "
-                f"{m['transactions_payer'] + m['transactions_to_account']} 笔交易、"
-                f"{m['adjustments']} 条调整记录，源账户已删除。"}
+            return {"reply": tr(
+                lang, "merge.keep_done", source=src.name, target=tgt.name,
+                n=m["transactions_payer"] + m["transactions_to_account"], m=m["adjustments"])}
+        return {"reply": tr(
+            lang, "merge.done", source=src.name, target=tgt.name,
+            n=m["transactions_payer"] + m["transactions_to_account"], m=m["adjustments"])}
     finally:
         db.close()
 
 
-def _acc_names_line(db, user_id: int) -> str:
+def _acc_names_line(db, user_id: int, lang: str = "zh") -> str:
     """Compact account list for prompts, capped at 10 with overflow note."""
     accs = db.query(Account).filter(Account.user_id == user_id).order_by(Account.id).all()
     names = [a.name for a in accs[:10]]
     if not names:
-        return "（无）"
-    return "、".join(names) + (f" …还有{len(accs) - 10}个" if len(accs) > 10 else "")
+        return tr(lang, "common.none")
+    return LIST_SEP[lang].join(names) + (
+        tr(lang, "acct.more", n=len(accs) - 10) if len(accs) > 10 else "")
 
 
 async def delete_account_node(state: LedgerGraphState) -> dict:
     """Delete an account with HITL: ask which account if unresolved, then require
     an explicit yes/no confirmation. Transactions referencing the account (as
     payer or transfer destination) block deletion; adjustments go with it."""
+    lang = lang_of(state)
     data = state.get("preliminary_data") or {}
     user_id = state.get("user_id")
     asked = state.get("asked_count", 0)
     text = (state.get("text") or "").strip().lower()
 
     if asked > 3:
-        return {"reply": "删除账户需要账户名称和确认。请重新发起，例如「删除账户 支付宝」"}
+        return {"reply": tr(lang, "del_acc.retry")}
 
     db = _get_session()
     try:
         if not db.query(Account).filter(Account.user_id == user_id).first():
-            return {"reply": "你还没有任何账户，无需删除。"}
+            return {"reply": tr(lang, "del_acc.no_accounts")}
 
-        available = _acc_names_line(db, user_id)
+        available = _acc_names_line(db, user_id, lang)
         name = (data.get("name") or "").strip()
         if not name:
             # _resolve_account returns not_found for empty input — distinguish it here
@@ -385,37 +406,39 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
         # A prior interrupt is pending: interpret the user's answer
         if asked >= 1 and not confirmed:
             if text in _ACC_DEL_NO:
-                return {"reply": "已取消删除账户。"}
+                return {"reply": tr(lang, "del_acc.cancelled")}
             # target resolved but no explicit yes — keep asking for confirmation
             # (an unresolved target falls through to the identical clarify below)
 
         if acc is None:
             if reason == "ambiguous":
-                return {"reply": f"「{name}」匹配到多个账户：{_acc_names_line(db, user_id)}。请用完整名称。"}
+                return {"reply": tr(lang, "del_acc.ambiguous", name=name,
+                                   available=_acc_names_line(db, user_id, lang))}
             if reason == "not_found":
-                hints = _suggest_entities(db, name, user_id)
-                hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
-                return {"reply": f"未找到账户「{name}」。{hint_line}\n你的账户：{available}"}
+                hints = _suggest_entities(db, name, user_id, lang)
+                hint_line = tr(lang, "accounts.hint", hints=LIST_SEP[lang].join(hints)) if hints else ""
+                return {"reply": tr(lang, "del_acc.not_found", name=name,
+                                   hint_line=hint_line, available=available)}
             # no_target — the answer was probably the account name but the
             # classifier failed to merge it; ask explicitly
-            return _delete_account_interrupt(f"要删除哪个账户？可用账户：{available}", data, asked)
+            return _delete_account_interrupt(
+                tr(lang, "del_acc.ask", available=available), data, asked)
 
         # Pre-flight: transactions referencing this account block deletion
         tx_count = db.query(Transaction).filter(
             (Transaction.account_id == acc.id) | (Transaction.to_account_id == acc.id)
         ).count()
         if tx_count > 0:
-            return {"reply": f"❌ 账户「{acc.name}」还有 {tx_count} 笔交易引用，暂不能删除。"
-                    + "请先删除这些交易（例如「删除 #123」）。未来将支持账户归档。"}
+            return {"reply": tr(lang, "del_acc.has_txns", name=acc.name, n=tx_count)}
 
         adj_count = db.query(BalanceAdjustment).filter(
             BalanceAdjustment.account_id == acc.id
         ).count()
 
         if not confirmed:
-            note = f"（其 {adj_count} 条余额调整记录将一并删除）" if adj_count else ""
+            note = tr(lang, "del_acc.adj_note", n=adj_count) if adj_count else ""
             return _delete_account_interrupt(
-                f"确认删除账户「{acc.name}」{note}吗？此操作不可恢复。回复 yes 确认 / no 取消",
+                tr(lang, "del_acc.confirm", name=acc.name, note=note),
                 # store the resolved exact name so resume re-resolves unambiguously
                 {**data, "name": acc.name},
                 asked,
@@ -423,11 +446,11 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
 
         r = json.loads(delete_account_tool.invoke({"account_id": acc.id, "user_id": user_id}))
         if not r.get("ok"):
-            return {"reply": f"❌ 无法删除「{acc.name}」：{r.get('error')}"}
+            return {"reply": tr(lang, "del_acc.failed", name=acc.name, error=r.get("error"))}
 
-        reply = f"🗑️ 已删除账户「{r['name']}」"
+        reply = tr(lang, "del_acc.deleted", name=r["name"])
         if r.get("adjustments_deleted"):
-            reply += f"（顺带删除 {r['adjustments_deleted']} 条余额调整记录）"
+            reply += tr(lang, "del_acc.adj_deleted", n=r["adjustments_deleted"])
         return {"reply": reply}
     finally:
         db.close()
@@ -440,12 +463,13 @@ _CATEGORY_TYPE_WORDS = {
 }
 
 
-def _category_listing(user_id: int | None) -> str:
+def _category_listing(user_id: int | None, lang: str = "zh") -> str:
     cats = json.loads(list_categories_tool.invoke({"user_id": user_id}))
-    return "\n".join(["📂 分类列表："] + [f"  [{c['type']}] {c['name']}" for c in cats])
+    return "\n".join([tr(lang, "tool.categories_header")] + [f"  [{c['type']}] {c['name']}" for c in cats])
 
 
 async def tool_node(state: LedgerGraphState) -> dict:
+    lang = lang_of(state)
     intent = state.get("intent", "")
     data = state.get("preliminary_data") or {}
 
@@ -476,27 +500,33 @@ async def tool_node(state: LedgerGraphState) -> dict:
                 "user_id": state.get("user_id"),
             }))
             if acc is None and "not found" in str(r.get("error", "")):
-                return {"reply": _account_clarify_text(db, raw_name, state.get("user_id"), "not_found")}
+                return {"reply": _account_clarify_text(db, raw_name, state.get("user_id"), "not_found", lang=lang)}
         finally:
             db.close()
         if r.get("ok"):
             bc = r.get("balance_currency") or ""
             cur = r.get("currency") or bc
-            tx_note = f"（已记录为调整交易 #{r['transaction_id']}）" if r.get("transaction_id") else ""
+            tx_note = tr(lang, "tool.adjust_tx_note", tx_id=r["transaction_id"]) if r.get("transaction_id") else ""
             if r.get("mode") == "set":
-                return {"reply": f"✅ 账户 '{r['name']}' 余额已设置为 {r['new_balance']} {bc}（原 {r['previous_balance']} {bc}）{tx_note}"}
-            delta_note = f"（{r['delta']:+g} {cur}）" if r.get("delta") is not None else ""
-            return {"reply": f"✅ 账户 '{r['name']}' 余额已调整：{r['previous_balance']} → {r['new_balance']} {bc}{delta_note}{tx_note}"}
+                return {"reply": tr(lang, "tool.adjust_set_ok", name=r["name"],
+                                   new_balance=r["new_balance"], previous_balance=r["previous_balance"],
+                                   currency=bc, tx_note=tx_note)}
+            delta_note = tr(lang, "tool.adjust_delta_note", delta=f"{r['delta']:+g}", currency=cur) if r.get("delta") is not None else ""
+            return {"reply": tr(lang, "tool.adjust_add_ok", name=r["name"],
+                               previous_balance=r["previous_balance"], new_balance=r["new_balance"],
+                               currency=bc, delta_note=delta_note, tx_note=tx_note)}
         if "not found" in str(r.get("error", "")):
-            return {"reply": f"调整失败: {r.get('error')}（账户未找到）"}
-        return {"reply": f"调整失败: {r.get('error')}"}
+            return {"reply": tr(lang, "tool.adjust_failed_not_found", error=r.get("error"))}
+        return {"reply": tr(lang, "tool.adjust_failed", error=r.get("error"))}
     if intent == "add_currency":
         r = json.loads(add_currency_tool.invoke({"code": data.get("code",""), "name": data.get("name","")}))
-        return {"reply": f"✅ 货币 {r['code']} ({r['name']}) 已添加" if r.get("ok") else f"失败: {r.get('error')}"}
+        return {"reply": tr(lang, "tool.currency_added", code=r["code"], name=r["name"])
+                if r.get("ok") else tr(lang, "tool.failed", error=r.get("error"))}
     if intent == "manage_categories":
         if data.get("action") == "create":
             r = json.loads(create_category_tool.invoke({"name": data.get("name",""), "cat_type": data.get("type","expense"), "user_id": state.get("user_id")}))
-            return {"reply": f"✅ 分类 '{data.get('name')}' 已创建" if r.get("ok") else f"失败: {r.get('error')}"}
+            return {"reply": tr(lang, "tool.category_created", name=data.get("name"))
+                    if r.get("ok") else tr(lang, "tool.failed", error=r.get("error"))}
         if data.get("action") == "update":
             name = (data.get("name") or "").strip()
             new_name = (data.get("new_name") or "").strip()
@@ -510,9 +540,10 @@ async def tool_node(state: LedgerGraphState) -> dict:
             # normalize the type slot the same way (「改成收入」→ income)
             new_type = _CATEGORY_TYPE_WORDS.get(new_type) or _CATEGORY_TYPE_WORDS.get(new_type.lower()) or new_type
             if not name:
-                return {"reply": "要修改哪个分类？例如「分类 报销 改成 income」或「分类 餐饮 改名为 吃饭」。\n" + _category_listing(state.get("user_id"))}
+                return {"reply": tr(lang, "tool.category_ask_which",
+                                   listing=_category_listing(state.get("user_id"), lang))}
             if not new_name and not new_type:
-                return {"reply": f"要把分类「{name}」改成什么？改名（如「分类 {name} 改名为 吃饭」）或改类型（如「分类 {name} 改成 income」）。"}
+                return {"reply": tr(lang, "tool.category_ask_change", name=name)}
             # Resolve conversationally (exact → contains → typo tolerant) then
             # hand the canonical id to the tool; cat stays a detached pre-update
             # snapshot so the reply can render old→new.
@@ -522,9 +553,10 @@ async def tool_node(state: LedgerGraphState) -> dict:
             finally:
                 db.close()
             if cat is None:
-                return {"reply": f"未找到分类「{name}」。\n" + _category_listing(state.get("user_id"))}
+                return {"reply": tr(lang, "tool.category_not_found",
+                                   name=name, listing=_category_listing(state.get("user_id"), lang))}
             if (not new_name or new_name == cat.name) and (not new_type or new_type == cat.type):
-                return {"reply": f"分类「{cat.name}」[{cat.type}] 已是目标状态，无需更改。"}
+                return {"reply": tr(lang, "tool.category_no_change", name=cat.name, cat_type=cat.type)}
             r = json.loads(update_category_tool.invoke({
                 "category_id": cat.id,
                 "name": new_name or None,
@@ -534,15 +566,17 @@ async def tool_node(state: LedgerGraphState) -> dict:
             if r.get("ok"):
                 changes = []
                 if new_name:
-                    changes.append(f"名称 {cat.name}→{new_name}")
+                    changes.append(tr(lang, "tool.category_name_change", old=cat.name, new=new_name))
                 if new_type:
-                    changes.append(f"类型 {cat.type}→{new_type}")
-                return {"reply": f"✅ 分类已更新：{'，'.join(changes)}"}
-            return {"reply": f"更新失败: {r.get('error')}"}
-        return {"reply": _category_listing(state.get("user_id"))}
+                    changes.append(tr(lang, "tool.category_type_change", old=cat.type, new=new_type))
+                return {"reply": tr(lang, "tool.category_updated",
+                                   changes=("，" if lang == "zh" else ", ").join(changes))}
+            return {"reply": tr(lang, "tool.category_update_failed", error=r.get("error"))}
+        return {"reply": _category_listing(state.get("user_id"), lang)}
     if intent == "exchange_rate_query":
         rate = get_rate(data.get("from_currency",""), data.get("to_currency",""))
-        return {"reply": f"💱 {data.get('from_currency')}→{data.get('to_currency')}: {rate}" if rate else "无法获取汇率"}
+        return {"reply": tr(lang, "tool.rate_line", from_cur=data.get("from_currency"),
+                           to_cur=data.get("to_currency"), rate=rate) if rate else tr(lang, "tool.rate_unavailable")}
     if intent == "switch_ledger":
         uid = state.get("user_id")
         leds = json.loads(list_ledgers_tool.invoke({"user_id": uid}))
@@ -550,51 +584,57 @@ async def tool_node(state: LedgerGraphState) -> dict:
         target_currency = data.get("target_currency")
         tgt, reason = _resolve_ledger(leds, target_name, target_currency)
         if not tgt:
-            available = "、".join(f"{l['name']}({l['currency']})" for l in leds) or "（无）"
+            available = ledger_names(leds, lang) or tr(lang, "common.none")
             if reason == "no_target":
-                return {"reply": f"请告诉我要切换到哪个账本，例如「切换账本 日常」或「切换到 HKD 账本」。\n可用账本：{available}"}
+                return {"reply": tr(lang, "tool.switch_ask", available=available)}
             if reason == "ambiguous":
-                return {"reply": f"「{(target_name or target_currency or '').strip()}」匹配到多个账本，请说完整名称。\n可用账本：{available}"}
-            return {"reply": f"未找到账本 '{(target_name or target_currency or '').strip()}'。\n可用账本：{available}"}
+                return {"reply": tr(lang, "tool.switch_ambiguous",
+                                   name=(target_name or target_currency or "").strip(), available=available)}
+            return {"reply": tr(lang, "tool.switch_not_found",
+                               name=(target_name or target_currency or "").strip(), available=available)}
         r = json.loads(switch_ledger_tool.invoke({"ledger_id": tgt["id"], "user_id": uid}))
         if r.get("ok"):
-            return {"reply": f"✅ 已切换到 [{r['name']}] ({r['currency']})",
+            return {"reply": tr(lang, "tool.switched", name=r["name"], currency=r["currency"]),
                     "current_ledger_id": r["ledger_id"], "current_ledger_name": r["name"], "current_ledger_currency": r["currency"]}
-        return {"reply": f"切换失败: {r.get('error')}"}
+        return {"reply": tr(lang, "tool.switch_failed", error=r.get("error"))}
     if intent == "query_ledger_currency":
         uid = state.get("user_id")
         leds = json.loads(list_ledgers_tool.invoke({"user_id": uid}))
         if not leds:
-            return {"reply": "你还没有账本，所以还没有货币设置。"}
-        available = "、".join(f"{l['name']}({l['currency']})" for l in leds)
+            return {"reply": tr(lang, "tool.no_ledger_currency")}
+        available = ledger_names(leds, lang)
         tgt, reason = _resolve_ledger(leds, data.get("target_name"), data.get("target_currency"))
         if tgt:
             others = [l for l in leds if l["id"] != tgt["id"]]
-            reply = f"💱 账本 [{tgt['name']}] 的货币是 {tgt['currency']}"
+            reply = tr(lang, "tool.ledger_currency_of", name=tgt["name"], currency=tgt["currency"])
             if others:
-                reply += "\n其他账本：" + "、".join(f"{l['name']}({l['currency']})" for l in others[:10])
+                reply += tr(lang, "tool.ledger_currency_others", list=ledger_names(others[:10], lang))
             return {"reply": reply}
         if reason == "ambiguous":
-            return {"reply": f"「{(data.get('target_name') or '').strip()}」匹配到多个账本，请说完整名称。\n你的账本：{available}"}
+            return {"reply": tr(lang, "tool.ledger_currency_ambiguous",
+                               name=(data.get("target_name") or "").strip(), available=available)}
         if reason == "not_found":
-            return {"reply": f"未找到账本「{(data.get('target_name') or data.get('target_currency') or '').strip()}」。\n你的账本：{available}"}
+            return {"reply": tr(lang, "tool.ledger_currency_not_found",
+                               name=(data.get("target_name") or data.get("target_currency") or "").strip(),
+                               available=available)}
         # no_target: current ledger → single ledger → list all
         if state.get("current_ledger_name") and state.get("current_ledger_currency"):
             others = [l for l in leds if l["id"] != state.get("current_ledger_id")]
-            reply = f"💱 当前账本 [{state['current_ledger_name']}] 的货币是 {state['current_ledger_currency']}"
+            reply = tr(lang, "tool.ledger_currency_current",
+                       name=state["current_ledger_name"], currency=state["current_ledger_currency"])
             if others:
-                reply += "\n其他账本：" + "、".join(f"{l['name']}({l['currency']})" for l in others[:10])
+                reply += tr(lang, "tool.ledger_currency_others", list=ledger_names(others[:10], lang))
             return {"reply": reply}
         if len(leds) == 1:
-            return {"reply": f"💱 账本 [{leds[0]['name']}] 的货币是 {leds[0]['currency']}"}
-        return {"reply": "💱 你的账本：" + available}
+            return {"reply": tr(lang, "tool.ledger_currency_of", name=leds[0]["name"], currency=leds[0]["currency"])}
+        return {"reply": tr(lang, "tool.ledger_currency_all", available=available)}
     if intent == "query_accounts":
         uid = state.get("user_id")
         if data.get("action") == "types":
             types = json.loads(get_account_types_tool.invoke({}))
             lines = [f"  - {t['value']}：{t['label']}" for t in types]
-            return {"reply": "🏦 创建账户时可以选择以下类型：\n" + "\n".join(lines)
-                    + "\n例如：「新建账户 招商银行 credit_card HKD」"}
+            return {"reply": tr(lang, "tool.account_types_header") + "\n" + "\n".join(lines)
+                    + tr(lang, "tool.account_types_example")}
         # action=balance — query one account's balance (exact → contains →
         # typo-tolerant match via the shared resolver)
         if data.get("action") == "balance":
@@ -603,7 +643,7 @@ async def tool_node(state: LedgerGraphState) -> dict:
             try:
                 acc, rsn = _resolve_account(db, name, uid)
                 if acc is None:
-                    return {"reply": _account_clarify_text(db, name, uid, rsn)}
+                    return {"reply": _account_clarify_text(db, name, uid, rsn, lang=lang)}
                 r = json.loads(get_account_balance_tool.invoke({
                     "name": acc.name,
                     "user_id": uid,
@@ -611,10 +651,13 @@ async def tool_node(state: LedgerGraphState) -> dict:
             finally:
                 db.close()
             if r.get("ok"):
-                reply = (f"💰 账户「{r['name']}」[{r['type_label']}] 余额：{r['balance']:.2f} {r['balance_currency']}"
-                         f"（期初 {r['opening_balance']:.2f} + 交易流水 {r['transaction_flow']:+.2f}）")
-                return {"reply": reply}
-            return {"reply": f"查询失败: {r.get('error')}"}
+                return {"reply": tr(
+                    lang, "tool.balance_line",
+                    name=r["name"], type_label=r["type_label"],
+                    balance=f"{r['balance']:.2f}", currency=r["balance_currency"],
+                    opening=f"{r['opening_balance']:.2f}", flow=f"{r['transaction_flow']:+.2f}",
+                )}
+            return {"reply": tr(lang, "tool.query_failed", error=r.get("error"))}
         # action=list — conditional query over the user's accounts
         def _num(key: str) -> float | None:
             v = data.get(key)
@@ -633,16 +676,16 @@ async def tool_node(state: LedgerGraphState) -> dict:
         if data.get("type"):
             conds.append(ACCOUNT_TYPE_LABELS.get(data["type"], str(data["type"])))
         if data.get("name_contains"):
-            conds.append(f"名称含「{data['name_contains']}」")
+            conds.append(tr(lang, "tool.cond_name_contains", value=data["name_contains"]))
         if _num("min_balance") is not None:
-            conds.append(f"余额≥{_num('min_balance')}")
+            conds.append(tr(lang, "tool.cond_min_balance", value=_num("min_balance")))
         if _num("max_balance") is not None:
-            conds.append(f"余额≤{_num('max_balance')}")
-        head = f"🏦 你的账户（条件：{'、'.join(conds)}）" if conds else "🏦 你的账户"
+            conds.append(tr(lang, "tool.cond_max_balance", value=_num("max_balance")))
+        head = tr(lang, "tool.accounts_cond_header", conds=LIST_SEP[lang].join(conds)) if conds else tr(lang, "tool.accounts_header")
         if not accs:
-            return {"reply": f"{head}\n没有匹配的账户。"
-                    + ("可先运行「我的账户」查看全部。" if conds else "还没有账户，可以说「新建账户 招商银行 HKD」创建。")}
-        lines = [f"  - {a['name']} [{a['type_label']}]{'·表外' if a.get('off_book') else ''} {a['balance']:.2f} {a['balance_currency']}"
+            empty_note = tr(lang, "tool.accounts_empty_filtered") if conds else tr(lang, "tool.accounts_empty_new")
+            return {"reply": f"{head}\n{empty_note}"}
+        lines = [f"  - {a['name']} [{a['type_label']}]{tr(lang, 'tool.off_book_tag') if a.get('off_book') else ''} {a['balance']:.2f} {a['balance_currency']}"
                  for a in accs]
-        return {"reply": head + f"（{len(accs)}个）：\n" + "\n".join(lines)}
-    return {"reply": "🤖 记账: 「支出 饮食 50 HKD 支付宝」\n查询: 「最近10笔/本月汇总」\n账户: 「我的账户」「有哪些账户类型」\n汇率: 「USD CNY 最新汇率」\n账本: 「切换账本」「删除账本 <名称>」"}
+        return {"reply": head + tr(lang, "tool.accounts_count", n=len(accs)) + "\n" + "\n".join(lines)}
+    return {"reply": tr(lang, "tool.help")}

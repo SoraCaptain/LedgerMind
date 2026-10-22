@@ -207,7 +207,7 @@ def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str
     )
     if not name:
         return tr(lang, "acct.ask", label=label, acc_list=acc_list)
-    hints = _suggest_entities(db, name, user_id)
+    hints = _suggest_entities(db, name, user_id, lang)
     hint_line = tr(lang, "acct.hint", hints=LIST_SEP[lang].join(hints)) if hints else ""
     return tr(lang, "acct.not_found", label=label, name=name,
               hint_line=hint_line, acc_list=acc_list)
@@ -225,14 +225,14 @@ def _best_hint_name(needle: str, names: list) -> str | None:
     return None
 
 
-def _suggest_entities(db, name, user_id: int | None, limit: int = 3) -> list:
+def _suggest_entities(db, name, user_id: int | None, lang: str = "zh", limit: int = 3) -> list:
     """Cross-table near-miss search for an unresolvable account reference.
 
     Instead of a flat "not found", look in several tables for what the user
     might have meant: the user's accounts (typo-level similarity), then ledgers
     and categories (the reference may actually point at another entity type).
-    Returns display hints like 账户「自贡强积金」 / 账本「基金」 / 分类「基金投资」.
-    """
+    Returns display hints like 账户「自贡强积金」 / 账本「基金」 / 分类「基金投资」
+    (labels localized; the entity names themselves never are)."""
     n = str(name or "").strip()
     if not n:
         return []
@@ -242,21 +242,21 @@ def _suggest_entities(db, name, user_id: int | None, limit: int = 3) -> list:
         if user_id is not None:
             acc_q = acc_q.filter(Account.user_id == user_id)
         for cand, _ in _rank_similar(n, [a.name for a in acc_q.all()], _SUGGEST_THRESHOLD, limit):
-            hints.append(f"账户「{cand}」")
+            hints.append(tr(lang, "hint.account", name=cand))
 
         led_q = db.query(Ledger)
         if user_id is not None:
             led_q = led_q.filter(Ledger.owner_id == user_id)
         led_hit = _best_hint_name(n, [l.name for l in led_q.all()])
         if led_hit:
-            hints.append(f"账本「{led_hit}」")
+            hints.append(tr(lang, "hint.ledger", name=led_hit))
 
         if user_id is not None:
             cat_hit = _best_hint_name(n, [
                 c.name for c in db.query(Category).filter(Category.user_id == user_id).all()
             ])
             if cat_hit:
-                hints.append(f"分类「{cat_hit}」")
+                hints.append(tr(lang, "hint.category", name=cat_hit))
     except Exception:
         return hints
     return hints

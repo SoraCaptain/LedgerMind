@@ -1,6 +1,6 @@
 # Agent 回复本地化：English 完整支持 + 繁體输入兼容（设计稿，实施中）
 
-> 状态：已锚定，按 §5 切片推进 —— 切片 1（管道 + record 流 EN 试点）、切片 2（英文答案词 + 繁简折叠进全部确定性解析集与 resolvers 比对层）、切片 3（自由文本语言规则 + 输入鲁棒性 prompt 行 + 7 条 i18n-* eval 用例，gate 107/107 intent 0 回退）已落地；守门测试 tests/test_i18n_{parity,record_en,answers,prompts}.py + tests/test_script_fold.py。
+> 状态：已锚定，按 §5 切片推进 —— 切片 1（管道 + record 流 EN 试点）、切片 2（英文答案词 + 繁简折叠进全部确定性解析集与 resolvers 比对层）、切片 3（自由文本语言规则 + 输入鲁棒性 prompt 行 + 7 条 i18n-* eval 用例，gate 107/107 intent 0 回退）、切片 4（核心流程字符串迁移：query/report/budget/manage/accounts/ledgers + record 流长尾 refund/proxy/transfer-sides + runtime 兜底回复；目录 364 键 parity 绿）已落地；守门测试 tests/test_i18n_{parity,record_en,answers,prompts,core_flows_en}.py + tests/test_script_fold.py。
 > 动机：英文用户需能流畅走完 agent 全流程；繁體用户的输入（含答案）需被完整理解。
 
 ---
@@ -70,8 +70,8 @@ Request(Accept-Language) ─→ routers/agent.py 归一化(en|zh)
 | 1 | 管道 + 试点 | `reply_lang` 状态字段、`i18n.py`（目录+tr+fold 骨架）、parity 测试、router 读 header→runtime、record_transaction 全 HITL 流（金额/账户/币种不匹配问句+确认）迁 EN | EN-header 会话 "lunch 45" → 英文账户追问 → 答 "Alipay" → 英文确认 → 入账；zh 会话逐字节与现状一致；pytest 绿 |
 | 2 | 答案解析 EN + 繁 | pin 4（英文词进全部确定性集合）+ pin 6（fold 进关键词判定与 resolver 比对层） | 「確認」「繼續」走零 LLM 直通；「現金」exact 解析；英文 menu 词各轮可答；新增回归测试绿 |
 | 3 | prompt 鲁棒性 + 自由文本 | pin 3（语言行重写）+ pin 5（鲁棒性行 + ~6 条英文 eval 用例） | `eval_classifier.py --compare` intent 不回退；英文用例全过；分析问题英文回复冒烟 |
-| 4 | 核心流程迁移 | query/report/budget/manage/accounts/ledgers + runtime 兜底回复的字符串 | 上述流程 EN 会话全程英文；parity 绿 |
-| 5 | 长尾迁移 | statements 对账各轮 + ledger_import 全走 walk | 对账/导入 EN 会话全程英文；parity 绿；收尾：本文档归档 design/ |
+| 4 | 核心流程迁移 | query/report/budget/manage/accounts/ledgers + runtime 兜底回复的字符串；含 record 流长尾（refund/proxy/transfer-sides，txn_flows 全部） | 上述流程 EN 会话全程英文；parity 绿。✅ 目录 364 键（较切片前 +316）；tests/test_i18n_core_flows_en.py；残留：receipts 相片流未迁（归切片 5）、merge 预警/工具层 error 文本为 REST 共享数据不本地化（carry note 已在节点层从结构化字段重渲染） |
+| 5 | 长尾迁移 | statements 对账各轮 + ledger_import 全走 walk（+ receipts 相片记账流） | 对账/导入 EN 会话全程英文；parity 绿；收尾：本文档归档 design/ |
 
 ## 6. 测试与守门
 

@@ -11,6 +11,7 @@ import structlog
 from app.agent.config import settings as agent_settings
 from app.agent.graphs.ledger_graph import build_ledger_graph
 from app.agent.graphs.resolvers import _resolve_category
+from app.agent.i18n import lang_of, tr
 from app.agent.memory.memory_manager import MemoryManager
 from app.agent.observability import trace_span
 from app.agent.tools.tool_registry import ToolRegistry
@@ -39,6 +40,7 @@ class _TurnCtx(NamedTuple):
     mem: MemoryManager
     persist: Callable[..., None]
     ids: dict
+    lang: str = "zh"
 
 
 class LedgerGraphRuntime:
@@ -118,12 +120,13 @@ class LedgerGraphRuntime:
     def _walk_desc(self, state: dict) -> str:
         """One-line description of a parked flow for suspend/restore notes —
         the current chunk when a walk is mid-flight, else a generic label."""
+        lang = lang_of(state)
         data = (state.get("preliminary_data") or state.get("hitl_data") or {})
         keys = data.get("chunk_keys") or []
         idx = data.get("chunk_index")
         if keys and isinstance(idx, int) and 0 <= idx < len(keys):
-            return f"{keys[idx]} 块（{idx + 1}/{len(keys)}）"
-        return "之前的追问"
+            return tr(lang, "rt.chunk_desc", chunk=keys[idx], i=idx + 1, n=len(keys))
+        return tr(lang, "rt.generic_desc")
 
     def _suspend_pending(self, uid: str, pending: dict) -> None:
         """Park a live pending while a side request's own HITL owns the
@@ -150,7 +153,7 @@ class LedgerGraphRuntime:
             return None
         return entry
 
-    def _maybe_set_correction_pending(self, uid: str, result: dict) -> None:
+    def _maybe_set_correction_pending(self, uid: str, result: dict, lang: str) -> None:
         """Open a one-shot category-correction window after a record whose
         category fell back (记其它警告 / 按历史预填披露). Same slot as HITL
         pendings — the latest writer wins; TTL applies on pop like any other."""
@@ -161,6 +164,7 @@ class LedgerGraphRuntime:
                 "question": result.get("reply", ""),
                 "options": [],
                 "tx_id": hint["tx_id"], "ts": time.monotonic(),
+                "lang": lang,
             }
 
     def _try_category_correction(self, pending: dict, text: str, user_id: int) -> Optional[str]:
@@ -187,8 +191,8 @@ class LedgerGraphRuntime:
             "tx_id": tx_id, "category_id": cat.id, "user_id": user_id,
         }))
         if r.get("ok"):
-            return f"✅ 已把 #{tx_id} 改为「{cat.name}」"
-        return f"修正失败: {r.get('error')}"
+            return tr(pending.get("lang") or "zh", "rt.corrected", tx_id=tx_id, category=cat.name)
+        return tr(pending.get("lang") or "zh", "rt.correct_failed", error=r.get("error"))
 
     def _get_memory(self, user_id: int) -> MemoryManager:
         """Get (or cold-start) the user's session memory.
@@ -265,16 +269,16 @@ class LedgerGraphRuntime:
         """Bring a parked walk back into the pending slot (✅), or report its
         expiry (⏸️) — returns the footnote to append to the reply."""
         parked = uid in self._suspended
+        parked_lang = lang_of((self._suspended.get(uid) or {}).get("state") or {})
         restored = self._restore_suspended(uid)
         if restored is not None:
             self._set_pending(uid, restored["state"],
                               restored.get("step", "parse_statement"),
                               restored.get("question", ""),
                               restored.get("options"))
-            return (f"\n\n✅ 已回到对账（{restored['desc']}），"
-                    "回「继续」接着走。")
+            return tr(lang_of(restored["state"]), "rt.restore_note", desc=restored["desc"])
         if parked:
-            return "\n\n⏸️ 之前挂起的对账已超时——重发文件或回复「对账」可找回。"
+            return tr(parked_lang, "rt.restore_expired")
         return ""
 
     def _assistant_envelope(self, ctx: _TurnCtx, reply: str, intent: str | None, **extra) -> dict:
@@ -296,6 +300,7 @@ class LedgerGraphRuntime:
         saved["pending_question"] = pending.get("question") or ""
         saved["pending_options"] = pending.get("options") or []
         saved["hitl_data"] = saved.get("preliminary_data") or {}
+        lang = lang_of(saved)
 
         # Re-run graph with saved state for all interrupt types (including create_ledger)
         options = None
@@ -312,23 +317,23 @@ class LedgerGraphRuntime:
                         and pending.get("step") == "parse_statement"
                         and ctx.uid not in self._suspended):
                     self._suspend_pending(ctx.uid, pending)
-                    suspend_note = (f"⏸️ 对账先挂起（{self._suspended[ctx.uid]['desc']}），"
-                                    "办完自动回到这里。\n\n")
+                    suspend_note = tr(lang, "rt.suspend_note",
+                                      desc=self._suspended[ctx.uid]["desc"])
                 # a node-attached file (recovery replay) must keep the
                 # chain alive for every later HITL round
                 base = {**saved,
                         "file_path": saved.get("file_path") or result.get("file_path")}
                 saved_state = self._build_saved_state(ctx, result, base)
-                reply = suspend_note + result.get("pending_interrupt_reason", "请提供更多信息。")
+                reply = suspend_note + result.get("pending_interrupt_reason", tr(lang, "rt.provide_more"))
                 options = (result.get("interrupt_payload") or {}).get("options")
                 self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply,
                                   options)
             else:
-                reply = result.get("reply", "完成。")
+                reply = result.get("reply", tr(lang, "rt.done"))
                 # the correction window and the walk re-arm both want the
                 # pending slot; the walk wins — the window is ephemeral,
                 # the walk is long progress (recovery paths exist)
-                self._maybe_set_correction_pending(ctx.uid, result)
+                self._maybe_set_correction_pending(ctx.uid, result, lang)
                 if (result.get("answers_pending") is False
                         and result.get("intent") not in ("parse_statement", "clarify")
                         and pending.get("step") == "parse_statement"):
@@ -340,8 +345,8 @@ class LedgerGraphRuntime:
                                       pending.get("step", "parse_statement"),
                                       pending.get("question", ""),
                                       pending.get("options"))
-                    reply += (f"\n\n⏳ 对账还在进行（{self._walk_desc(pending['state'])}）"
-                              "——回「继续」接着走。")
+                    reply += tr(lang, "rt.side_answer_note",
+                                desc=self._walk_desc(pending["state"]))
                 else:
                     # a multi-turn side flow just completed — bring the
                     # parked flow back (or report its expiry)
@@ -353,19 +358,20 @@ class LedgerGraphRuntime:
                 ledger_id=result.get("current_ledger_id") or saved.get("current_ledger_id"),
                 options=options)
         except Exception as e:
-            ctx.persist("assistant", f"处理失败: {e}")
-            return {"reply": f"处理失败: {e}", "user_msg_id": ctx.ids.get("user_id")}
+            ctx.persist("assistant", tr(lang, "rt.failed", error=e))
+            return {"reply": tr(lang, "rt.failed", error=e), "user_msg_id": ctx.ids.get("user_id")}
 
     async def _chat_no_ledger(self, ctx: _TurnCtx, initial_state: dict) -> dict:
         """Handle no-ledger: let the graph classify & route. If user
         explicitly asks to create_ledger, create_ledger_node handles it
         (with HITL if name/currency missing). For all other intents, give a
         soft prompt and keep pending for the user's next reply."""
+        lang = ctx.lang
         try:
             result = await self._invoke(initial_state, ctx.user_id, ctx.sender)
         except Exception as e:
-            ctx.persist("assistant", f"处理错误: {e}")
-            return {"reply": f"处理错误: {e}", "user_msg_id": ctx.ids.get("user_id")}
+            ctx.persist("assistant", tr(lang, "rt.error", error=e))
+            return {"reply": tr(lang, "rt.error", error=e), "user_msg_id": ctx.ids.get("user_id")}
 
         intent = result.get("intent")
         # If graph produced a reply or interrupt, surface it
@@ -375,7 +381,7 @@ class LedgerGraphRuntime:
                     "current_ledger_currency": result.get("current_ledger_currency"),
                     "current_ledger_name": result.get("current_ledger_name")}
             saved_state = self._build_saved_state(ctx, result, base)
-            reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+            reply = result.get("pending_interrupt_reason", tr(lang, "rt.provide_more"))
             self._set_pending(ctx.uid, saved_state, intent or "create_ledger", reply,
                               (result.get("interrupt_payload") or {}).get("options"))
             ctx.mem.add_assistant_message(reply)
@@ -386,7 +392,7 @@ class LedgerGraphRuntime:
 
         if intent == "create_ledger":
             # Graph handled it and returned a reply (no interrupt needed)
-            reply = result.get("reply", "完成。")
+            reply = result.get("reply", tr(lang, "rt.done"))
             ctx.mem.add_assistant_message(reply)
             ctx.persist("assistant", reply, intent=intent)
             return self._assistant_envelope(
@@ -394,10 +400,7 @@ class LedgerGraphRuntime:
                 ledger_id=result.get("current_ledger_id") or initial_state.get("current_ledger_id"))
 
         # Non-create-ledger intent: soft prompt, keep pending
-        soft_reply = (
-            "👋 你还没有账本——直接告诉我名称和货币即可创建，例如\n"
-            "「创建账本 日常 HKD」或「建一本旅行账本，用日元」"
-        )
+        soft_reply = tr(lang, "rt.no_ledger_soft")
         self._set_pending(ctx.uid, initial_state, "create_ledger", soft_reply)
         ctx.mem.add_assistant_message(soft_reply)
         ctx.persist("assistant", soft_reply, intent=intent or "help")
@@ -430,12 +433,12 @@ class LedgerGraphRuntime:
             if result.get("pending_interrupt_reason"):
                 # Not a real langgraph interrupt — just a dict we set in the node
                 saved_state = self._build_saved_state(ctx, result, initial_state)
-                reply = result.get("pending_interrupt_reason", "请提供更多信息。")
+                reply = result.get("pending_interrupt_reason", tr(ctx.lang, "rt.provide_more"))
                 self._set_pending(ctx.uid, saved_state, result.get("intent", "clarify"), reply,
                                   (result.get("interrupt_payload") or {}).get("options"))
             else:
-                reply = result.get("reply", "完成。")
-                self._maybe_set_correction_pending(ctx.uid, result)
+                reply = result.get("reply", tr(ctx.lang, "rt.done"))
+                self._maybe_set_correction_pending(ctx.uid, result, ctx.lang)
                 # a parked flow whose side pending expired unnoticed — bring
                 # it back here rather than leaking the slot until TTL
                 reply += self._reattach_suspended(ctx.uid)
@@ -453,8 +456,8 @@ class LedgerGraphRuntime:
                 options=(result.get("interrupt_payload") or {}).get("options") if ctx.uid in self._pending else None,
                 ledger_id=result.get("current_ledger_id") or initial_state.get("current_ledger_id"))
         except Exception as e:
-            ctx.persist("assistant", f"处理错误: {e}")
-            return {"reply": f"处理错误: {e}", "user_msg_id": ctx.ids.get("user_id")}
+            ctx.persist("assistant", tr(ctx.lang, "rt.error", error=e))
+            return {"reply": tr(ctx.lang, "rt.error", error=e), "user_msg_id": ctx.ids.get("user_id")}
 
     async def chat(
         self,
@@ -529,7 +532,8 @@ class LedgerGraphRuntime:
 
         uid = str(user_id)
         ctx = _TurnCtx(text=text, user_id=user_id, uid=uid, sender=sender,
-                       mem=mem, persist=_persist, ids=ids)
+                       mem=mem, persist=_persist, ids=ids,
+                       lang="en" if reply_lang == "en" else "zh")
 
         # ── Check pending HITL ──
         pending = self._pop_pending(uid)
