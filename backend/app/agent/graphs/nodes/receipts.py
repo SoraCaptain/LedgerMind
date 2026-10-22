@@ -9,6 +9,7 @@ from decimal import Decimal
 import structlog
 
 from app.agent.graphs.prompts import RECEIPT_EXTRACTION_PROMPT
+from app.agent.i18n import LIST_SEP, lang_of, tr
 from app.agent.graphs.resolvers import (
     _account_clarify_text,
     _resolve_account,
@@ -111,6 +112,7 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
     """Record the transaction from extracted receipt fields (best-effort
     image bind). Shared by the direct path (complete fields) and the
     after-clarify path."""
+    lang = lang_of(state)
     db = _get_session()
     try:
         amount = fields.get("amount")
@@ -184,19 +186,22 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
             )
             if not accounts:
                 return {
-                    "pending_interrupt_reason": "你还没有任何账户，先创建一个再记小票，例如「新建账户 现金 JPY」：",
+                    "pending_interrupt_reason": tr(lang, "rcpt.no_accounts"),
                     "intent": "parse_receipt",
                     "preliminary_data": fields,
                     "asked_count": 1,
                 }
-            reason = f"小票支付方式「{acc_name}」与账户不完全一致（币种 {cur}）" if acc_name else "小票未注明支付方式"
-            sugg_line = f"建议：{suggestion.name}（{suggestion.default_currency}）\n" if suggestion else ""
-            acc_line = "、".join(f"{a.name}({a.default_currency})" for a in accounts)
+            reason = (tr(lang, "rcpt.reason_mismatch", name=acc_name, cur=cur)
+                      if acc_name else tr(lang, "rcpt.reason_no_method"))
+            sugg_line = (tr(lang, "rcpt.suggestion_line", name=suggestion.name,
+                            cur=suggestion.default_currency)
+                         if suggestion else "")
+            acc_line = LIST_SEP[lang].join(f"{a.name}({a.default_currency})" for a in accounts)
             return {
                 "pending_interrupt_reason": (
-                    f"这笔 {amt} {cur} 用哪个账户记？（{reason}）\n"
-                    f"{sugg_line}"
-                    f"可用账户：{acc_line}\n回复账户名即可，例如「日元」。"
+                    tr(lang, "rcpt.ask_account", amount=amt, cur=cur, reason=reason)
+                    + sugg_line
+                    + tr(lang, "rcpt.accounts_avail", list=acc_line)
                 ),
                 "intent": "parse_receipt",
                 "preliminary_data": fields,
@@ -230,8 +235,8 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
         except RateFetchError as exc:
             # receipt flow has no rate input channel — "provide a rate" from
             # the shared message would be a dead end here
-            return {"reply": f"❌ 无法获取 {exc.currency}→{exc.ledger_currency} 汇率，"
-                    "这张小票没有记录，请稍后重试。",
+            return {"reply": tr(lang, "rcpt.rate_failed",
+                                from_cur=exc.currency, to_cur=exc.ledger_currency),
                     "intent": "parse_receipt"}
 
         tx = Transaction(
@@ -253,29 +258,34 @@ def _record_receipt_txn(fields: dict, state: dict, ledger_id, ledger_currency: s
             logger.info("receipt_image_bound", tx_id=tx.id)
 
         item_count = len(fields.get("item_lines") or []) or 0
-        reply = f"📸 已从小票识别并记录 · {cat.name if cat else '未分类'} · {amt} {cur}"
+        reply = tr(lang, "rcpt.recorded",
+                   category=cat.name if cat else tr(lang, "rcpt.uncategorized"),
+                   amount=amt, cur=cur)
         if item_count:
-            reply += f"（{item_count}项明细）"
-        reply += f"\n🏪 {fields.get('merchant', '未知商家')}"
+            reply += tr(lang, "rcpt.items_note", n=item_count)
+        reply += tr(lang, "rcpt.merchant_line",
+                    merchant=fields.get("merchant") or tr(lang, "rcpt.unknown_merchant"))
         if fields.get("account_confirmed") and (account.default_currency or "").upper() != cur:
             # user-answered account whose currency differs from the receipt
-            reply += f"\n💳 {account.name}（{account.default_currency} 账户，按你的确认记账）"
+            reply += tr(lang, "rcpt.account_confirmed_line", name=account.name,
+                        cur=account.default_currency)
         else:
-            reply += f"\n💳 {account.name}（{cur}，与小票支付方式一致）"
+            reply += tr(lang, "rcpt.account_line", name=account.name, cur=cur)
         if txn_dt is not None and fields.get("date"):
             # show in the receipt's printed (local) form: UTC storage + offset back
             local_dt = txn_dt - timedelta(minutes=state.get("tz_offset") or 0)
-            reply += f"\n📅 交易时间（按小票） {local_dt.strftime('%Y-%m-%d %H:%M')}"
+            reply += tr(lang, "rcpt.time_line", dt=local_dt.strftime("%Y-%m-%d %H:%M"))
         reply += f"\n#ID{tx.id}"
         return {"reply": reply, "intent": "parse_receipt"}
     except Exception as e:
         db.rollback()
-        return {"reply": f"小票记账失败: {e}"}
+        return {"reply": tr(lang, "rcpt.record_failed", error=e)}
     finally:
         db.close()
 
 
-def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
+def _build_receipt_clarify(fields: dict, ledger_currency: str,
+                           lang: str = "zh") -> str:
     """Build a clarification message for receipt extraction results."""
     parts = []
     amount = fields.get("amount")
@@ -285,33 +295,34 @@ def _build_receipt_clarify(fields: dict, ledger_currency: str) -> str:
     account = fields.get("account")
     category = fields.get("category")
 
-    parts.append("📸 小票识别结果：")
+    parts.append(tr(lang, "rcpt.clarify_header"))
     if merchant:
-        parts.append(f"🏪 商家: {merchant}")
+        parts.append(tr(lang, "rcpt.clarify_merchant", merchant=merchant))
     if amount and float(amount) > 0:
-        parts.append(f"💰 总金额: {amount} {currency}")
+        parts.append(tr(lang, "rcpt.clarify_amount", amount=amount, currency=currency))
     if items:
-        parts.append("📋 明细:")
+        parts.append(tr(lang, "rcpt.clarify_items"))
         for item in items[:8]:  # max 8 items
             name = item.get("name", "?")
             total = item.get("total", "")
             parts.append(f"   · {name}{' ' + str(total) + ' ' + currency if total else ''}")
     if account:
-        parts.append(f"💳 付款方式: {account}")
+        parts.append(tr(lang, "rcpt.clarify_account", account=account))
     if category:
-        parts.append(f"📂 分类: {category}")
+        parts.append(tr(lang, "rcpt.clarify_category", category=category))
 
     # Highlight missing fields
     missing = []
     if not amount or float(amount) <= 0:
-        missing.append("金额")
+        missing.append(tr(lang, "rcpt.m_amount"))
     if not account:
-        missing.append("付款方式")
+        missing.append(tr(lang, "rcpt.m_account"))
 
     if missing:
         parts.append("")
-        parts.append(f"⚠️ 请补充: {', '.join(missing)}")
-        parts.append("直接回复信息即可，例如「145 HKD 支付宝」")
+        parts.append(tr(lang, "rcpt.clarify_missing",
+                        fields=", ".join(missing)))
+        parts.append(tr(lang, "rcpt.clarify_hint"))
 
     return "\n".join(parts)
 
@@ -322,9 +333,10 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
     image_path = state.get("image_path")
     ledger_currency = state.get("current_ledger_currency", "HKD")
     ledger_id = state.get("current_ledger_id")
+    lang = lang_of(state)
 
     if not image_path or not os.path.isfile(image_path):
-        return {"reply": "请发送一张小票或账单图片，我帮你识别并记账。"}
+        return {"reply": tr(lang, "rcpt.ask_image")}
 
     asked = state.get("asked_count", 0)
 
@@ -342,7 +354,7 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             ocr_text = vlm_resp.get("text", "")
 
         if not ocr_text or len(ocr_text.strip()) < 3:
-            return {"reply": "抱歉，无法从这张图片中识别出文字。请拍照重试或手动输入记账信息。"}
+            return {"reply": tr(lang, "rcpt.ocr_failed")}
 
         # Step 2: LLM extracts structured fields
         llm = get_text_llm(temperature=0.0)
@@ -433,7 +445,7 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             "intent": "parse_receipt",
             "preliminary_data": fields,
             "asked_count": 1,
-            "pending_interrupt_reason": _build_receipt_clarify(fields, ledger_currency),
+            "pending_interrupt_reason": _build_receipt_clarify(fields, ledger_currency, lang),
         }
 
     # Step 3: User responded to clarify questions — parse their answer.
@@ -480,7 +492,7 @@ async def parse_receipt_node(state: LedgerGraphState) -> dict:
             "intent": "parse_receipt",
             "preliminary_data": fields,
             "asked_count": asked + 1,
-            "pending_interrupt_reason": "我仍然无法确定消费金额。请直接告诉我这笔消费的金额（如 145 HKD）：",
+            "pending_interrupt_reason": tr(lang, "rcpt.ask_amount"),
         }
 
     # Step 5: Record the transaction. The LLM field rewrite above can drift

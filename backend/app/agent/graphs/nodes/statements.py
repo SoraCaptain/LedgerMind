@@ -16,7 +16,7 @@ from decimal import Decimal
 import structlog
 
 from app.agent.config import settings as agent_settings
-from app.agent.i18n import fold_script
+from app.agent.i18n import LIST_SEP, SEP, fold_script, lang_of, tr
 from app.agent.graphs.prompts import STATEMENT_EXTRACTION_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import _safe_json, merge_resume_fields
@@ -71,10 +71,11 @@ logger = structlog.get_logger()
 # long statements: cap the transcription fed to the extraction LLM
 _MAX_LLM_CHARS = 12000
 
-_LABELS_CN = {
-    "boundary": "边界过账，可能属上/本期",
-    "next_statement": "可能延至下期入账",
-    "unmatched": "记错账户/日期的候选线索",
+# reverse-diff reason labels (service emits the canonical key)
+_REVERSE_LABEL_KEYS = {
+    "boundary": "st.label_boundary",
+    "next_statement": "st.label_next_statement",
+    "unmatched": "st.label_unmatched",
 }
 
 
@@ -119,7 +120,6 @@ def _validate_upload_path(file_path: str) -> str | None:
     return None
 
 
-_ASK_FOR_FILE = "请发送银行/信用卡的月结单 PDF 或账单/账本文件（CSV/Excel），我来帮你对账。"
 _RECOVERABLE_EXTS = frozenset({".pdf", ".csv", ".xlsx", ".xls"})
 # file-recovery confirm words; EN twins (pin 4). The membership check folds
 # Traditional input (「繼續」≡「继续」).
@@ -128,12 +128,14 @@ _RECOVER_YES_WORDS = frozenset(
      "yes", "y", "ok", "continue", "use it"})
 
 
-def _ago_text(then: datetime) -> str:
+def _ago_text(then: datetime, lang: str = "zh") -> str:
     mins = max(0, int((datetime.utcnow() - then).total_seconds() // 60))
-    return f"{mins} 分钟前" if mins < 60 else f"{mins // 60} 小时前"
+    if mins < 60:
+        return tr(lang, "st.mins_ago", mins=mins)
+    return tr(lang, "st.hours_ago", hours=mins // 60)
 
 
-def _recent_file_offer(uid) -> tuple[str, str] | None:
+def _recent_file_offer(uid, lang: str = "zh") -> tuple[str, str] | None:
     """Latest still-on-disk bill/statement upload inside the recovery
     window as (offer text, real path); None when nothing qualifies.
     Receipts (images) never qualify — the offer is confirm-gated, the file
@@ -161,9 +163,9 @@ def _recent_file_offer(uid) -> tuple[str, str] | None:
         if real is None:
             continue
         short = name[:8] + "…" + ext
-        kind = "月结单 PDF" if ext == ".pdf" else "账单/账本文件"
-        return (f"检测到你 {_ago_text(row.created_at)}上传过一份{kind}（{short}），"
-                f"要用它继续对账吗？回复「用」继续，或重新发一份新的。", real)
+        kind = tr(lang, "st.kind_pdf") if ext == ".pdf" else tr(lang, "st.kind_tabular")
+        return (tr(lang, "st.recover_offer", ago=_ago_text(row.created_at, lang),
+                   kind=kind, short=short), real)
     return None
 
 
@@ -182,7 +184,7 @@ def _sole_llm_name(l2: dict) -> str | None:
 
 
 def _resolve_statement_accounts(
-    db, uid: int, normalized, note_hint: str,
+    db, uid: int, normalized, note_hint: str, lang: str = "zh",
 ) -> tuple[dict[str, Account], list, Account | None] | dict:
     """Number-first account resolution (design §3.2b).
 
@@ -196,7 +198,7 @@ def _resolve_statement_accounts(
         .all()
     )
     if not accounts:
-        return {"reply": "你还没有账户，先创建一个再对账，例如「新建账户 汇丰Red HKD」。", "intent": "parse_statement"}
+        return {"reply": tr(lang, "st.no_accounts"), "intent": "parse_statement"}
 
     by_number = [a for a in accounts if normalized.number and _num_key(a.number) == _num_key(normalized.number)]
 
@@ -205,7 +207,7 @@ def _resolve_statement_accounts(
         if hinted is not None:
             by_number = [hinted]   # explicit user word outranks asking
     if not by_number:
-        return _ask_account_interrupt(accounts, normalized)
+        return _ask_account_interrupt(accounts, normalized, lang)
 
     if normalized.is_credit_card:
         # one card, possibly multi-currency charges — currency never splits it
@@ -213,7 +215,7 @@ def _resolve_statement_accounts(
         primary = next((a for a in by_number if (a.default_currency or "").upper() == first_cur),
                        by_number[0])
         if len(by_number) > 1 and primary is by_number[0] and (by_number[0].default_currency or "").upper() != first_cur:
-            return _ask_account_interrupt(accounts, normalized)
+            return _ask_account_interrupt(accounts, normalized, lang)
         return {c: primary for c in {e.currency for e in normalized.entries if e.currency}}, [], primary
 
     # bank: split per entry currency; currencies without a same-number
@@ -228,27 +230,30 @@ def _resolve_statement_accounts(
         if len(matches) > 1:
             # same number AND same currency twice (typo duplicates) — picking
             # one silently could write to the wrong account; ask instead
-            return _ask_account_interrupt(accounts, normalized)
+            return _ask_account_interrupt(accounts, normalized, lang)
         if matches:
             accounts_by_currency[cur] = matches[0]
     orphans = _orphan_entries(normalized.entries, accounts_by_currency)
     if not accounts_by_currency:
-        return _ask_account_interrupt(accounts, normalized)
+        return _ask_account_interrupt(accounts, normalized, lang)
     primary = next(iter(accounts_by_currency.values()))
     return accounts_by_currency, orphans, primary
 
 
-def _ask_account_interrupt(accounts: list, normalized) -> dict:
+def _ask_account_interrupt(accounts: list, normalized, lang: str = "zh") -> dict:
     cur = next((e.currency for e in normalized.entries if e.currency), None)
     warn = ""
     if cur:
         if all((a.default_currency or "").upper() != cur for a in accounts):
-            warn = f"\n注意：账单货币是 {cur}，你的账户货币都不同（双币卡可忽略）。"
-    names = "、".join(a.name for a in accounts[:12])
+            warn = tr(lang, "st.currency_warn", cur=cur)
+    names = LIST_SEP[lang].join(a.name for a in accounts[:12])
     return {
         "intent": "parse_statement",
         "preliminary_data": {},
-        "pending_interrupt_reason": f"这份月结单（{normalized.bank or '未知银行'}）是哪个账户的？\n可用账户：{names}{warn}\n回复账户名即可。",
+        "pending_interrupt_reason": tr(
+            lang, "st.ask_account",
+            bank=normalized.bank or tr(lang, "st.unknown_bank"),
+            names=names, warn=warn),
         "interrupt_payload": {"options": [{"label": a.name, "value": a.name} for a in accounts[:6]]},
     }
 
@@ -320,14 +325,15 @@ def _find_fx_pairs(
     return suggestions, consumed
 
 
-def _entry_line(entry) -> str:
+def _entry_line(entry, lang: str = "zh") -> str:
     date = entry.date.isoformat() if entry.date else "?"
-    return f"{date} {entry_label(entry, '未知商户')} {entry.amount} {entry.currency or '?'}"
+    return f"{date} {entry_label(entry, tr(lang, 'st.unknown_merchant'))} {entry.amount} {entry.currency or '?'}"
 
 
 def _serialize_payload(
     normalized: NormalizedStatement, match: MatchResult,
     accounts_by_currency: dict[str, Account], primary: Account | None,
+    lang: str = "zh",
 ) -> dict:
     """Everything the 5b action round needs, kept in pending (in-memory)."""
     fixes = []
@@ -337,9 +343,10 @@ def _serialize_payload(
         if m.kind == "account":
             target = accounts_by_currency.get(m.entry.currency) or primary
             fix = {"account_id": target.id if target else None}
-            where = f"「{m.txn.account_name}」" if m.txn.account_name else "其他账户"
-            m.detail = (f"记录挂在{where}，月结单显示应为"
-                        f"「{target.name if target else '?'}」（#{m.txn.id}）")
+            where = (tr(lang, "st.where_named", name=m.txn.account_name)
+                     if m.txn.account_name else tr(lang, "st.where_other"))
+            m.detail = tr(lang, "st.detail_account", where=where,
+                          target=target.name if target else "?", tx_id=m.txn.id)
         else:
             fix = dict(m.fix)
         fixes.append({
@@ -377,91 +384,96 @@ def _build_report(
     normalized: NormalizedStatement, match: MatchResult,
     accounts_by_currency: dict[str, Account], primary: Account | None,
     orphan_entries: list, pages_truncated: bool, text_truncated: bool = False,
-    fx_suggestions: list | None = None, fx_already: int = 0,
+    fx_suggestions: list | None = None, fx_already: int = 0, lang: str = "zh",
 ) -> str:
     fx_suggestions = fx_suggestions or []
-    accounts_desc = "、".join(f"{a.name}({cur})" for cur, a in accounts_by_currency.items()) \
+    accounts_desc = LIST_SEP[lang].join(f"{a.name}({cur})" for cur, a in accounts_by_currency.items()) \
         or (primary.name if primary else "?")
-    head = f"🔍 月结单对账（{accounts_desc}"
+    head = tr(lang, "st.report_title", accounts=accounts_desc)
     if normalized.bank:
         head += f" · {normalized.bank}"
     if normalized.number:
         head += f" ·· {_num_key(normalized.number)[-6:]}"
     if normalized.period_start and normalized.period_end:
-        head += f"，{normalized.period_start}~{normalized.period_end}"
-    head += "）"
+        head += tr(lang, "st.report_period", start=normalized.period_start, end=normalized.period_end)
+    head += tr(lang, "st.report_end")
     lines = [head]
 
     if pages_truncated:
-        lines.append(f"⚠️ 页数超限，仅处理了前 {agent_settings.reconcile_max_pages} 页")
+        lines.append(tr(lang, "st.warn_pages", n=agent_settings.reconcile_max_pages))
     if text_truncated:
-        lines.append(f"⚠️ 转录超长，仅解析了前 {_MAX_LLM_CHARS} 字符，尾部交易可能未核对")
+        lines.append(tr(lang, "st.warn_chars", n=_MAX_LLM_CHARS))
     if normalized.truncated_entries:
-        lines.append(f"⚠️ 条目超过上限，仅对账前 {agent_settings.reconcile_max_entries} 条")
+        lines.append(tr(lang, "st.warn_entries", n=agent_settings.reconcile_max_entries))
 
     total = (len(match.matched) + len(match.missing) + len(match.mismatches)
              + len(match.uncertain) + len(fx_suggestions) + fx_already)
     matched_n = len(match.matched) + fx_already
-    lines.append(f"✅ 已记录 {matched_n} 笔" + (f"（共核对 {total} 笔）" if total else ""))
+    lines.append(tr(lang, "rc.recorded_n", n=matched_n)
+                 + (tr(lang, "rc.total_checked", n=total) if total else ""))
 
-    payload = _serialize_payload(normalized, match, accounts_by_currency, primary)
+    payload = _serialize_payload(normalized, match, accounts_by_currency, primary, lang)
     plain_fixes = [f for f in payload["fixes"] if f["kind"] != "fx_transfer"]
     if plain_fixes:
-        lines.append(f"✏️ 疑似记错 {len(plain_fixes)} 笔：")
+        lines.append(tr(lang, "rc.fixes_header", n=len(plain_fixes)))
         for f in plain_fixes:
             verb = "删" if f["kind"] == "duplicate" else "改"
-            lines.append(f"  {f['key']}. {f['detail']} → 「{verb}{f['key']}」")
+            lines.append(tr(lang, "rc.fix_line", key=f["key"], verb=verb, detail=f["detail"]))
     if fx_suggestions:
-        lines.append(f"🔁 疑似换汇转账 {len(fx_suggestions)} 笔（不同币种的支出+存入配对）：")
+        lines.append(tr(lang, "st.fx_header", n=len(fx_suggestions)))
         base = len(plain_fixes) + len(payload.get("fills") or [])
         for i, s in enumerate(fx_suggestions):
             key = _letter_keys(base + i + 1)[-1]
-            lines.append(
-                f"  {key}. {s['date'].isoformat() if s['date'] else '?'} "
-                f"支出 {s['from_amount']} {s['from_currency']}（{s['from_merchant'] or '外汇支出'}）"
-                f"+ 存入 {s['to_amount']} {s['to_currency']}"
-                f"→ 记为转账 {s['from_account']}→{s['to_account']}「转{key}」"
-            )
+            lines.append(tr(
+                lang, "st.fx_line",
+                key=key,
+                date=s["date"].isoformat() if s["date"] else "?",
+                from_amount=s["from_amount"], from_cur=s["from_currency"],
+                from_merchant=s["from_merchant"] or tr(lang, "st.fx_expense_default"),
+                to_amount=s["to_amount"], to_cur=s["to_currency"],
+                from_account=s["from_account"], to_account=s["to_account"],
+            ))
     if match.missing:
-        lines.append(f"🕳 疑似漏记 {len(match.missing)} 笔：")
+        lines.append(tr(lang, "st.missing_header", n=len(match.missing)))
         for i, e in enumerate(match.missing, 1):
-            lines.append(f"  {i}. {_entry_line(e)}")
+            lines.append(f"  {i}. {_entry_line(e, lang)}")
     if payload["fills"]:
-        lines.append(f"📄 可补充商户 {len(payload['fills'])} 笔：")
+        lines.append(tr(lang, "rc.fills_header", n=len(payload["fills"])))
         for f in payload["fills"]:
-            action = "填入" if f["mode"] == "fill" else "notes 追加"
-            lines.append(f"  {f['key']}. #{f['txn_id']} {action}「{f['merchant']}」")
+            action = tr(lang, "st.fill_action_fill") if f["mode"] == "fill" else tr(lang, "st.fill_action_note")
+            lines.append(tr(lang, "st.fill_line", key=f["key"], tx_id=f["txn_id"],
+                            action=action, merchant=f["merchant"]))
     for e, reason in match.uncertain:
-        lines.append(f"❓ 待确认：{_entry_line(e)}（{reason}）")
+        lines.append(tr(lang, "st.uncertain_line", line=_entry_line(e, lang), reason=reason))
     if match.reverse_diff:
-        lines.append(f"💡 账上有、账单没有 {len(match.reverse_diff)} 笔（可能未入账或记在别的账户）：")
+        lines.append(tr(lang, "st.reverse_header", n=len(match.reverse_diff)))
         for t, label in match.reverse_diff[:8]:
-            lines.append(f"  · {t.txn_date} {t.merchant or t.title or '?'} {t.amount} {t.currency}（{_LABELS_CN.get(label, label)}）")
+            label_txt = tr(lang, _REVERSE_LABEL_KEYS[label]) if label in _REVERSE_LABEL_KEYS else label
+            lines.append(f"  · {t.txn_date} {t.merchant or t.title or '?'} {t.amount} {t.currency}（{label_txt}）")
     if normalized.excluded:
-        lines.append(f"⚠️ 未核对 {len(normalized.excluded)} 笔（还款/手续费/利息是转账或专项语义，不进收支匹配）：")
+        lines.append(tr(lang, "st.excluded_header", n=len(normalized.excluded)))
+        kind_keys = {"repayment": "st.kind_repayment", "fee": "st.kind_fee", "interest": "st.kind_interest"}
         for e in normalized.excluded[:8]:
-            kind_cn = {"repayment": "还款", "fee": "手续费", "interest": "利息"}.get(e.kind, e.kind)
-            lines.append(f"  · {_entry_line(e)}（{kind_cn}）")
+            kind_txt = tr(lang, kind_keys[e.kind]) if e.kind in kind_keys else e.kind
+            lines.append(f"  · {_entry_line(e, lang)}（{kind_txt}）")
         if len(normalized.excluded) > 8:
-            lines.append(f"  …另有 {len(normalized.excluded) - 8} 笔")
+            lines.append(tr(lang, "st.more_items", n=len(normalized.excluded) - 8))
 
     if orphan_entries:
-        lines.append(f"⚠️ 未核对（币种无对应账户）{len(orphan_entries)} 笔（换汇/外币腿，不进补记建议）：")
+        lines.append(tr(lang, "st.orphan_header", n=len(orphan_entries)))
         for e in orphan_entries[:8]:
-            lines.append(f"  · {_entry_line(e)}")
+            lines.append(f"  · {_entry_line(e, lang)}")
 
     actionable = bool(match.missing or payload["fixes"] or payload["fills"])
     if actionable:
-        lines.append(
-            "回复操作：「1 2」补记漏记；「改A」修正记错；「删B」删重复；「填C」补充商户；"
-            "也可「全部补记」或「忽略」"
-        )
+        lines.append(tr(lang, "st.actions_guide"))
     return "\n".join(lines)
 
 
 async def parse_statement_node(state: dict) -> dict:
     data = merge_resume_fields(state)
     stage = data.get("stage")
+    lang = lang_of(state)
 
     # the action round executes against the parked payload — no file
     # needed. Import rounds park "import_actions" (their payload carries
@@ -491,8 +503,8 @@ async def parse_statement_node(state: dict) -> dict:
                 # the file must ride the returned interrupt into the parked
                 # state — later HITL rounds resume from that state, not here
                 return {**inner, "file_path": real}
-            return {"reply": _ASK_FOR_FILE, "intent": "parse_statement"}
-        offer = _recent_file_offer(state.get("user_id")) if stage is None else None
+            return {"reply": tr(lang, "st.ask_for_file"), "intent": "parse_statement"}
+        offer = _recent_file_offer(state.get("user_id"), lang) if stage is None else None
         if offer is not None:
             reason, cand = offer
             return {
@@ -501,15 +513,15 @@ async def parse_statement_node(state: dict) -> dict:
                                      "recover_candidate": cand},
                 "pending_interrupt_reason": reason,
                 "interrupt_payload": {"options": [
-                    {"label": "用它继续", "value": "用"},
-                    {"label": "不用，重发", "value": "不用"},
+                    {"label": tr(lang, "st.recover_opt_use"), "value": "用"},
+                    {"label": tr(lang, "st.recover_opt_new"), "value": "不用"},
                 ]},
             }
-        return {"reply": _ASK_FOR_FILE, "intent": "parse_statement"}
+        return {"reply": tr(lang, "st.ask_for_file"), "intent": "parse_statement"}
 
     real = _validate_upload_path(file_path)
     if real is None:
-        return {"reply": "收到的文件无效，请通过聊天窗口重新上传 PDF 或 CSV/Excel 文件。", "intent": "parse_statement"}
+        return {"reply": tr(lang, "st.invalid_file"), "intent": "parse_statement"}
 
     # tabular ledger/bill exports take the import pipeline, not the PDF one
     if os.path.splitext(real)[1].lower() in TABULAR_IMPORT_EXTS:
@@ -537,15 +549,15 @@ async def parse_statement_node(state: dict) -> dict:
         if result.needs_pass:
             if stage == "password":
                 # one retry spent — give up rather than loop on wrong passwords
-                return {"reply": "密码仍不正确。请下载无密码版的月结单再上传。", "intent": "parse_statement"}
+                return {"reply": tr(lang, "st.password_wrong"), "intent": "parse_statement"}
             return {
                 "intent": "parse_statement",
                 "asked_count": asked + 1,
                 "preliminary_data": {"stage": "password"},
-                "pending_interrupt_reason": "这份月结单 PDF 设有密码，请直接回复打开密码（常见为证件号或生日）：",
+                "pending_interrupt_reason": tr(lang, "st.ask_password"),
             }
         if not result.text.strip():
-            return {"reply": "无法从这份 PDF 提取到文字（扫描件 OCR 失败或文件损坏），请重试或换一份。", "intent": "parse_statement"}
+            return {"reply": tr(lang, "st.no_text"), "intent": "parse_statement"}
         pages_truncated = result.truncated
         text_truncated = len(result.text) > _MAX_LLM_CHARS
 
@@ -554,7 +566,7 @@ async def parse_statement_node(state: dict) -> dict:
         raw_text = result.text[:_MAX_LLM_CHARS]
         extraction = _safe_json(await _llm_extract_raw(STATEMENT_EXTRACTION_PROMPT + note_block + "\n\nPDF文本：\n" + raw_text))
         if not extraction:
-            return {"reply": "无法解析这份月结单的内容，请重试或换一份。", "intent": "parse_statement"}
+            return {"reply": tr(lang, "st.no_extraction"), "intent": "parse_statement"}
     else:
         raw_text = None
 
@@ -585,7 +597,7 @@ async def parse_statement_node(state: dict) -> dict:
         except Exception as exc:
             logger.warning("statement_repair_failed", error=str(exc))
     if not normalized.entries and not normalized.excluded:
-        return {"reply": "这份 PDF 只有组合摘要、没有交易明细。请下载含「Transaction History / 交易明细」的完整月结单再试。", "intent": "parse_statement"}
+        return {"reply": tr(lang, "st.summary_only"), "intent": "parse_statement"}
 
     # ── account resolution: number match → per-currency split → ask ──
     db = _get_session()
@@ -608,12 +620,12 @@ async def parse_statement_node(state: dict) -> dict:
                 # runtime bumps asked_count again on each save — threshold 3
                 # leaves two real attempts before giving up
                 if asked >= 3:
-                    return {"reply": "还是没能对上账户，请先「新建账户」后再重新上传月结单。", "intent": "parse_statement"}
+                    return {"reply": tr(lang, "st.account_giveup"), "intent": "parse_statement"}
                 interrupt = _ask_account_interrupt(
                     [a for a in db.query(Account).filter(
                         Account.user_id == state.get("user_id"),
                         Account.off_book.is_(False)).order_by(Account.id).all()],
-                    normalized)
+                    normalized, lang)
                 interrupt["asked_count"] = asked + 1
                 interrupt["preliminary_data"] = {
                     "stage": "account", "extraction": extraction, "password": password,
@@ -633,7 +645,7 @@ async def parse_statement_node(state: dict) -> dict:
                         _orphan_entries(normalized.entries, accounts_by_currency), primary)
         else:
             note_hint = user_note if stage != "password" else ""   # the password is never a hint
-            resolution = _resolve_statement_accounts(db, state.get("user_id"), normalized, note_hint)
+            resolution = _resolve_statement_accounts(db, state.get("user_id"), normalized, note_hint, lang)
             if "pending_interrupt_reason" in resolution and note_hint:
                 # prose hint the resolver can't match（「就用那张红色的汇丰卡」）—
                 # one L2 pass onto an account name; a miss just re-asks
@@ -646,7 +658,7 @@ async def parse_statement_node(state: dict) -> dict:
                 sole = _sole_llm_name(l2)
                 if sole:
                     resolution = _resolve_statement_accounts(
-                        db, state.get("user_id"), normalized, sole)
+                        db, state.get("user_id"), normalized, sole, lang)
             if "pending_interrupt_reason" in resolution or "reply" in resolution:
                 if "reply" in resolution:
                     return resolution
@@ -673,6 +685,7 @@ async def parse_statement_node(state: dict) -> dict:
             post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
             merchant_threshold=agent_settings.merchant_fuzzy_threshold,
             reverse_diff_account_ids=account_ids,
+            lang=lang,
         )
 
         # ledgers by statement currency — decoupled from the ACTIVE ledger;
@@ -703,8 +716,8 @@ async def parse_statement_node(state: dict) -> dict:
                 # runtime bumps asked_count again on each save — threshold 3
                 # leaves two real attempts before giving up
                 if asked >= 3:
-                    return {"reply": "还是没对上账本，请先整理账本后再重新上传月结单。", "intent": "parse_statement"}
-                interrupt = _ledger_ask_for(db, state.get("user_id"), remaining or [pending])
+                    return {"reply": tr(lang, "st.ledger_giveup"), "intent": "parse_statement"}
+                interrupt = _ledger_ask_for(db, state.get("user_id"), remaining or [pending], lang)
                 carry = dict(stage_carry)
                 if remaining:
                     carry["pending_currency"] = remaining[0]
@@ -714,7 +727,7 @@ async def parse_statement_node(state: dict) -> dict:
                 return interrupt
         else:
             currencies = sorted({e.currency for e in normalized.entries if e.currency})
-            ledgers, ask = _resolve_statement_ledgers(db, state.get("user_id"), currencies)
+            ledgers, ask = _resolve_statement_ledgers(db, state.get("user_id"), currencies, lang)
             if ask is not None:
                 pending_all = [c for c in currencies if c not in ledgers]
                 ask["asked_count"] = asked + 1
@@ -740,12 +753,12 @@ async def parse_statement_node(state: dict) -> dict:
 
     report = _build_report(normalized, match, accounts_by_currency, primary,
                            orphan_entries, pages_truncated, text_truncated,
-                           fx_suggestions, fx_already)
+                           fx_suggestions, fx_already, lang)
     actionable = bool(match.missing or match.mismatches or match.enrichment or fx_suggestions)
     if not actionable:
         return {"reply": report, "intent": "parse_statement"}
 
-    payload = _serialize_payload(normalized, match, accounts_by_currency, primary)
+    payload = _serialize_payload(normalized, match, accounts_by_currency, primary, lang)
     payload["ledgers"] = ledgers
     keys = _letter_keys(len(payload["fixes"]) + len(payload["fills"]) + len(fx_suggestions))
     # fx suggestions join the SAME letter pool, rendered as 🔁 transfer items
@@ -760,9 +773,14 @@ async def parse_statement_node(state: dict) -> dict:
                 "to_amount": s["to_amount"], "to_currency": s["to_currency"],
                 "txn_date": date,
             },
-            "detail": (f"{date} 支出 {s['from_amount']} {s['from_currency']}"
-                       f"（{s['from_merchant'] or '外汇支出'}）+ 存入 {s['to_amount']} {s['to_currency']}"
-                       f"（{s['to_merchant'] or 'DEPOSIT'}）→ 转账 {s['from_account']}→{s['to_account']}"),
+            "detail": tr(
+                lang, "st.fx_detail",
+                date=date,
+                from_amount=s["from_amount"], from_cur=s["from_currency"],
+                from_merchant=s["from_merchant"] or tr(lang, "st.fx_expense_default"),
+                to_amount=s["to_amount"], to_cur=s["to_currency"],
+                to_merchant=s["to_merchant"] or "DEPOSIT",
+                from_account=s["from_account"], to_account=s["to_account"]),
         })
     payload["fixes"].extend(fx_fixes)
     return {
@@ -771,8 +789,8 @@ async def parse_statement_node(state: dict) -> dict:
         "preliminary_data": payload,
         "pending_interrupt_reason": report,
         "interrupt_payload": {"options": [
-            {"label": "全部补记", "value": "全部补记"},
-            {"label": "忽略", "value": "忽略"},
+            {"label": tr(lang, "rc.opt_all_label"), "value": "全部补记"},
+            {"label": tr(lang, "rc.opt_ignore_label"), "value": "忽略"},
         ]},
     }
 
@@ -862,6 +880,7 @@ def _record_fx_transfer(fix: dict, uid: int, ledger_for) -> tuple[bool, int]:
 async def _execute_actions(state: dict, payload: dict) -> dict:
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
+    lang = lang_of(state)
     ledger_id = state.get("current_ledger_id")
     ledger_currency = state.get("current_ledger_currency") or "HKD"
 
@@ -882,38 +901,37 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     done_fixes: set[str] = set()
     done_fills: set[str] = set()
 
-    mixed = _mixed_ignore_interrupt(parsed, asked, payload)
+    mixed = _mixed_ignore_interrupt(parsed, asked, payload, lang)
     if mixed:
         return mixed
     if parsed["ignore"]:
-        return {"reply": "已忽略本次对账。可删除原 PDF 消息以清理文件。", "intent": "parse_statement"}
+        return {"reply": tr(lang, "st.ignored_done"), "intent": "parse_statement"}
 
     if not any((parsed["missing"], parsed["fixes"], parsed["fills"])):
-        guidance = "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「改A」修正、「删B」删重复、「填C」补充商户，或「忽略」。"
-        return _action_round_interrupt(guidance, asked, payload, [
-            {"label": "全部补记", "value": "全部补记"},
-            {"label": "忽略", "value": "忽略"},
+        return _action_round_interrupt(tr(lang, "st.actions_unguided"), asked, payload, [
+            {"label": tr(lang, "rc.opt_all_label"), "value": "全部补记"},
+            {"label": tr(lang, "rc.opt_ignore_label"), "value": "忽略"},
         ])
 
     # validate references before executing anything
     for key, verb in parsed["fixes"].items():
         if key not in fixes:
-            errors.append(f"没有 {key} 这一项")
+            errors.append(tr(lang, "rc.no_such_item", key=key))
             continue
         if not verb:   # bare letter → suggested verb for the kind
             verb = {"duplicate": "删", "fx_transfer": "转"}.get(fixes[key]["kind"], "改")
             parsed["fixes"][key] = verb
         if fixes[key]["kind"] == "fx_transfer" and verb != "转":
-            errors.append(f"{key} 是换汇转账，请用「转{key}」")
+            errors.append(tr(lang, "st.err_fx_needs_transfer", key=key))
         elif fixes[key]["kind"] != "fx_transfer" and verb == "转":
-            errors.append(f"「转」只用于换汇转账，{key} 请用「改{key}」或「删{key}」")
+            errors.append(tr(lang, "st.err_transfer_only_fx", key=key))
         elif verb == "删" and fixes[key]["kind"] != "duplicate":
-            errors.append(f"「删」只用于重复记录，{key} 请用「改{key}」")
+            errors.append(tr(lang, "rc.err_delete_dup_only", key=key))
         elif verb == "改" and fixes[key]["kind"] == "duplicate":
-            errors.append(f"{key} 是重复记录，请用「删{key}」")
-    _validate_fill_keys(parsed, fills, errors)
+            errors.append(tr(lang, "rc.err_dup_needs_delete", key=key))
+    _validate_fill_keys(parsed, fills, errors, lang)
     if parsed["missing"] and not ledger_id:
-        return {"reply": "找不到当前账本，无法补记。请先切换到目标账本再回复。", "intent": "parse_statement"}
+        return {"reply": tr(lang, "st.no_ledger_for_record"), "intent": "parse_statement"}
 
     accounts_map = payload.get("accounts") or {}
 
@@ -955,24 +973,26 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
                     )
                 except RateFetchError:
                     # 宁可不补不可错折算 — same discipline as the import walk
-                    errors.append(f"第 {idx} 笔汇率不可得，未补记（留在漏记清单）")
+                    errors.append(tr(lang, "st.err_rate_missing", idx=idx))
                     continue
                 recorded.append(f"#{tx.id} {missing[idx - 1].get('merchant') or ''}")
                 done_missing.add(idx)
             if recorded:
-                lines.append(f"✅ 已补记 {len(recorded)} 笔（分类默认「未分类」，可稍后修改）：" + "、".join(recorded))
+                lines.append(tr(lang, "st.recorded_missing", n=len(recorded),
+                                list=LIST_SEP[lang].join(recorded)))
         except Exception as e:
             db.rollback()
-            errors.append(f"补记失败: {e}")
+            errors.append(tr(lang, "rc.batch_failed", error=e))
         finally:
             db.close()
 
     _run_fix_actions(parsed, fixes, uid, lines, errors, done_fixes,
-                     fx_recorder=_record_fx_transfer, fx_ledger_for=_ledger_for)
-    _run_fill_actions(parsed, fills, uid, lines, errors, done_fills)
+                     fx_recorder=_record_fx_transfer, fx_ledger_for=_ledger_for, lang=lang)
+    _run_fill_actions(parsed, fills, uid, lines, errors, done_fills, lang)
 
     if errors:
-        lines.append("❌ 未执行：" + "；".join(errors))
+        err_sep = SEP[lang]
+        lines.append(tr(lang, "rc.errors_prefix") + err_sep.join(errors))
 
     remaining_missing, remaining_fixes, remaining_fills = _remaining_items(
         payload, done_missing, done_fixes, done_fills)
@@ -980,10 +1000,12 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
 
     reply = "\n".join(lines)
     if not remaining:
-        return {"reply": reply + "\n本次对账完成。可删除原 PDF 消息以清理文件。", "intent": "parse_statement"}
+        return {"reply": reply + tr(lang, "st.round_done"), "intent": "parse_statement"}
 
-    parts = _remaining_parts(remaining_missing, remaining_fixes, remaining_fills, numbered=True)
-    reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
+    parts = _remaining_parts(remaining_missing, remaining_fixes, remaining_fills,
+                             numbered=True, lang=lang)
+    part_sep = SEP[lang]
+    reply += tr(lang, "rc.remain_prefix") + part_sep.join(parts) + tr(lang, "rc.remain_continue")
     return _action_round_interrupt(reply, asked, {
         "stage": "actions",
         "account_id": payload.get("account_id"),
@@ -996,6 +1018,6 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
         "fixes": remaining_fixes,
         "fills": remaining_fills,
     }, [
-        {"label": "全部补记", "value": "全部补记"},
-        {"label": "忽略", "value": "忽略"},
+        {"label": tr(lang, "rc.opt_all_label"), "value": "全部补记"},
+        {"label": tr(lang, "rc.opt_ignore_label"), "value": "忽略"},
     ])

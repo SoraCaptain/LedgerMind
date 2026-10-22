@@ -1,6 +1,8 @@
-# Agent 回复本地化：English 完整支持 + 繁體输入兼容（设计稿，实施中）
+# Agent 回复本地化：English 完整支持 + 繁體输入兼容（设计稿，已全部落地）
 
-> 状态：已锚定，按 §5 切片推进 —— 切片 1（管道 + record 流 EN 试点）、切片 2（英文答案词 + 繁简折叠进全部确定性解析集与 resolvers 比对层）、切片 3（自由文本语言规则 + 输入鲁棒性 prompt 行 + 7 条 i18n-* eval 用例，gate 107/107 intent 0 回退）、切片 4（核心流程字符串迁移：query/report/budget/manage/accounts/ledgers + record 流长尾 refund/proxy/transfer-sides + runtime 兜底回复；目录 364 键 parity 绿）已落地；守门测试 tests/test_i18n_{parity,record_en,answers,prompts,core_flows_en}.py + tests/test_script_fold.py。
+> 状态：✅ 全部切片完成。切片 1（管道 + record 流 EN 试点）、切片 2（英文答案词 + 繁简折叠进全部确定性解析集与 resolvers 比对层）、切片 3（自由文本语言规则 + 输入鲁棒性 prompt 行 + 7 条 i18n-* eval 用例，gate 107/107 intent 0 回退）、切片 4（核心流程字符串迁移：query/report/budget/manage/accounts/ledgers + record 流长尾 refund/proxy/transfer-sides + runtime 兜底回复）、切片 5（长尾迁移：statements 对账各轮 + ledger_import 全走 walk + receipts 相片记账流 + 服务层对账文案（reconciliation/tabular_import 的 lang 参数）；目录 618 键 parity 绿）均已落地。
+> 守门测试 tests/test_i18n_{parity,record_en,answers,prompts,core_flows_en,longtail_en}.py + tests/test_script_fold.py。
+> 切片 5 的 EN 显示配套小改（对既有合法 zh 回复零行为变化，纯新增接受面：原先报错的裸字母填商户 / 裸 YYYY-MM 现按新义执行）：动作轮裸字母可指向填商户项（fix/fill 键共用字母池，无歧义）、月份批量接受裸 YYYY-MM、账户新建答案接受 new:XXX（分隔符门控，避免「New X」账户名误伤）、分类确认轮接受 confirm/yes/y、分块粒度轮接受 quarter。
 > 动机：英文用户需能流畅走完 agent 全流程；繁體用户的输入（含答案）需被完整理解。
 
 ---
@@ -10,7 +12,7 @@
 **目标**
 - UI 语言为 English 的用户：agent 的每个问题、菜单、确认、回复都出英文（记帐、查询、报表、分析、预算、管理、对账、导入全流程）。
 - 繁體用户：LLM 自由文本回复跟随消息繁简体；简体展示的问题 + 繁體打字的答案被确定性解析层完整理解（零额外 LLM 调用）。
-- 中文（简）行为与今天完全一致——本特性对 zh 用户是零行为变化。
+- 中文（简）已合法回复的行为与今天完全一致；切片 5 的纯新增接受面（裸字母填商户、裸 YYYY-MM 等原先报错的输入）对 zh 用户同样生效。
 
 **非目标**
 - ❌ zh-Hant 硬编码字符串目录（繁读者被动读简，LLM 自由文本已覆盖繁输出）
@@ -71,7 +73,7 @@ Request(Accept-Language) ─→ routers/agent.py 归一化(en|zh)
 | 2 | 答案解析 EN + 繁 | pin 4（英文词进全部确定性集合）+ pin 6（fold 进关键词判定与 resolver 比对层） | 「確認」「繼續」走零 LLM 直通；「現金」exact 解析；英文 menu 词各轮可答；新增回归测试绿 |
 | 3 | prompt 鲁棒性 + 自由文本 | pin 3（语言行重写）+ pin 5（鲁棒性行 + ~6 条英文 eval 用例） | `eval_classifier.py --compare` intent 不回退；英文用例全过；分析问题英文回复冒烟 |
 | 4 | 核心流程迁移 | query/report/budget/manage/accounts/ledgers + runtime 兜底回复的字符串；含 record 流长尾（refund/proxy/transfer-sides，txn_flows 全部） | 上述流程 EN 会话全程英文；parity 绿。✅ 目录 364 键（较切片前 +316）；tests/test_i18n_core_flows_en.py；残留：receipts 相片流未迁（归切片 5）、merge 预警/工具层 error 文本为 REST 共享数据不本地化（carry note 已在节点层从结构化字段重渲染） |
-| 5 | 长尾迁移 | statements 对账各轮 + ledger_import 全走 walk（+ receipts 相片记账流） | 对账/导入 EN 会话全程英文；parity 绿；收尾：本文档归档 design/ |
+| 5 | 长尾迁移 | statements 对账各轮 + ledger_import 全走 walk（+ receipts 相片记账流） | 对账/导入 EN 会话全程英文；parity 绿；收尾：本文档归档 design/。✅ 目录 618 键（较切片 4 +254：节点层 st./rc./imp./rcpt. + 服务层 rec./imp.mr_*/imp.file_* 文件级解析错误）；tests/test_i18n_longtail_en.py（EN 对账/导入/小票 + zh 字节锚点 + 解析器新增）；遗留 zh 为存储型数据（notes 原分类/单号尾/导入补记、titles 月结单换汇转账）与 LLM 提示语，不属回复 |
 
 ## 6. 测试与守门
 

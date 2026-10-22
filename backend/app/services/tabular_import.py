@@ -23,6 +23,7 @@ from typing import Any, Callable
 from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
 
+from app.agent.i18n import tr
 from app.services.reconciliation import NormalizedStatement, StmtEntry
 
 DEFAULT_MAX_ROWS = 5000
@@ -95,7 +96,7 @@ class ImportChunk:
 
 # ── file decoding ──────────────────────────────────────────────────────
 
-def _decode_csv_bytes(raw: bytes) -> list[list[str]]:
+def _decode_csv_bytes(raw: bytes, lang: str = "zh") -> list[list[str]]:
     """CSV text decode cascade: utf-8-sig → utf-16 (BOM only) → gbk.
 
     WeChat CSV exports arrive as UTF-8-with-BOM or GBK; UTF-16 appears on
@@ -112,15 +113,15 @@ def _decode_csv_bytes(raw: bytes) -> list[list[str]]:
     try:
         text = raw.decode("gbk")
     except UnicodeDecodeError as exc:
-        raise TabularImportError("无法识别文件编码（尝试了 UTF-8/UTF-16/GBK），请另存为 UTF-8 的 CSV。") from exc
+        raise TabularImportError(tr(lang, "imp.file_encoding")) from exc
     return list(csv.reader(io.StringIO(text)))
 
 
-def _read_xlsx_rows(path: str, max_rows: int) -> tuple[list[list[Any]], bool]:
+def _read_xlsx_rows(path: str, max_rows: int, lang: str = "zh") -> tuple[list[list[Any]], bool]:
     try:
         wb = load_workbook(path, read_only=True, data_only=True)
     except (zipfile.BadZipFile, OSError, KeyError) as exc:
-        raise TabularImportError("无法读取该 Excel 文件（可能已损坏），请重新导出。") from exc
+        raise TabularImportError(tr(lang, "imp.file_excel_corrupt")) from exc
     rows: list[list[Any]] = []
     truncated = False
     try:
@@ -141,23 +142,23 @@ def _cell(row: list[Any], idx: int) -> str:
     return str(row[idx]).strip()
 
 
-def _read_tabular_rows(path: str, max_rows: int) -> tuple[list[list[Any]], bool]:
+def _read_tabular_rows(path: str, max_rows: int, lang: str = "zh") -> tuple[list[list[Any]], bool]:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".xls":
-        raise TabularImportError("暂不支持旧版 .xls 格式，请在 Excel 里另存为 .xlsx 或 .csv 后重试。")
+        raise TabularImportError(tr(lang, "imp.file_xls_legacy"))
     if ext == ".csv":
         try:
             with open(path, "rb") as f:
                 raw = f.read()
         except OSError as exc:
-            raise TabularImportError("收到的文件无效，请通过聊天窗口重新上传。") from exc
-        rows = _decode_csv_bytes(raw)
+            raise TabularImportError(tr(lang, "imp.file_invalid")) from exc
+        rows = _decode_csv_bytes(raw, lang)
         if len(rows) > max_rows:
             return rows[:max_rows], True
         return rows, False
     if ext == ".xlsx":
-        return _read_xlsx_rows(path, max_rows)
-    raise TabularImportError(f"暂不支持的文件类型 {ext}，仅支持 CSV / Excel。")
+        return _read_xlsx_rows(path, max_rows, lang)
+    raise TabularImportError(tr(lang, "imp.file_type_unsupported", ext=ext))
 
 
 # ── shared row→entry helpers ───────────────────────────────────────────
@@ -243,34 +244,35 @@ def _wechat_header_index(rows: list[list[Any]]) -> int | None:
     return None
 
 
-def _amount_header_currency(headers: list[str]) -> str:
+def _amount_header_currency(headers: list[str], lang: str = "zh") -> str:
     for h in headers:
         m = re.match(r"金额[（(]([^)）]+)[)）]", h.strip())
         if m:
             word = m.group(1).strip()
             if word in CURRENCY_WORDS:
                 return CURRENCY_WORDS[word]
-            raise TabularImportError(f"无法识别金额列头的币种「{word}」，请确认导出地区设置。")
-    raise TabularImportError("没有找到金额列（表头应类似「金额(元)」），该文件可能不是微信账单导出。")
+            raise TabularImportError(tr(lang, "imp.file_amount_currency", word=word))
+    raise TabularImportError(tr(lang, "imp.file_no_amount_col"))
 
 
 def _parse_wechat(
     rows: list[list[Any]], truncated: bool, source: str, header_i: int | None = None,
+    lang: str = "zh",
 ) -> TabularParseResult:
     if header_i is None:
         header_i = _wechat_header_index(rows)
     if header_i is None:
-        raise TabularImportError("微信账单表头不完整（缺交易时间/支付方式等必需列），请重新导出。")
+        raise TabularImportError(tr(lang, "imp.file_wechat_header"))
     headers = [str(c).strip() for c in rows[header_i]]
     col = {name: headers.index(name) for name in headers if name}
     amount_i = next((i for i, h in enumerate(headers) if h.startswith("金额")), None)
     if amount_i is None:
-        raise TabularImportError("没有找到金额列（表头应类似「金额(元)」），该文件可能不是微信账单导出。")
+        raise TabularImportError(tr(lang, "imp.file_no_amount_col"))
 
     def at(row: list[Any], name: str) -> str:
         return _cell(row, col.get(name, -1))
 
-    currency = _amount_header_currency(headers)
+    currency = _amount_header_currency(headers, lang)
     entries: list[StmtEntry] = []
     excluded: list[StmtEntry] = []
     skipped = 0
@@ -377,16 +379,15 @@ def _validate_schema_mapping(
 def _parse_generic(
     truncated: bool, source: str, mapping: dict,
     header_i: int, headers: list[str], data_rows: list[list[Any]],
+    lang: str = "zh",
 ) -> TabularParseResult:
     # header location is prepare_tabular's job; all callers pass it in
     if not headers or not data_rows:
-        raise TabularImportError("文件里没有可解析的表格数据（表头或数据行为空）。")
+        raise TabularImportError(tr(lang, "imp.file_no_table"))
 
     m = _validate_schema_mapping(mapping, headers, data_rows)
     if m is None:
-        raise TabularImportError(
-            "无法确定这份文件的列含义（自动映射未通过校验）。"
-            "请使用标准导出格式，或告诉我每一列是什么。")
+        raise TabularImportError(tr(lang, "imp.file_no_mapping"))
     entries: list[StmtEntry] = []
     excluded: list[StmtEntry] = []
     skipped = 0
@@ -444,12 +445,13 @@ class PreparedTabular:
     data_rows: list[list[Any]]
 
 
-def prepare_tabular(path: str, max_rows: int = DEFAULT_MAX_ROWS) -> PreparedTabular:
+def prepare_tabular(path: str, max_rows: int = DEFAULT_MAX_ROWS,
+                    lang: str = "zh") -> PreparedTabular:
     """Phase 1: decode/locate header. wechat detection decides whether the
     caller needs an LLM column mapping before phase 2 (parse_prepared)."""
-    rows, truncated = _read_tabular_rows(path, max_rows)
+    rows, truncated = _read_tabular_rows(path, max_rows, lang)
     if not rows:
-        raise TabularImportError("文件是空的。")
+        raise TabularImportError(tr(lang, "imp.file_empty"))
     header_i = _wechat_header_index(rows)
     if header_i is not None:
         headers = [str(c).strip() for c in rows[header_i]]
@@ -463,7 +465,7 @@ def prepare_tabular(path: str, max_rows: int = DEFAULT_MAX_ROWS) -> PreparedTabu
     data_rows = [list(r) for r in rows[header_i + 1:] if r and any(
         str(c).strip() for c in r if c is not None)]
     if not headers or not data_rows:
-        raise TabularImportError("文件里没有可解析的表格数据（表头或数据行为空）。")
+        raise TabularImportError(tr(lang, "imp.file_no_table"))
     return PreparedTabular(rows, truncated, False, header_i, headers, data_rows)
 
 
@@ -480,19 +482,20 @@ def schema_map_prompt(prepared: PreparedTabular) -> str:
 
 def parse_prepared(
     prepared: PreparedTabular, mapping: dict | None, source: str,
+    lang: str = "zh",
 ) -> TabularParseResult:
     """Phase 2: deterministic row parse. mapping is the validated LLM
     output for unknown schemas (re-validated here); ignored for wechat."""
     if prepared.is_wechat:
         return _parse_wechat(
-            prepared.rows, prepared.truncated, "微信支付", header_i=prepared.header_i)
+            prepared.rows, prepared.truncated, "微信支付", header_i=prepared.header_i,
+            lang=lang)
     if not isinstance(mapping, dict):
-        raise TabularImportError(
-            "无法确定这份文件的列含义（自动映射未通过校验）。"
-            "请使用标准导出格式，或告诉我每一列是什么。")
+        raise TabularImportError(tr(lang, "imp.file_no_mapping"))
     return _parse_generic(
         prepared.truncated, source, mapping,
-        header_i=prepared.header_i, headers=prepared.headers, data_rows=prepared.data_rows)
+        header_i=prepared.header_i, headers=prepared.headers, data_rows=prepared.data_rows,
+        lang=lang)
 
 
 def parse_tabular_file(
@@ -587,7 +590,7 @@ def _latest_year_for(span: tuple[date, date], m1: int, m2: int) -> int:
     return span[1].year
 
 
-def parse_month_range(text: str, span: tuple[date, date]) -> tuple[list[str] | None, str | None]:
+def parse_month_range(text: str, span: tuple[date, date], lang: str = "zh") -> tuple[list[str] | None, str | None]:
     """Extract a month expression from free text against the file's span.
 
     Returns (months, error): months is a sorted YYYY-MM list when the text
@@ -612,14 +615,14 @@ def parse_month_range(text: str, span: tuple[date, date]) -> tuple[list[str] | N
                                           m2 if y == y2 else 12))
         months = sorted(set(months))
         if not months:
-            return None, f"{y1}年{m1}-{m2}月 不在文件范围内"
+            return None, tr(lang, "imp.mr_full_range_oob", y1=y1, m1=m1, m2=m2)
         return months, None
 
     m = _RE_MONTH_RANGE.search(text)
     if m:
         m1, m2 = int(m.group(1)), int(m.group(2))
         if not (1 <= m1 <= 12 and 1 <= m2 <= 12):
-            return None, "月份无效（应在 1-12）"
+            return None, tr(lang, "imp.mr_invalid_month")
         if m2 >= m1:
             year = _latest_year_for(span, m1, m2)
             months = _months_in_span(span, year, m1, m2)
@@ -630,26 +633,27 @@ def parse_month_range(text: str, span: tuple[date, date]) -> tuple[list[str] | N
                 _months_in_span(span, year + 1, 1, m2)
         months = sorted(set(months))
         if not months:
-            return None, f"{m1}-{m2}月 不在文件范围内"
+            return None, tr(lang, "imp.mr_range_oob", m1=m1, m2=m2)
         return months, None
 
     mm = _RE_MONTH_FULL.search(text)
     if mm:
             y, mo = int(mm.group(1)), int(mm.group(2))
             if not 1 <= mo <= 12:
-                return None, f"月份无效：{mm.group(0)}"
+                return None, tr(lang, "imp.mr_invalid_token", token=mm.group(0))
             got = _months_in_span(span, y, mo, mo)
             if not got:
-                return None, f"{mm.group(0)} 不在文件范围内"
+                return None, tr(lang, "imp.mr_token_oob", token=mm.group(0))
             return got, None
     bm = _RE_MONTH_BARE.search(text)
     if bm:
         mo = int(bm.group(1))
         if not 1 <= mo <= 12:
-            return None, f"月份无效：{bm.group(0)}"
+            return None, tr(lang, "imp.mr_invalid_token", token=bm.group(0))
         year = _latest_year_for(span, mo, mo)
         got = _months_in_span(span, year, mo, mo)
         if got:
             return got, None
-        return None, f"{bm.group(0)} 不在文件范围 {span[0]:%Y-%m}~{span[1]:%Y-%m} 内"
+        return None, tr(lang, "imp.mr_token_oob_span", token=bm.group(0),
+                        span=f"{span[0]:%Y-%m}~{span[1]:%Y-%m}")
     return None, None

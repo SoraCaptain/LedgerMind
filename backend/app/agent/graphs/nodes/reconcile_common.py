@@ -18,7 +18,7 @@ from datetime import datetime
 
 from sqlalchemy import func
 
-from app.agent.i18n import fold_script
+from app.agent.i18n import LIST_SEP, fold_script, tr
 from app.agent.tools.transactions_tools import (
     _get_session,
     delete_transaction,
@@ -49,6 +49,7 @@ def _parse_actions(text: str, payload: dict) -> dict:
     bad: list[str] = []
     ignore = False
     total = len(payload.get("missing") or [])
+    fill_keys = {f.get("key") for f in (payload.get("fills") or [])}
 
     tokens = re.split(r"[\s,，]+", (text or "").strip())
     for tok in tokens:
@@ -69,9 +70,13 @@ def _parse_actions(text: str, payload: dict) -> dict:
             else:
                 bad.append(tok)
         elif m := _ACTION_FIX.match(cmp):
-            # bare letter (no verb prefix) resolves to the item's suggested
-            # verb at execution — the report already prints 改A/删B/转C
-            fixes[m.group(2)] = m.group(1) or ""
+            # a bare letter (no verb) executes the item's suggested verb;
+            # naming a FILL item fills it — the pools are disjoint
+            key, verb = m.group(2), m.group(1)
+            if not verb and key in fill_keys:
+                fills.add(key)
+            else:
+                fixes[key] = verb
         elif m := _ACTION_FILL.match(cmp):
             fills.add(m.group(1))
         else:
@@ -97,26 +102,25 @@ def _action_round_interrupt(reason: str, asked: int, preliminary: dict,
     return interrupt
 
 
-_MIXED_IGNORE_MSG = "「忽略」不能与其他操作混用——本轮未执行任何操作。继续回复操作，或单独回复「忽略」结束。"
-
-
-def _mixed_ignore_interrupt(parsed: dict, asked: int, payload: dict) -> dict | None:
+def _mixed_ignore_interrupt(parsed: dict, asked: int, payload: dict,
+                            lang: str = "zh") -> dict | None:
     """「忽略」mixed with real ops → nothing executed, round re-parked.
     None when ignore stands alone (the caller handles the clean exit)."""
     if parsed["ignore"] and (parsed["missing"] or parsed["fixes"] or parsed["fills"]):
-        return _action_round_interrupt(_MIXED_IGNORE_MSG, asked, payload)
+        return _action_round_interrupt(tr(lang, "rc.mixed_ignore"), asked, payload)
     return None
 
 
-def _validate_fill_keys(parsed: dict, fills: dict, errors: list[str]) -> None:
+def _validate_fill_keys(parsed: dict, fills: dict, errors: list[str],
+                        lang: str = "zh") -> None:
     for key in parsed["fills"]:
         if key not in fills:
-            errors.append(f"没有 {key} 这一项")
+            errors.append(tr(lang, "rc.no_such_item", key=key))
 
 
 def _run_fix_actions(parsed: dict, fixes: dict, uid: int,
                      lines: list[str], errors: list[str], done_fixes: set,
-                     fx_recorder=None, fx_ledger_for=None) -> None:
+                     fx_recorder=None, fx_ledger_for=None, lang: str = "zh") -> None:
     """改/删 fixes through the standard update/delete channel; with
     fx_recorder (statement domain only), 转 fx-transfer suggestions book as
     cross-currency transfers. Verb/kind mismatches were already reported by
@@ -141,23 +145,24 @@ def _run_fix_actions(parsed: dict, fixes: dict, uid: int,
             ok, tx_id = fx_recorder(item["fix"], uid, fx_ledger_for)
             if ok:
                 done_fixes.add(key)
-                lines.append(f"🔁 已记转账 {key}：#{tx_id} {item['detail']}")
+                lines.append(tr(lang, "rc.fx_transferred", key=key, tx_id=tx_id, detail=item["detail"]))
             else:
-                errors.append(f"{key} 转账失败")
+                errors.append(tr(lang, "rc.fx_transfer_failed", key=key))
             continue
         fix = dict(item["fix"])
         fix["txn_id"] = item["txn_id"]
         ok, detail = _apply_fix(fix, uid)
         if ok:
             done_fixes.add(key)
-            verb_cn = "已删除" if kind == "duplicate" else "已修正"
+            verb_cn = tr(lang, "rc.fix_deleted") if kind == "duplicate" else tr(lang, "rc.fix_corrected")
             lines.append(f"{verb_cn} {key}：#{item['txn_id']} {item['detail']}")
         else:
-            errors.append(f"{key} 执行失败: {detail}")
+            errors.append(tr(lang, "rc.fix_failed", key=key, detail=detail))
 
 
 def _run_fill_actions(parsed: dict, fills: dict, uid: int,
-                      lines: list[str], errors: list[str], done_fills: set) -> None:
+                      lines: list[str], errors: list[str], done_fills: set,
+                      lang: str = "zh") -> None:
     """Confirm-gated merchant fills: fill mode writes the merchant field,
     note mode appends 账单商户 to notes."""
     for key in parsed["fills"]:
@@ -167,10 +172,10 @@ def _run_fill_actions(parsed: dict, fills: dict, uid: int,
         ok, tx_id = _apply_fill(item, uid)
         if ok:
             done_fills.add(key)
-            action = "已填入商户" if item["mode"] == "fill" else "已在备注追加账单商户"
-            lines.append(f"📄 {key} {action}（#{tx_id}）")
+            action = tr(lang, "rc.fill_done") if item["mode"] == "fill" else tr(lang, "rc.fill_note_done")
+            lines.append(tr(lang, "rc.fill_line", key=key, action=action, tx_id=tx_id))
         else:
-            errors.append(f"{key} 执行失败")
+            errors.append(tr(lang, "rc.fill_failed", key=key))
 
 
 def _remaining_items(payload: dict, done_missing: set, done_fixes: set,
@@ -184,17 +189,20 @@ def _remaining_items(payload: dict, done_missing: set, done_fixes: set,
 
 
 def _remaining_parts(remaining_missing: list, remaining_fixes: list,
-                     remaining_fills: list, *, numbered: bool = False) -> list[str]:
+                     remaining_fills: list, *, numbered: bool = False,
+                     lang: str = "zh") -> list[str]:
     """剩余可操作 summary segments; numbered adds the 1-N index range the
     statement round advertises (import rounds paginate instead)."""
     parts = []
     if remaining_missing:
-        rng = f"（序号 1-{len(remaining_missing)}）" if numbered else ""
-        parts.append(f"漏记 {len(remaining_missing)} 笔{rng}")
+        rng = tr(lang, "rc.remain_range", n=len(remaining_missing)) if numbered else ""
+        parts.append(tr(lang, "rc.remain_missing", n=len(remaining_missing), range=rng))
     if remaining_fixes:
-        parts.append("修正 " + "、".join(f["key"] for f in remaining_fixes))
+        parts.append(tr(lang, "rc.remain_fixes",
+                        keys=LIST_SEP[lang].join(f["key"] for f in remaining_fixes)))
     if remaining_fills:
-        parts.append("补商户 " + "、".join(f["key"] for f in remaining_fills))
+        parts.append(tr(lang, "rc.remain_fills",
+                        keys=LIST_SEP[lang].join(f["key"] for f in remaining_fills)))
     return parts
 
 
@@ -282,7 +290,7 @@ def _ledger_answer_or_rescan(db, uid: int, note: str, pending: str | None):
     return answered
 
 
-def _ledger_ask_for(db, uid: int, currencies: list[str]):
+def _ledger_ask_for(db, uid: int, currencies: list[str], lang: str = "zh"):
     """Re-ask for the first still-unresolved currency in a ledger round."""
     if not currencies:
         return None
@@ -293,12 +301,12 @@ def _ledger_ask_for(db, uid: int, currencies: list[str]):
     lgs = by_cur.get(cur, [])
     all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).order_by(Ledger.id).all()
     if lgs:
-        names = "、".join(l.name for l in lgs)
-        msg = f"月结单的 {cur} 交易记到哪个账本？（有 {names}）\n回复账本名即可。"
+        names = LIST_SEP[lang].join(l.name for l in lgs)
+        msg = tr(lang, "rc.ask_ledger_have", cur=cur, names=names)
         options = [{"label": l.name, "value": l.name} for l in lgs[:6]]
     else:
-        names = "、".join(l.name for l in all_ledgers[:10]) or "（无账本）"
-        msg = f"月结单的 {cur} 交易记到哪个账本？你没有 {cur} 账本（可回复任一账本名，或先去新建）。\n现有账本：{names}"
+        names = LIST_SEP[lang].join(l.name for l in all_ledgers[:10]) or tr(lang, "rc.no_ledgers")
+        msg = tr(lang, "rc.ask_ledger_missing", cur=cur, names=names)
         options = [{"label": l.name, "value": l.name} for l in all_ledgers[:6]]
     return {
         "intent": "parse_statement",
@@ -308,7 +316,7 @@ def _ledger_ask_for(db, uid: int, currencies: list[str]):
 
 
 def _resolve_statement_ledgers(
-    db, uid: int, currencies: list[str],
+    db, uid: int, currencies: list[str], lang: str = "zh",
 ) -> tuple[dict[str, int], dict | None]:
     """Ledger per statement currency, decoupled from the ACTIVE ledger.
 
@@ -325,12 +333,10 @@ def _resolve_statement_ledgers(
         if len(lgs) == 1:
             ledgers[cur] = lgs[0].id
         elif len(lgs) > 1:
-            names = "、".join(l.name for l in lgs)
+            names = LIST_SEP[lang].join(l.name for l in lgs)
             return ledgers, {
                 "intent": "parse_statement",
-                "pending_interrupt_reason": (
-                    f"月结单的 {cur} 交易记到哪个账本？（有 {names}）\n回复账本名即可。"
-                ),
+                "pending_interrupt_reason": tr(lang, "rc.ask_ledger_have", cur=cur, names=names),
                 "interrupt_payload": {"options": [
                     {"label": l.name, "value": l.name} for l in lgs[:6]
                 ]},
@@ -339,13 +345,10 @@ def _resolve_statement_ledgers(
     if missing:
         cur = missing[0]
         all_ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).order_by(Ledger.id).all()
-        names = "、".join(l.name for l in all_ledgers[:10]) or "（无账本）"
+        names = LIST_SEP[lang].join(l.name for l in all_ledgers[:10]) or tr(lang, "rc.no_ledgers")
         return ledgers, {
             "intent": "parse_statement",
-            "pending_interrupt_reason": (
-                f"月结单的 {cur} 交易记到哪个账本？你没有 {cur} 账本（可回复任一账本名，或先去新建）。\n"
-                f"现有账本：{names}"
-            ),
+            "pending_interrupt_reason": tr(lang, "rc.ask_ledger_missing", cur=cur, names=names),
             "interrupt_payload": {"options": [
                 {"label": l.name, "value": l.name} for l in all_ledgers[:6]
             ]},

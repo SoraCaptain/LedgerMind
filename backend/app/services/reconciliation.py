@@ -20,6 +20,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.agent.i18n import tr
 from app.models.account import Account
 from app.models.transaction import Transaction
 
@@ -484,16 +485,16 @@ def _window_days(entry: StmtEntry, date_buffer: int, post_buffer: int) -> int:
     return post_buffer if entry.trade_date is None else date_buffer
 
 
-def _suspect_reason(e: StmtEntry) -> str:
+def _suspect_reason(e: StmtEntry, lang: str = "zh") -> str:
     if e.dir_conflict:
-        return "方向信号冲突"
+        return tr(lang, "rec.suspect_dir_conflict")
     if e.balance_mismatch:
-        return "余额校验不符"
+        return tr(lang, "rec.suspect_balance")
     if e.currency_missing:
-        return "币种缺失"
+        return tr(lang, "rec.suspect_currency_missing")
     if e.date_unparsed:
-        return "日期无法解析"
-    return "超出账期范围"
+        return tr(lang, "rec.suspect_date_unparsed")
+    return tr(lang, "rec.suspect_out_of_period")
 
 
 def match_statement(
@@ -506,6 +507,7 @@ def match_statement(
     post_date_buffer_days: int = 5,
     merchant_threshold: float = 0.6,
     reverse_diff_account_ids: set[int] | None = None,
+    lang: str = "zh",
 ) -> MatchResult:
     """Match normalized statement entries against the user's records.
 
@@ -522,7 +524,7 @@ def match_statement(
     result = MatchResult()
     if normalized.period_start is None or normalized.period_end is None:
         for e in normalized.entries:
-            result.uncertain.append((e, "账期未知，无法圈定查询窗口"))
+            result.uncertain.append((e, tr(lang, "rec.uncertain_no_period")))
         return result
 
     pool_start = datetime.combine(
@@ -593,7 +595,7 @@ def match_statement(
             if p.txn.account_id not in stmt_account_ids:
                 result.mismatches.append(MismatchCandidate(
                     kind="account", entry=p.entry, txn=p.txn,
-                    detail=f"账单走本账户，记录挂在其他账户（#{p.txn.id}）",
+                    detail=tr(lang, "rec.detail_other_account", tx_id=p.txn.id),
                     fix={"account_move": True},
                 ))
             else:
@@ -621,7 +623,7 @@ def match_statement(
             consumed.add(t.id)
             result.mismatches.append(MismatchCandidate(
                 kind="duplicate", entry=p.entry, txn=t,
-                detail=f"与 #{p.txn.id} 同额同商户疑似重复记录",
+                detail=tr(lang, "rec.detail_duplicate", tx_id=p.txn.id),
                 fix={"delete": t.id},
             ))
 
@@ -635,6 +637,7 @@ def match_statement(
             date_buffer_days=date_buffer_days,
             post_date_buffer_days=post_date_buffer_days,
             merchant_threshold=merchant_threshold,
+            lang=lang,
         )
         if cand is not None:
             consumed.add(cand.txn.id)
@@ -654,7 +657,7 @@ def match_statement(
         if near:
             referenced.add(near[0].id)
             paired_entries.add(id(e))
-            result.uncertain.append((e, f"有近似金额 #{near[0].id} 但币种不同，待确认"))
+            result.uncertain.append((e, tr(lang, "rec.uncertain_near_amount", tx_id=near[0].id)))
         elif e.trade_date is None:
             # post-dated entry, same-amount record inside the period but beyond
             # the wide window: posting lag beyond expectation or a real miss —
@@ -667,7 +670,7 @@ def match_statement(
             if lagged:
                 referenced.add(lagged[0].id)
                 paired_entries.add(id(e))
-                result.uncertain.append((e, f"仅过账日且窗口外有同额记录 #{lagged[0].id}，滞后或漏记待确认"))
+                result.uncertain.append((e, tr(lang, "rec.uncertain_lagged", tx_id=lagged[0].id)))
             else:
                 result.missing.append(e)
         else:
@@ -714,6 +717,7 @@ def _find_mismatch(
     date_buffer_days: int,
     post_date_buffer_days: int,
     merchant_threshold: float,
+    lang: str = "zh",
 ) -> MismatchCandidate | None:
     """Best wrong-field pairing for one unmatched entry (design §4 table).
     Strong (exact-amount) kinds first; the weak date kind demands a unique
@@ -725,7 +729,7 @@ def _find_mismatch(
         if t.type != e.type and t.currency == e.currency and t.amount == e.amount:
             return MismatchCandidate(
                 kind="direction", entry=e, txn=t,
-                detail=f"账单为{e.type}、记录为{t.type}（#{t.id}）",
+                detail=tr(lang, "rec.detail_direction", e_type=e.type, t_type=t.type, tx_id=t.id),
                 fix={"type": e.type},
             )
     for t in window_txns:
@@ -735,7 +739,7 @@ def _find_mismatch(
         ):
             return MismatchCandidate(
                 kind="currency", entry=e, txn=t,
-                detail=f"账单 {e.amount} {e.currency}、记录 {t.amount} {t.currency}（#{t.id}）",
+                detail=tr(lang, "rec.detail_currency", e_amount=e.amount, e_cur=e.currency, t_amount=t.amount, t_cur=t.currency, tx_id=t.id),
                 fix={"currency": e.currency},
             )
     scored = [
@@ -748,7 +752,7 @@ def _find_mismatch(
         t, sim = max(scored, key=lambda ts: (ts[1], -_days_apart(ts[0].txn_date, e.date)))
         return MismatchCandidate(
             kind="amount", entry=e, txn=t,
-            detail=f"账单 {e.amount}、记录 {t.amount} {t.currency}（#{t.id}）",
+            detail=tr(lang, "rec.detail_amount", e_amount=e.amount, t_amount=t.amount, t_cur=t.currency, tx_id=t.id),
             fix={"original_amount": e.amount},
         )
 
@@ -765,7 +769,7 @@ def _find_mismatch(
             t = outside[0]
             return MismatchCandidate(
                 kind="date", entry=e, txn=t,
-                detail=f"账单日期 {e.date}、记录日期 {t.txn_date}（#{t.id}）",
+                detail=tr(lang, "rec.detail_date", e_date=e.date, t_date=t.txn_date, tx_id=t.id),
                 fix={"txn_date": datetime.combine(e.date, time.min)},
             )
     return None

@@ -24,7 +24,7 @@ from decimal import Decimal
 import structlog
 
 from app.agent.config import settings as agent_settings
-from app.agent.i18n import fold_script
+from app.agent.i18n import LIST_SEP, SEP, fold_script, lang_of, tr
 from app.agent.graphs.nodes.reconcile_common import (
     _action_round_interrupt,
     _ledger_answer_or_rescan,
@@ -87,6 +87,10 @@ _ACCOUNT_CORRECT_RE = re.compile(
 
 _ALL_SKIP_WORDS = frozenset({"全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射",
                                  "skip all", "ignore all"})
+
+# separator-gated EN create answer: "new:USD" / "new(港币)" — anything that
+# would read as an account name starting with "New" stays a map answer
+_NEW_ANSWER_RE = re.compile(r"(?i)^new([:：（(].*)$")
 
 # first-round note account scope (§5.4):「仅导入招行的记录」「只导入支付宝和微信」
 # — inclusion filter on account labels. Month phrasing stays with
@@ -417,7 +421,8 @@ async def _parse_answers(text: str, items: list[str], kind: str,
 
 # ── account mapping (design §5) ────────────────────────────────────────
 
-def _resolve_one_label(db, label: str, uid: int, accounts: list[Account]):
+def _resolve_one_label(db, label: str, uid: int, accounts: list[Account],
+                        lang: str = "zh"):
     """Auto-resolution only — anything ambiguous returns a reason to ask."""
     if "不计入" in label:
         off = [a for a in accounts if a.off_book
@@ -425,7 +430,7 @@ def _resolve_one_label(db, label: str, uid: int, accounts: list[Account]):
                     or label in [x.lower() for x in (a.aliases or [])])]
         if len(off) == 1:
             return off[0], None
-        return None, "没有匹配的不计入资产账户"
+        return None, tr(lang, "imp.reason_no_offbook")
 
     # an explicit user alias beats number ambiguity — the user already
     # told us once which account this label is
@@ -441,13 +446,13 @@ def _resolve_one_label(db, label: str, uid: int, accounts: list[Account]):
         if len(by_no) == 1:
             return by_no[0], None
         if len(by_no) > 1:
-            return None, f"{len(by_no)} 个账户尾号都是 {last4}"
-        return None, "没有尾号匹配的账户"
+            return None, tr(lang, "imp.reason_dup_last4", n=len(by_no), last4=last4)
+        return None, tr(lang, "imp.reason_no_last4")
 
     acc = _resolve_account(db, label, uid)[0]
     if acc is not None:
         return acc, None
-    return None, "没有同名账户"
+    return None, tr(lang, "imp.reason_no_same_name")
 
 
 def _label_currencies(statement) -> dict[str | None, str]:
@@ -462,7 +467,7 @@ def _label_currencies(statement) -> dict[str | None, str]:
     return {label: max(per, key=per.get) for label, per in counts.items()}
 
 
-def _create_currency_from_answer(ans: str, default: str) -> tuple[str, str | None]:
+def _create_currency_from_answer(ans: str, default: str, lang: str = "zh") -> tuple[str, str | None]:
     """Optional currency on a 新建 answer: `新建:USD` / `新建(港币)`, freely
     combinable with (不计入). With a separator the word must resolve (any
     3-letter ISO code or a known 币词) — an explicit currency we can't parse
@@ -478,7 +483,7 @@ def _create_currency_from_answer(ans: str, default: str) -> tuple[str, str | Non
     if resolved is None and re.fullmatch(r"[A-Za-z]{3}", word):
         resolved = word.upper()
     if resolved is None:
-        return None, f"没认出「{ans}」里的币种「{word}」，请用 3 字母代码（如 USD）或常用币词（如 港币）"
+        return None, tr(lang, "imp.err_currency_unparsed", ans=ans, word=word)
     return resolved, None
 
 
@@ -559,7 +564,7 @@ def _note_scope_names(text: str) -> list[str] | None:
 
 
 def _apply_note_account_scope(db, uid: int, names: list[str], result,
-                              accounts: list[Account]) -> dict:
+                              accounts: list[Account], lang: str = "zh") -> dict:
     """Pre-skip labels outside the mentioned accounts, exactly as a 跳过
     answer in the merged ask would. A label is kept when it names the
     account textually (CI contains either way / equal card last-4) or
@@ -573,7 +578,7 @@ def _apply_note_account_scope(db, uid: int, names: list[str], result,
         if acc is not None:
             name_accs[name] = acc
         elif reason == "ambiguous":
-            name_issues[name] = f"「{name}」对应多个账户，已忽略"
+            name_issues[name] = tr(lang, "imp.scope_ambiguous", name=name)
     name_ids = {a.id for a in name_accs.values()}
 
     def _last4(s: str | None) -> str | None:
@@ -607,9 +612,9 @@ def _apply_note_account_scope(db, uid: int, names: list[str], result,
         if name in name_issues:
             warn.append(name_issues[name])
         elif name in name_accs:
-            warn.append(f"没在文件里找到账户「{name}」的记录")
+            warn.append(tr(lang, "imp.scope_not_in_file", name=name))
         else:
-            warn.append(f"没认出账户「{name}」")
+            warn.append(tr(lang, "imp.scope_unresolved", name=name))
     skip = [l for l in label_counts if l is not None and l not in keep] \
         if applied else []
     return {"applied": applied, "warn": warn, "skip": skip}
@@ -618,23 +623,26 @@ def _apply_note_account_scope(db, uid: int, names: list[str], result,
 def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
                             accounts: list[Account], asked: int, carry: dict,
                             label_currencies: dict[str | None, str],
-                            fallback_currency: str) -> dict:
-    lines = ["这份账单里有 " + str(len(unresolved)) + " 个支付账户还没对上："]
+                            fallback_currency: str, lang: str = "zh") -> dict:
+    lines = [tr(lang, "imp.ask_accounts_header", n=len(unresolved))]
     options: list[dict] = []
     for i, (label, count, reason) in enumerate(unresolved, 1):
-        shown = label if label else "（文件里没有账户列）"
+        shown = label if label else tr(lang, "imp.no_col_label")
         bits = [reason] if reason else []
         if label:
             # the currency a 新建 would get — confirmed here, overrideable inline
-            bits.append(f"新建币种：{label_currencies.get(label) or fallback_currency}")
-        suffix = f"（{'；'.join(bits)}）" if bits else ""
-        lines.append(f"{i}. {shown} —— {count} 笔{suffix}")
+            bits.append(tr(lang, "imp.new_currency",
+                           cur=label_currencies.get(label) or fallback_currency))
+        sep = SEP[lang]
+        suffix = f"（{sep.join(bits)}）" if bits else ""
+        lines.append(tr(lang, "imp.account_line", i=i, shown=shown,
+                        count=count, suffix=suffix))
         if len(options) < 3 and label:
-            options.append({"label": f"{i}=新建", "value": f"{i}=新建"})
+            options.append({"label": tr(lang, "imp.opt_new_i", i=i),
+                            "value": f"{i}=新建"})
     for a in accounts[:6 - len(options)]:
         options.append({"label": a.name, "value": a.name})
-    lines.append("回复：序号=系统账户名（如 1=招行）、序号=新建（币种不对可带改，如 2=新建:USD）、"
-                 "序号=跳过，可一次答多项（如「1=招行 2-6=跳过」）。")
+    lines.append(tr(lang, "imp.ask_accounts_guide"))
     carry["stage"] = "account_map"
     carry["unresolved_labels"] = unresolved
     return {
@@ -649,7 +657,8 @@ def _ask_accounts_interrupt(unresolved: list[tuple[str | None, int, str]],
 async def _apply_account_answers(db, uid: int, text: str, unresolved,
                                  label_currencies: dict[str | None, str],
                                  fallback_currency: str,
-                                 account_map: dict, skipped: list, created: list) -> list[str]:
+                                 account_map: dict, skipped: list, created: list,
+                                 lang: str = "zh") -> list[str]:
     """Parse answer tokens against the numbered unresolved labels — regex
     `N=答案`/`N-M=答案` first, one LLM normalization pass for free text.
 
@@ -667,34 +676,36 @@ async def _apply_account_answers(db, uid: int, text: str, unresolved,
         ans = answers.get(i)
         if ans is None:
             continue
-        if ans in ("跳过", "忽略", "skip"):
+        if ans in ("跳过", "忽略", "skip", "ignore"):
             skipped.append(label)
             continue
-        # bare "new" = create with the default currency; only the zh 新建X
-        # form carries an inline currency (an EN "new X" prefix would
-        # shadow real account names starting with "New")
-        if ans.startswith("新建") or ans.lower() == "new":
-            cur, cur_err = _create_currency_from_answer(
-                ans if ans.startswith("新建") else "",
-                label_currencies.get(label) or fallback_currency)
+        # bare "new" = default-currency create; an inline currency rides the
+        # zh 新建X form or the separator-gated EN "new:XXX" (ungated it shadows "New X" names)
+        new_m = _NEW_ANSWER_RE.match(ans) if not ans.startswith("新建") else None
+        if ans.startswith("新建") or ans.lower() == "new" or new_m:
+            cur_src = ans if ans.startswith("新建") else ("新建" + new_m.group(1) if new_m else "")
+            cur, cur_err = _create_currency_from_answer(cur_src, lang=lang,
+                default=label_currencies.get(label) or fallback_currency)
             if cur_err:
                 errors.append(cur_err)
                 continue
+            off_book = "不计入" in ans or "off-book" in ans.lower() or "offbook" in ans.lower()
             account_map[label] = _create_account_for_label(
-                db, uid, label, cur, off_book="不计入" in ans).id
+                db, uid, label, cur, off_book=off_book).id
             created.append(label)
             continue
         acc = _resolve_account(db, ans, uid)[0]
         if acc is None:
-            errors.append(f"「{ans}」不是你的账户")
+            errors.append(tr(lang, "imp.err_not_your_account", ans=ans))
             continue
         account_map[label] = acc.id
         if label:
             _persist_alias(db, acc, label)
     if not answers:
-        errors.append("没看懂回复格式，请用「序号=答案」或直接说明哪些新建/跳过/映射到哪")
+        errors.append(tr(lang, "imp.err_answer_format"))
     elif bare and not llm_used:
-        errors.append("未理解：" + "、".join(bare))
+        errors.append(tr(lang, "imp.err_unparsed_prefix",
+                         tokens=LIST_SEP[lang].join(bare)))
     return errors
 
 
@@ -738,6 +749,7 @@ async def _complete_direction_map(llm, prepared: PreparedTabular, mapping: dict)
 async def import_ledger_node(state: dict) -> dict:
     data = merge_resume_fields(state)
     stage = data.get("stage")
+    lang = lang_of(state)
     if stage == "import_actions":
         return await _execute_actions(state, data)
 
@@ -754,7 +766,8 @@ async def import_ledger_node(state: dict) -> dict:
         # path against UPLOAD_DIR and handed us the real path
         real = state.get("file_path") or ""
         try:
-            prepared = prepare_tabular(real, max_rows=agent_settings.import_max_rows)
+            prepared = prepare_tabular(real, max_rows=agent_settings.import_max_rows,
+                                       lang=lang)
             mapping = None
             if not prepared.is_wechat:
                 llm = get_text_llm(temperature=0.0)
@@ -770,7 +783,7 @@ async def import_ledger_node(state: dict) -> dict:
                     mapping = await _complete_direction_map(llm, prepared, mapping)
             source = "微信支付" if prepared.is_wechat else \
                 os.path.splitext(os.path.basename(real))[0]
-            result = parse_prepared(prepared, mapping, source)
+            result = parse_prepared(prepared, mapping, source, lang=lang)
         except TabularImportError as exc:
             return {"reply": str(exc), "intent": "parse_statement"}
         result.source_note = source_note   # 附言 first-round only (range parse is P6)
@@ -778,19 +791,19 @@ async def import_ledger_node(state: dict) -> dict:
         # chunk walk — out-of-range labels never reach the account ask
         span0 = (result.statement.period_start, result.statement.period_end)
         if span0[0] and span0[1]:
-            note_months, _err = parse_month_range(source_note, span0)
+            note_months, _err = parse_month_range(source_note, span0, lang)
             if note_months:
                 result.statement = _filter_statement_months(
                     result.statement, note_months)
                 if not result.statement.entries and not result.statement.excluded:
                     rng = note_months[0] if len(note_months) == 1 \
                         else f"{note_months[0]}~{note_months[-1]}"
-                    return {"reply": f"附言指定的 {rng} 在文件里没有交易记录。",
+                    return {"reply": tr(lang, "imp.note_range_empty", range=rng),
                             "intent": "parse_statement"}
 
     statement = result.statement
     if not statement.entries and not statement.excluded:
-        return {"reply": "这份文件里没有可对账的交易行。", "intent": "parse_statement"}
+        return {"reply": tr(lang, "imp.no_rows"), "intent": "parse_statement"}
 
     db = _get_session()
     try:
@@ -827,7 +840,7 @@ async def import_ledger_node(state: dict) -> dict:
             names = _note_scope_names(source_note)
             if names:
                 scope = _apply_note_account_scope(
-                    db, uid, names, result, all_accounts)
+                    db, uid, names, result, all_accounts, lang)
                 skipped_labels.extend(scope["skip"])
                 result.note_scope = {"applied": scope["applied"],
                                      "warn": scope["warn"]}
@@ -837,7 +850,7 @@ async def import_ledger_node(state: dict) -> dict:
             errors = await _apply_account_answers(
                 db, uid, (state.get("text") or ""), carry_unresolved,
                 label_currencies, file_currency,
-                account_map, skipped_labels, created_labels)
+                account_map, skipped_labels, created_labels, lang)
             for label in created_labels:
                 mapped_provenance[label] = "created"
             for label in account_map:
@@ -846,22 +859,22 @@ async def import_ledger_node(state: dict) -> dict:
             if errors:
                 unresolved = _recompute_unresolved(db, uid, _labels_with_counts(result),
                                                    account_map, skipped_labels, all_accounts,
-                                                   mapped_provenance)
+                                                   mapped_provenance, lang)
                 if asked < 3:
                     interrupt = _ask_accounts_interrupt(
                         unresolved, accounts, asked, _mapping_carry(),
-                        label_currencies, file_currency)
+                        label_currencies, file_currency, lang)
                     reason = interrupt["pending_interrupt_reason"]
                     interrupt["pending_interrupt_reason"] = reason + "\n❌ " + "；".join(errors)
-                    return _annotate_note_scope(interrupt, result)
+                    return _annotate_note_scope(interrupt, result, lang)
 
         unresolved = _recompute_unresolved(db, uid, _labels_with_counts(result),
                                            account_map, skipped_labels, all_accounts,
-                                           mapped_provenance)
+                                           mapped_provenance, lang)
         if unresolved and asked < 3:
             return _annotate_note_scope(_ask_accounts_interrupt(
                 unresolved, accounts, asked, _mapping_carry(),
-                label_currencies, file_currency), result)
+                label_currencies, file_currency, lang), result, lang)
         # unresolved remains (gave up) → those labels' entries surface as 未核对
 
         # ── category mapping (design §6): exact name passthrough → one LLM
@@ -871,12 +884,12 @@ async def import_ledger_node(state: dict) -> dict:
         if stage == "category_map":
             errors = await _apply_category_answers(
                 db, uid, (state.get("text") or ""),
-                data.get("category_proposals") or [], category_map)
+                data.get("category_proposals") or [], category_map, lang)
             proposals = None      # consumed this round
             if errors and asked < 3:
                 ask = _ask_categories_interrupt(
                     data.get("category_proposals") or [], asked,
-                    _mapping_carry() | {"category_map": category_map})
+                    _mapping_carry() | {"category_map": category_map}, lang)
                 ask["pending_interrupt_reason"] += "\n❌ " + "；".join(errors)
                 return ask
             # over-threshold or clean: unanswered proposals stay unmapped
@@ -888,7 +901,7 @@ async def import_ledger_node(state: dict) -> dict:
 
         if proposals and asked < 3:
             return _ask_categories_interrupt(
-                proposals, asked, _mapping_carry() | {"category_map": category_map})
+                proposals, asked, _mapping_carry() | {"category_map": category_map}, lang)
 
         # ── source-ledger mapping (user-confirmed): the source app's own
         # ledger column outranks currency resolution ──
@@ -911,7 +924,7 @@ async def import_ledger_node(state: dict) -> dict:
             carry_unresolved = data.get("ledger_unresolved") or []
             errors = await _apply_ledger_answers(
                 db, uid, (state.get("text") or ""), carry_unresolved, statement,
-                source_ledger_map, skipped_ledgers, created_ledgers)
+                source_ledger_map, skipped_ledgers, created_ledgers, lang)
             if errors and asked < 3:
                 # recompute what is STILL unresolved — an item answered in
                 # this round (e.g. 新建 succeeded) must not be re-listed
@@ -920,7 +933,7 @@ async def import_ledger_node(state: dict) -> dict:
                          and _resolve_one_ledger(src, all_ledgers) is None]
                 if still:
                     ask = _ask_ledgers_interrupt(still, all_ledgers, asked,
-                                                  _settled_carry())
+                                                  _settled_carry(), lang)
                     ask["pending_interrupt_reason"] += "\n❌ " + "；".join(errors)
                     return ask
         ledger_unresolved = []
@@ -934,7 +947,7 @@ async def import_ledger_node(state: dict) -> dict:
                 ledger_unresolved.append((src, count))
         if ledger_unresolved and asked < 3:
             return _ask_ledgers_interrupt(ledger_unresolved, all_ledgers, asked,
-                                          _settled_carry())
+                                          _settled_carry(), lang)
         # gave up / skipped → those entries fall back to currency resolution
 
         # ── ledger per currency (fallback for entries without a mapped
@@ -955,9 +968,9 @@ async def import_ledger_node(state: dict) -> dict:
             remaining = [c for c in (data.get("pending_currencies") or []) if c not in ledgers]
             if answered is None or remaining:
                 if asked >= 3:
-                    return {"reply": "还是没对上账本，请先整理账本后再重新上传文件。",
+                    return {"reply": tr(lang, "imp.ledger_giveup"),
                             "intent": "parse_statement"}
-                interrupt = _ledger_ask_for(db, uid, remaining or [pending])
+                interrupt = _ledger_ask_for(db, uid, remaining or [pending], lang)
                 carry = dict(data)
                 if remaining:
                     carry["pending_currency"] = remaining[0]
@@ -971,12 +984,12 @@ async def import_ledger_node(state: dict) -> dict:
             # nothing about ledger intent (still gives up past the threshold
             # like every other ask round)
             if wechat_ask and asked >= 3:
-                return {"reply": "还是没对上账本，请先整理账本后再重新上传文件。",
+                return {"reply": tr(lang, "imp.ledger_giveup"),
                         "intent": "parse_statement"}
             if wechat_ask:
-                ask = _ledger_ask_for(db, uid, currencies[:1])
+                ask = _ledger_ask_for(db, uid, currencies[:1], lang)
             else:
-                resolved, ask = _resolve_statement_ledgers(db, uid, currencies)
+                resolved, ask = _resolve_statement_ledgers(db, uid, currencies, lang)
                 ledgers.update(resolved)
             if ask is not None:
                 pending_all = [c for c in currencies if c not in ledgers] or [currencies[0]]
@@ -992,21 +1005,21 @@ async def import_ledger_node(state: dict) -> dict:
         span = (statement.period_start, statement.period_end)
         note_months = None
         if span[0] and span[1]:
-            note_months, _err = parse_month_range(source_note or "", span)
+            note_months, _err = parse_month_range(source_note or "", span, lang)
 
         granularity = data.get("chunk_granularity")
         if stage == "chunk_size":
-            months, err = parse_month_range((state.get("text") or ""), span) \
+            months, err = parse_month_range((state.get("text") or ""), span, lang) \
                 if span[0] else (None, None)
             if err:
-                ask = _ask_chunk_granularity(span, asked, base_carry, err)
+                ask = _ask_chunk_granularity(span, asked, base_carry, err, lang)
                 if ask is not None:
                     return ask
                 granularity = "month"      # gave up asking — default granularity
                 base_carry["chunk_granularity"] = "month"
             if months:
                 base_carry["chunk_months"] = months
-            elif "季" in (state.get("text") or ""):
+            elif "季" in (state.get("text") or "") or (state.get("text") or "").strip().lower() in ("quarter", "quarterly", "q"):
                 granularity = "quarter"
                 base_carry["chunk_granularity"] = "quarter"
             else:
@@ -1020,7 +1033,7 @@ async def import_ledger_node(state: dict) -> dict:
         needs_chunks = (len(statement.entries) > agent_settings.import_chunk_trigger_rows
                         and not chunk_months)
         if needs_chunks and granularity is None and span[0] and span[1]:
-            ask = _ask_chunk_granularity(span, asked, base_carry)
+            ask = _ask_chunk_granularity(span, asked, base_carry, lang=lang)
             if ask is not None:
                 return ask
             granularity = "month"      # gave up asking — default granularity
@@ -1044,10 +1057,10 @@ async def import_ledger_node(state: dict) -> dict:
                 "recorded": 0, "fixed": 0, "filled": 0, "skipped_blocks": []}
             if stage == "chunk_nav":
                 return _advance_chunks(db, uid, result, base_carry,
-                                       (state.get("text") or ""), asked)
+                                       (state.get("text") or ""), asked, lang)
             chunk_map = {c.key: c for c in chunks}
             return _advance_chunks(db, uid, result, base_carry, None, asked,
-                                   chunk_map=chunk_map)
+                                   lang, chunk_map=chunk_map)
 
         # small file: an explicit range filters entries even without chunking
         if note_months and span[0]:
@@ -1056,7 +1069,7 @@ async def import_ledger_node(state: dict) -> dict:
         return _report_and_park(
             db, uid, result, account_map, skipped_labels, created_labels,
             mapped_provenance, ledgers, asked, category_map,
-            source_ledger_map, skipped_ledgers, created_ledgers)
+            source_ledger_map, skipped_ledgers, created_ledgers, lang=lang)
     finally:
         db.close()
 
@@ -1070,7 +1083,7 @@ def _dominant_currency(statement) -> str:
 
 
 def _recompute_unresolved(db, uid, label_counts, account_map, skipped_labels,
-                           accounts, provenance):
+                           accounts, provenance, lang: str = "zh"):
     """Auto-resolution fills account_map in place (provenance="auto");
     everything else stays unresolved with a reason to ask."""
     unresolved = []
@@ -1078,9 +1091,9 @@ def _recompute_unresolved(db, uid, label_counts, account_map, skipped_labels,
         if label in account_map or label in skipped_labels:
             continue
         if label is None:
-            unresolved.append((label, count, "文件无账户列"))
+            unresolved.append((label, count, tr(lang, "imp.reason_no_col")))
             continue
-        acc, reason = _resolve_one_label(db, label, uid, accounts)
+        acc, reason = _resolve_one_label(db, label, uid, accounts, lang)
         if acc is not None:
             account_map[label] = acc.id
             provenance[label] = "auto"
@@ -1091,19 +1104,22 @@ def _recompute_unresolved(db, uid, label_counts, account_map, skipped_labels,
 
 # ── report + payload (design §9) ───────────────────────────────────────
 
-def _note_scope_lines(result) -> list[str]:
+def _note_scope_lines(result, lang: str = "zh") -> list[str]:
     """Render lines for a first-round 附言 account scope — rides the parse
-    result through every pending round, so chunked re-renders keep it."""
+    result through every pending round, so chunked re-renders keep it.
+    Warn strings were rendered at parse time in the flow's (sticky)
+    language."""
     scope = getattr(result, "note_scope", None) or {}
     lines = []
     if scope.get("applied"):
-        lines.append("📎 已按附言仅导入：" + "、".join(scope["applied"]))
+        lines.append(tr(lang, "imp.scope_applied",
+                        names=LIST_SEP[lang].join(scope["applied"])))
     lines.extend("⚠️ " + w for w in scope.get("warn") or [])
     return lines
 
 
-def _annotate_note_scope(ask: dict, result) -> dict:
-    extra = _note_scope_lines(result)
+def _annotate_note_scope(ask: dict, result, lang: str = "zh") -> dict:
+    extra = _note_scope_lines(result, lang)
     if extra:
         ask["pending_interrupt_reason"] = \
             (ask.get("pending_interrupt_reason") or "") + "\n" + "\n".join(extra)
@@ -1132,13 +1148,14 @@ def _missing_pages(missing: list) -> int:
 UNCERTAIN_LIST_MAX = 8   # 未核对 itemized head; tail collapses to …另有 N 笔
 
 
-def _entry_display_label(e: StmtEntry) -> str:
+def _entry_display_label(e: StmtEntry, lang: str = "zh") -> str:
     """Report label — a 分类-only export row (no counterparty column,
     empty 备注) carries its only row semantics in the source category."""
-    return entry_label(e, (e.raw.get("category") or "").strip() or "(无商户)")
+    return entry_label(e, (e.raw.get("category") or "").strip() or tr(lang, "imp.no_merchant"))
 
 
-def _missing_page_lines(missing: list[dict], page: int | None = None) -> tuple[list[str], int, int]:
+def _missing_page_lines(missing: list[dict], page: int | None = None,
+                        lang: str = "zh") -> tuple[list[str], int, int]:
     """One page of the missing list — global 1-based indices, so replies
     composed on any page（「1 3-5」/「本页全补」展开）address the same payload.
     An empty list renders nothing (a fixes-only park must not show a
@@ -1150,23 +1167,27 @@ def _missing_page_lines(missing: list[dict], page: int | None = None) -> tuple[l
     page = min(max(1, page or 1), pages)
     lo, hi = (page - 1) * size, min(page * size, len(missing))
     if pages > 1:
-        lines = [f"🕳 疑似漏记 {len(missing)} 笔（序号 1-{len(missing)}）· 第 {page}/{pages} 页："]
+        lines = [tr(lang, "imp.missing_paged_header", n=len(missing), page=page, pages=pages)]
     else:
-        lines = [f"🕳 疑似漏记 {len(missing)} 笔（序号 1-{len(missing)}）："]
+        lines = [tr(lang, "imp.missing_header", n=len(missing))]
     for i in range(lo, hi):
         it = missing[i]
         d = it.get("date")
         when = d[5:10] if d else "?"
-        lines.append(f"  {i + 1}. {when} {it.get('line') or '(无商户)'} "
-                     f"{it.get('amount')} {it.get('currency') or '?'}"
-                     + (f" → {it['account_name']}" if it.get("account_name") else ""))
+        account = f" → {it['account_name']}" if it.get("account_name") else ""
+        lines.append(tr(lang, "imp.missing_line", i=i + 1, when=when,
+                        line=it.get("line") or tr(lang, "imp.no_merchant"),
+                        amount=it.get("amount"),
+                        currency=it.get("currency") or "?", account=account))
     if pages > 1:
         bits = []
         if page < pages:
-            bits.append(f"「下页」看 {hi + 1}-{min(hi + size, len(missing))}")
+            bits.append(tr(lang, "imp.nav_next", lo=hi + 1,
+                           hi=min(hi + size, len(missing))))
         if page > 1:
-            bits.append("「上页」回看")
-        lines.append("  …" + "，".join(bits) + "（或「补YYYY-MM」按月批量）")
+            bits.append(tr(lang, "imp.nav_prev"))
+        sep = ", " if lang == "en" else "，"
+        lines.append("  …" + sep.join(bits) + tr(lang, "imp.nav_month_hint"))
     return lines, page, pages
 
 
@@ -1189,35 +1210,37 @@ def _page_nav_request(text: str, payload: dict) -> int | None:
     return None
 
 
-def _page_options(page: int, pages: int) -> list[dict]:
+def _page_options(page: int, pages: int, lang: str = "zh") -> list[dict]:
     """Quick-action buttons for a parked import_actions round."""
     opts = []
     if pages > 1:
-        opts.append({"label": "本页全补", "value": "本页全补"})
+        opts.append({"label": tr(lang, "rc.opt_this_page"), "value": "本页全补"})
         if page > 1:
-            opts.append({"label": "上页", "value": "上页"})
+            opts.append({"label": tr(lang, "rc.opt_prev_page"), "value": "上页"})
         if page < pages:
-            opts.append({"label": "下页", "value": "下页"})
-    opts += [{"label": "全部补记", "value": "全部补记"}, {"label": "忽略", "value": "忽略"}]
+            opts.append({"label": tr(lang, "rc.opt_next_page"), "value": "下页"})
+    opts += [{"label": tr(lang, "rc.opt_all_label"), "value": "全部补记"},
+             {"label": tr(lang, "rc.opt_ignore_label"), "value": "忽略"}]
     return opts
 
 
-def _repark_page(payload: dict, requested: int, asked: int) -> dict:
+def _repark_page(payload: dict, requested: int, asked: int,
+                 lang: str = "zh") -> dict:
     """Re-display the parked report at another page — same payload, page
     cursor moved. Navigation is not an ask round: asked passes through."""
     missing = payload.get("missing") or []
-    page_lines, page, pages = _missing_page_lines(missing, requested)
+    page_lines, page, pages = _missing_page_lines(missing, requested, lang)
     notes = []
     if requested != page:
-        notes.append(f"只有 {pages} 页——已显示第 {page} 页。")
+        notes.append(tr(lang, "imp.only_pages", pages=pages, page=page))
     elif page == (payload.get("page") or 1):
-        notes.append(f"已在第 {page}/{pages} 页。")
+        notes.append(tr(lang, "imp.already_page", page=page, pages=pages))
     body = list(page_lines)
     pending_keys = [f["key"] for f in payload.get("fixes") or []] + \
         [f["key"] for f in payload.get("fills") or []]
     if pending_keys:
-        body.append("✏️ 仍可操作：" + "、".join(pending_keys) + "（「改A」「删B」「填C」）")
-    body.append("继续回复操作（序号/区间/本页全补/全部补记/补YYYY-MM），或「忽略」。")
+        body.append(tr(lang, "imp.still_actionable", keys=LIST_SEP[lang].join(pending_keys)))
+    body.append(tr(lang, "imp.repark_guide"))
     walked = dict(payload)
     walked["page"] = page
     return {
@@ -1225,7 +1248,7 @@ def _repark_page(payload: dict, requested: int, asked: int) -> dict:
         "asked_count": asked,
         "preliminary_data": walked,
         "pending_interrupt_reason": "\n".join(notes + body),
-        "interrupt_payload": {"options": _page_options(page, pages)},
+        "interrupt_payload": {"options": _page_options(page, pages, lang)},
     }
 
 
@@ -1233,7 +1256,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
                      mapped_provenance, ledgers, asked, category_map,
                      source_ledger_map, skipped_ledgers, created_ledgers,
                      chunk_ctx=None, chunk_key=None, chunk_view=None,
-                     just_skipped=None, match=None) -> dict:
+                     just_skipped=None, match=None, lang: str = "zh") -> dict:
     """Final step of the import walk once every mapping is settled (design
     §9): run reconciliation against the (chunk-filtered) statement — or
     reuse the walker's pre-computed `match` — render the report, and park
@@ -1256,6 +1279,7 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             date_buffer_days=agent_settings.reconcile_date_buffer_days,
             post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
             merchant_threshold=agent_settings.merchant_fuzzy_threshold,
+            lang=lang,
         )
 
     # label-unmapped missing entries cannot be recorded — 未核对, not 补记
@@ -1266,9 +1290,11 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         if label in account_map:
             actionable_missing.append(e)
         elif label in skipped_labels:
-            unaccounted.append((e, f"账户已跳过（{label or '无账户列'}）"))
+            unaccounted.append((e, tr(lang, "imp.unaccounted_skipped",
+                                      label=label or tr(lang, "imp.no_label"))))
         else:
-            unaccounted.append((e, f"账户未映射（{label or '无账户列'}）"))
+            unaccounted.append((e, tr(lang, "imp.unaccounted_unmapped",
+                                      label=label or tr(lang, "imp.no_label"))))
 
     ledgers_by_cur = {cur: db.get(Ledger, lid) for cur, lid in ledgers.items()}
     lg_by_id = {l.id: l for l in db.query(Ledger).filter(Ledger.owner_id == uid).all()}
@@ -1282,22 +1308,27 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         return ledgers_by_cur.get((e.currency or "").upper()) or \
             db.get(Ledger, ledgers.get(e.currency))
 
-    source_name = "微信账单" if statement.doc_type == "wechat_bill" else "账单文件"
-    head = f"📥 {source_name}导入对账"
+    source_name = tr(lang, "imp.source_wechat") if statement.doc_type == "wechat_bill" \
+        else tr(lang, "imp.source_generic")
+    head = tr(lang, "imp.report_title", source=source_name)
     if chunk_key is not None and chunk_ctx:
-        head += (f" · {chunk_key} 块（{chunk_ctx.get('chunk_index', 0) + 1}/"
-                 f"{len(chunk_ctx.get('chunk_keys') or [])}，{len(statement.entries)} 笔）")
+        head += tr(lang, "imp.report_chunk", key=chunk_key,
+                   i=chunk_ctx.get("chunk_index", 0) + 1,
+                   n=len(chunk_ctx.get("chunk_keys") or []),
+                   count=len(statement.entries))
     elif statement.period_start and statement.period_end:
-        head += f"（{statement.period_start}~{statement.period_end}，{len(statement.entries)} 笔）"
+        head += tr(lang, "imp.report_period", start=statement.period_start,
+                   end=statement.period_end, count=len(statement.entries))
     lines = [head]
     if just_skipped:
-        lines.append(f"（已自动跳过 {len(just_skipped)} 个无需处理的块：{'、'.join(just_skipped)}）")
+        lines.append(tr(lang, "imp.auto_skipped", n=len(just_skipped),
+                        keys=LIST_SEP[lang].join(just_skipped)))
     if result.skipped_status:
-        lines.append(f"已忽略退款/关闭 {result.skipped_status} 行")
+        lines.append(tr(lang, "imp.refunds_ignored", n=result.skipped_status))
     if result.bad_rows:
-        lines.append(f"⚠️ {result.bad_rows} 行金额/日期无法解析，未参与对账")
+        lines.append(tr(lang, "imp.bad_rows", n=result.bad_rows))
     if result.truncated:
-        lines.append(f"⚠️ 行数超过上限，仅对账前 {agent_settings.import_max_rows} 行")
+        lines.append(tr(lang, "imp.truncated", n=agent_settings.import_max_rows))
 
     map_bits = []
     for label, aid in account_map.items():
@@ -1305,29 +1336,37 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         if acc is not None:
             prov = mapped_provenance.get(label)
             if prov == "created":
-                tag = f"新建 {acc.default_currency}"
+                tag = tr(lang, "imp.tag_created", cur=acc.default_currency)
             else:
-                tag = "映射" if prov == "mapped" else "自动"
-            map_bits.append(f"{label or '（无账户列）'}→{acc.name}（{tag}）")
+                tag = tr(lang, "imp.tag_mapped") if prov == "mapped" else tr(lang, "imp.tag_auto")
+            map_bits.append(tr(lang, "imp.account_map_bit",
+                               label=label or tr(lang, "imp.no_col_label"),
+                               name=acc.name, tag=tag))
     if map_bits:
-        lines.append("💳 支付账户：" + "、".join(map_bits))
+        lines.append(tr(lang, "imp.accounts_mapped_header",
+                        bits=LIST_SEP[lang].join(map_bits)))
     if skipped_labels:
-        lines.append("⏭️ 已跳过账户：" + "、".join(l or "（无账户列）" for l in skipped_labels)
-                     + "（相关条目只列出不补记）")
-    lines.extend(_note_scope_lines(result))
+        lines.append(tr(lang, "imp.accounts_skipped_line",
+                        labels=LIST_SEP[lang].join(l or tr(lang, "imp.no_col_label")
+                                                  for l in skipped_labels)))
+    lines.extend(_note_scope_lines(result, lang))
     if source_ledger_map:
         lg_bits = []
         for src, lid in source_ledger_map.items():
             lg = lg_by_id.get(lid)
             if lg is not None:
-                tag = ("新建" if src in created_ledgers else
-                       "映射" if src not in (lg.aliases or []) and src.lower() != lg.name.lower()
+                tag = (tr(lang, "imp.tag_new") if src in created_ledgers else
+                       tr(lang, "imp.tag_map") if src not in (lg.aliases or []) and src.lower() != lg.name.lower()
                        else "")
-                lg_bits.append(f"{src}→{lg.name}({lg.currency})" + (f"（{tag}）" if tag else ""))
+                lg_bits.append(tr(lang, "imp.ledger_map_bit", src=src, name=lg.name,
+                                  cur=lg.currency,
+                                  tag=f"（{tag}）" if tag else ""))
         if lg_bits:
-            lines.append("📊 源账本映射：" + "、".join(lg_bits))
+            lines.append(tr(lang, "imp.ledger_map_header",
+                            bits=LIST_SEP[lang].join(lg_bits)))
     if skipped_ledgers:
-        lines.append("⏭️ 已跳过源账本：" + "、".join(skipped_ledgers) + "（相关条目按币种解析账本）")
+        lines.append(tr(lang, "imp.ledgers_skipped_line",
+                        labels=LIST_SEP[lang].join(skipped_ledgers)))
     if category_map:
         same, mapped_bits = 0, []
         for src, cid in category_map.items():
@@ -1337,10 +1376,10 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             if src.strip().lower() == cat.name.lower():
                 same += 1
             else:
-                mapped_bits.append(f"{src}→{cat.name}")
-        bit = f"🏷 分类映射：{same} 类同名直通"
+                mapped_bits.append(tr(lang, "imp.cat_map_bit", src=src, name=cat.name))
+        bit = tr(lang, "imp.cat_map_header", same=same)
         if mapped_bits:
-            bit += "、" + "、".join(mapped_bits)
+            bit += LIST_SEP[lang] + LIST_SEP[lang].join(mapped_bits)
         lines.append(bit)
 
     # account-demotion un-do first: pairs whose entry label never mapped
@@ -1357,14 +1396,15 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
 
     total = (len(match.matched) + len(actionable_missing) + len(match.mismatches)
              + len(match.uncertain) + len(unaccounted))
-    lines.append(f"✅ 已记录 {len(match.matched)} 笔" + (f"（共核对 {total} 笔）" if total else ""))
+    lines.append(tr(lang, "rc.recorded_n", n=len(match.matched))
+                 + (tr(lang, "rc.total_checked", n=total) if total else ""))
 
     # fixes/fills serialization — same shape the statement action round uses
     for m in fix_candidates:
         if m.kind == "account":
             target = acc_by_id.get(account_map.get(labels_of(m.entry)))
-            m.detail = (f"记录挂在「{m.txn.account_name}」，账单显示应为"
-                        f"「{target.name}」（#{m.txn.id}）")
+            m.detail = tr(lang, "imp.detail_account", account=m.txn.account_name,
+                          target=target.name, tx_id=m.txn.id)
             m.fix = {"account_id": target.id}
     keys = _letter_keys(len(fix_candidates) + len(match.enrichment))
     for key, m in zip(keys, fix_candidates):
@@ -1374,13 +1414,13 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         fills.append({"key": key, "txn_id": c.txn.id, "mode": c.mode, "merchant": c.merchant})
 
     if fixes:
-        lines.append(f"✏️ 疑似记错 {len(fixes)} 笔：")
+        lines.append(tr(lang, "rc.fixes_header", n=len(fixes)))
         for f in fixes:
             verb = "删" if f["kind"] == "duplicate" else "改"
-            lines.append(f"  {f['key']}. {f['detail']} → 「{verb}{f['key']}」")
+            lines.append(tr(lang, "rc.fix_line", key=f["key"], verb=verb, detail=f["detail"]))
     if fills:
-        lines.append(f"📄 可补充商户 {len(fills)} 笔：" +
-                     "、".join(f"{c['key']}(#{c['txn_id']})" for c in fills))
+        lines.append(tr(lang, "rc.fills_header", n=len(fills)) +
+                     LIST_SEP[lang].join(f"{c['key']}(#{c['txn_id']})" for c in fills))
 
     payload_missing = []
     for e in actionable_missing:
@@ -1402,37 +1442,40 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             "account_name": acc.name if acc else None,
             "ledger_id": lg.id if lg else None,
             "ledger_currency": lg.currency if lg else None,
-            "line": _entry_display_label(e),
+            "line": _entry_display_label(e, lang),
         })
     missing_pages = 1
     page = 1
     if payload_missing:
-        page_lines, page, missing_pages = _missing_page_lines(payload_missing)
+        page_lines, page, missing_pages = _missing_page_lines(payload_missing, lang=lang)
         lines.extend(page_lines)
 
     if statement.excluded:
-        lines.append(f"⚠️ 中性交易 {len(statement.excluded)} 笔（充值/提现/还款等转账语义，暂不自动处理）：")
+        lines.append(tr(lang, "imp.neutral_header", n=len(statement.excluded)))
         for e in statement.excluded[:5]:
             lines.append(f"  · {e.date.strftime('%m-%d') if e.date else '?'} "
                          f"{e.raw.get('wechat_type') or e.merchant} {e.amount} {e.currency or ''}")
         if len(statement.excluded) > 5:
-            lines.append(f"  …共 {len(statement.excluded)} 笔")
+            lines.append(tr(lang, "imp.excluded_total", n=len(statement.excluded)))
 
     uncertain_all = list(match.uncertain) + unaccounted
     if uncertain_all:
         grouped: dict[str, int] = {}
         for _e, reason in uncertain_all:
             grouped[reason] = grouped.get(reason, 0) + 1
-        lines.append("❓ 未核对 " + str(len(uncertain_all)) + " 笔：" +
-                     "、".join(f"{r} {c} 笔" for r, c in grouped.items()))
+        lines.append(tr(lang, "imp.uncertain_header", n=len(uncertain_all),
+                        groups=LIST_SEP[lang].join(
+                            tr(lang, "imp.uncertain_group", reason=r, n=c)
+                            for r, c in grouped.items())))
         for e, reason in uncertain_all[:UNCERTAIN_LIST_MAX]:
             acc = acc_by_id.get(account_map.get(labels_of(e)) or -1)
             when = e.date.strftime("%m-%d") if e.date else "?"
-            lines.append(f"  · {when} {_entry_display_label(e)} {e.amount} "
+            lines.append(f"  · {when} {_entry_display_label(e, lang)} {e.amount} "
                          f"{e.currency or '?'}"
                          + (f" → {acc.name}" if acc else "") + f"（{reason}）")
         if len(uncertain_all) > UNCERTAIN_LIST_MAX:
-            lines.append(f"  …另有 {len(uncertain_all) - UNCERTAIN_LIST_MAX} 笔")
+            lines.append(tr(lang, "st.more_items",
+                            n=len(uncertain_all) - UNCERTAIN_LIST_MAX))
 
     actionable = bool(payload_missing or fixes or fills)
     if not actionable:
@@ -1441,15 +1484,13 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
             # counts as walked — None lets _advance_chunks continue
             chunk_ctx["chunk_stats"].setdefault("skipped_blocks", []).append(chunk_key)
             return None
-        lines.append("本次对账完成，无需补记。可删除原文件消息以清理文件。")
+        lines.append(tr(lang, "imp.nothing_to_do", cleanup=tr(lang, "rc.cleanup_hint")))
         return {"reply": "\n".join(lines), "intent": "parse_statement"}
 
     if missing_pages > 1:
-        lines.append("回复：「1 3-5」补记；「本页全补」；「改A」「删B」「填C」；"
-                     "「全部补记」；「补YYYY-MM」按月补；「下页」翻看；或「忽略」")
+        lines.append(tr(lang, "imp.guide_paged"))
     else:
-        lines.append("回复：「1 3-5」补记；「改A」「删B」「填C」；「全部补记」；"
-                     "「补YYYY-MM」按月补；或「忽略」")
+        lines.append(tr(lang, "imp.guide_single"))
     payload = {
         # distinct from the PDF round's "actions": parse_statement_node
         # dispatches on it BEFORE the extension routing, and the import
@@ -1485,23 +1526,36 @@ def _report_and_park(db, uid, result, account_map, skipped_labels, created_label
         "asked_count": asked + 1,
         "preliminary_data": payload,
         "pending_interrupt_reason": "\n".join(lines),
-        "interrupt_payload": {"options": _page_options(1, missing_pages)},
+        "interrupt_payload": {"options": _page_options(1, missing_pages, lang)},
     }
 
 
 # ── action round (design §9.2-9.3) ─────────────────────────────────────
 
 def _parse_month_actions(text: str, payload: dict) -> tuple[dict, list[str]]:
-    """Import grammar adds 补YYYY-MM on top of the statement token set."""
+    """Import grammar adds month batching on top of the statement token set:
+    the zh 「补YYYY-MM」 and its bare EN twin "YYYY-MM" (bare form is not a
+    valid anything-else in an action round, so it's unambiguous)."""
     month_indices: set[int] = set()
     rest = []
+    bare_ym = re.compile(r"^\d{4}-\d{2}$")
     for tok in re.split(r"[\s,，]+", (text or "").strip()):
-        m = _MONTH_ACTION_RE.match(fold_script(tok))
+        folded = fold_script(tok)
+        m = _MONTH_ACTION_RE.match(folded)
+        ym = None
         if m:
             ym = f"{m.group(1)}-{m.group(2)}"
+        elif bare_ym.match(folded):
+            ym = folded
+        if ym is not None:
+            hit = False
             for i, item in enumerate(payload.get("missing") or [], 1):
                 if (item.get("date") or "").startswith(ym):
                     month_indices.add(i)
+                    hit = True
+            if not hit and m is None:
+                # bare form naming no known month keeps today's error path
+                rest.append(tok)
         else:
             rest.append(tok)
     parsed = _parse_actions(" ".join(rest), payload)
@@ -1577,6 +1631,7 @@ async def _remap_account_label(state: dict, payload: dict, label: str, target: s
     account_map = payload.get("account_map") or {}
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
+    lang = lang_of(state)
     db = _get_session()
     try:
         acc = _resolve_account(db, target, uid)[0]
@@ -1584,9 +1639,7 @@ async def _remap_account_label(state: dict, payload: dict, label: str, target: s
             return {
                 "intent": "parse_statement", "asked_count": asked + 1,
                 "preliminary_data": payload,
-                "pending_interrupt_reason": (
-                    f"❌ 「{target}」不是你的账户，映射没有改。"
-                    "回复正确账户名重试，或继续本轮操作。"),
+                "pending_interrupt_reason": tr(lang, "imp.remap_not_yours", target=target),
             }
         for other in db.query(Account).filter(Account.user_id == uid).all():
             if other.id == acc.id or not other.aliases:
@@ -1610,8 +1663,7 @@ async def _remap_account_label(state: dict, payload: dict, label: str, target: s
     carry["stage"] = None
     redo = await import_ledger_node(
         {**state, "text": "", "hitl_data": carry, "preliminary_data": None})
-    head = (f"✅ 已把「{label}」改映射到「{acc.name}」，别名已转移，之后导入自动识别。"
-            "已按新映射重新核对：\n")
+    head = tr(lang, "imp.remap_done", label=label, name=acc.name)
     if redo.get("pending_interrupt_reason"):
         redo["pending_interrupt_reason"] = head + redo["pending_interrupt_reason"]
     elif redo.get("reply"):
@@ -1642,10 +1694,11 @@ async def _try_account_correction(state: dict, payload: dict) -> dict | None:
 async def _execute_actions(state: dict, payload: dict) -> dict:
     uid = state.get("user_id")
     asked = state.get("asked_count", 0)
+    lang = lang_of(state)
     text = (state.get("text") or "").strip()
     requested = _page_nav_request(text, payload)
     if requested is not None:
-        return _repark_page(payload, requested, asked)
+        return _repark_page(payload, requested, asked, lang)
     correction = await _try_account_correction(state, payload)
     if correction is not None:
         return correction
@@ -1676,34 +1729,36 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     done_fixes: set[str] = set()
     done_fills: set[str] = set()
 
-    mixed = _mixed_ignore_interrupt(parsed, asked, payload)
+    mixed = _mixed_ignore_interrupt(parsed, asked, payload, lang)
     if mixed:
         return mixed
     if parsed["ignore"]:
         if payload.get("chunk_keys"):
             walked = dict(payload)
             walked["chunk_index"] = payload.get("chunk_index", 0) + 1
-            return _chunk_nav_interrupt(walked, asked)
-        return {"reply": "已忽略本次导入对账。可删除原文件消息以清理文件。", "intent": "parse_statement"}
+            return _chunk_nav_interrupt(walked, asked, lang)
+        return {"reply": tr(lang, "imp.ignored_done",
+                           cleanup=tr(lang, "rc.cleanup_hint")),
+                "intent": "parse_statement"}
 
     if not any((parsed["missing"], parsed["fixes"], parsed["fills"])):
         return _action_round_interrupt(
-            "没看懂这轮回复。可回复：序号补记（如「1 2」「1-3」）、「本页全补」、「下页」翻看、「补YYYY-MM」按月、「改A」修正、「删B」删重复、「填C」补商户，或「忽略」。",
+            tr(lang, "imp.actions_unguided"),
             asked, payload,
-            _page_options(payload.get("page") or 1, _missing_pages(missing)))
+            _page_options(payload.get("page") or 1, _missing_pages(missing), lang))
 
     for key, verb in parsed["fixes"].items():
         if key not in fixes:
-            errors.append(f"没有 {key} 这一项")
+            errors.append(tr(lang, "rc.no_such_item", key=key))
             continue
         if not verb:
             verb = "删" if fixes[key]["kind"] == "duplicate" else "改"
             parsed["fixes"][key] = verb
         if verb == "删" and fixes[key]["kind"] != "duplicate":
-            errors.append(f"「删」只用于重复记录，{key} 请用「改{key}」")
+            errors.append(tr(lang, "rc.err_delete_dup_only", key=key))
         elif verb == "改" and fixes[key]["kind"] == "duplicate":
-            errors.append(f"{key} 是重复记录，请用「删{key}」")
-    _validate_fill_keys(parsed, fills, errors)
+            errors.append(tr(lang, "rc.err_dup_needs_delete", key=key))
+    _validate_fill_keys(parsed, fills, errors, lang)
 
     if parsed["missing"]:
         # batched FX (design §9.4): one frankfurter timeseries per
@@ -1739,12 +1794,12 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
             for idx in sorted(parsed["missing"]):
                 item = missing[idx - 1]
                 if not item.get("account_id") or not item.get("ledger_id"):
-                    errors.append(f"第 {idx} 笔缺少账户/账本，未补记")
+                    errors.append(tr(lang, "imp.err_no_account", idx=idx))
                     continue
                 rate = _rate_for(item)
                 cross = (item.get("currency") or "").upper() != (item.get("ledger_currency") or "").upper()
                 if cross and rate is None:
-                    errors.append(f"第 {idx} 笔历史汇率不可得，未补记（留在漏记清单）")
+                    errors.append(tr(lang, "imp.err_no_rate", idx=idx))
                     continue
                 tx = _record_missing(db, item, uid, payload.get("category_map"), rate)
                 label = (item.get("merchant") or item.get("title")
@@ -1757,24 +1812,26 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
                                if idx in done_missing
                                and cat_map.get(missing[idx - 1].get("category")))
                 if mapped_n == len(recorded):
-                    cat_note = "分类已按映射套用"
+                    cat_note = tr(lang, "imp.cat_note_mapped")
                 elif mapped_n == 0:
-                    cat_note = "分类「未分类」，可稍后修改"
+                    cat_note = tr(lang, "imp.cat_note_none")
                 else:
-                    cat_note = f"{mapped_n} 笔按映射分类、{len(recorded) - mapped_n} 笔未分类"
-                lines.append(f"✅ 已补记 {len(recorded)} 笔（{cat_note}）："
-                             + "、".join(recorded))
+                    cat_note = tr(lang, "imp.cat_note_mixed", mapped=mapped_n,
+                                  unmapped=len(recorded) - mapped_n)
+                lines.append(tr(lang, "imp.recorded_missing", n=len(recorded),
+                                note=cat_note, list=LIST_SEP[lang].join(recorded)))
         except Exception as e:
             db.rollback()
-            errors.append(f"补记失败: {e}")
+            errors.append(tr(lang, "rc.batch_failed", error=e))
         finally:
             db.close()
 
-    _run_fix_actions(parsed, fixes, uid, lines, errors, done_fixes)
-    _run_fill_actions(parsed, fills, uid, lines, errors, done_fills)
+    _run_fix_actions(parsed, fixes, uid, lines, errors, done_fixes, lang=lang)
+    _run_fill_actions(parsed, fills, uid, lines, errors, done_fills, lang)
 
     if errors:
-        lines.append("❌ 未执行：" + "；".join(errors))
+        err_sep = SEP[lang]
+        lines.append(tr(lang, "rc.errors_prefix") + err_sep.join(errors))
 
     remaining_missing, remaining_fixes, remaining_fills = _remaining_items(
         payload, done_missing, done_fixes, done_fills)
@@ -1790,16 +1847,18 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
             stats["filled"] = stats.get("filled", 0) + len(done_fills)
             walked["chunk_stats"] = stats
             walked["chunk_index"] = payload.get("chunk_index", 0) + 1
-            nav = _chunk_nav_interrupt(walked, asked)
+            nav = _chunk_nav_interrupt(walked, asked, lang)
             if "reply" in nav:
                 nav["reply"] = reply + "\n" + nav["reply"]
             else:
                 nav["pending_interrupt_reason"] = reply + "\n" + nav["pending_interrupt_reason"]
             return nav
-        return {"reply": reply + "\n本次导入对账完成。可删除原文件消息以清理文件。",
+        return {"reply": reply + tr(lang, "imp.round_done",
+                                    cleanup=tr(lang, "rc.cleanup_hint")),
                 "intent": "parse_statement"}
 
-    parts = _remaining_parts(remaining_missing, remaining_fixes, remaining_fills)
+    parts = _remaining_parts(remaining_missing, remaining_fixes, remaining_fills,
+                             lang=lang)
     walked = dict(payload)
     stats_now = dict(payload.get("chunk_stats") or {})
     stats_now["recorded"] = stats_now.get("recorded", 0) + len(done_missing)
@@ -1823,13 +1882,16 @@ async def _execute_actions(state: dict, payload: dict) -> dict:
     repark["chunk_stats"] = stats_now
     page, pages = 1, 1
     if remaining_missing:
-        page_lines, page, pages = _missing_page_lines(remaining_missing, payload.get("page") or 1)
+        page_lines, page, pages = _missing_page_lines(remaining_missing, payload.get("page") or 1, lang)
         repark["page"] = page
-        reply += "\n剩余可操作：" + "；".join(parts) + "：\n" + "\n".join(page_lines)
-        reply += "\n继续回复，或「忽略」。"
+        part_sep = SEP[lang]
+        tail_sep = ":" if lang == "en" else "："
+        reply += "\n" + tr(lang, "rc.remain_prefix") + part_sep.join(parts) + tail_sep + "\n" + "\n".join(page_lines)
+        reply += "\n" + tr(lang, "rc.remain_continue_short")
     else:
-        reply += "\n剩余可操作：" + "；".join(parts) + "。继续回复，或「忽略」结束。"
-    return _action_round_interrupt(reply, asked, repark, _page_options(page, pages))
+        part_sep = SEP[lang]
+        reply += "\n" + tr(lang, "rc.remain_prefix") + part_sep.join(parts) + tr(lang, "rc.remain_continue")
+    return _action_round_interrupt(reply, asked, repark, _page_options(page, pages, lang))
 
 
 # ── category mapping (design §6) ───────────────────────────────────────
@@ -1920,12 +1982,14 @@ async def _build_category_proposals(statement, categories, llm_fn, settled=None)
     return direct, proposals
 
 
-def _ask_categories_interrupt(proposals, asked: int, carry: dict) -> dict:
-    lines = ["建议的分类映射（仅影响本次导入的补记，不动你已有记录的分类）："]
+def _ask_categories_interrupt(proposals, asked: int, carry: dict,
+                              lang: str = "zh") -> dict:
+    lines = [tr(lang, "imp.cat_ask_header")]
     for i, p in enumerate(proposals, 1):
-        suggestion = p.get("suggestion") or "不映射"
-        lines.append(f"{i}. {p['source']} → {suggestion}（{p['count']} 笔）")
-    lines.append("回复「确认」全部按建议；或逐条改：序号=你的分类名 / 序号=跳过（区间如 2-5=跳过）。")
+        suggestion = p.get("suggestion") or tr(lang, "imp.cat_no_map")
+        lines.append(tr(lang, "imp.cat_ask_line", i=i, source=p["source"],
+                        suggestion=suggestion, count=p["count"]))
+    lines.append(tr(lang, "imp.cat_ask_guide"))
     carry["stage"] = "category_map"
     carry["category_proposals"] = proposals
     return {
@@ -1934,13 +1998,14 @@ def _ask_categories_interrupt(proposals, asked: int, carry: dict) -> dict:
         "preliminary_data": carry,
         "pending_interrupt_reason": "\n".join(lines),
         "interrupt_payload": {"options": [
-            {"label": "确认", "value": "确认"},
-            {"label": "都不映射", "value": "都不映射"},
+            {"label": tr(lang, "rc.opt_confirm"), "value": "确认"},
+            {"label": tr(lang, "rc.opt_map_none"), "value": "都不映射"},
         ]},
     }
 
 
-async def _apply_category_answers(db, uid: int, text: str, proposals, category_map) -> list[str]:
+async def _apply_category_answers(db, uid: int, text: str, proposals,
+                                  category_map, lang: str = "zh") -> list[str]:
     errors: list[str] = []
     text = (text or "").strip()
     categories = db.query(Category).filter(Category.user_id == uid).all()
@@ -1957,7 +2022,8 @@ async def _apply_category_answers(db, uid: int, text: str, proposals, category_m
                 return
         category_map[source] = None   # unmapped → NULL on records
 
-    if text in ("确认", "都确认", "确认全部", "按建议", "ok", "好"):
+    if text in ("确认", "都确认", "确认全部", "按建议", "ok", "好",
+                "confirm", "yes", "y"):
         for p in proposals:
             _confirm(p["source"], p.get("suggestion"))
         return []
@@ -1969,21 +2035,22 @@ async def _apply_category_answers(db, uid: int, text: str, proposals, category_m
     answers, bad, llm_used = await _parse_answers(
         text, [p["source"] for p in proposals], "category")
     if not answers:
-        return ["没看懂回复格式：请回复「确认」，或逐条「序号=分类名 / 序号=跳过」"]
+        return [tr(lang, "imp.cat_err_format")]
     for i, p in enumerate(proposals, 1):
         ans = answers.get(i)
         if ans is None:
             continue
-        if ans in ("跳过", "不映射", "忽略"):
+        if ans in ("跳过", "不映射", "忽略", "skip", "ignore", "none"):
             category_map[p["source"]] = None
             continue
         target = _target_for(ans)
         if target is None:
-            errors.append(f"「{ans}」不是你的分类")
+            errors.append(tr(lang, "imp.err_not_your_category", ans=ans))
             continue
         _confirm(p["source"], target.name)
     if bad and not llm_used:
-        errors.append("未理解：" + "、".join(bad))
+        errors.append(tr(lang, "imp.err_unparsed_prefix",
+                         tokens=LIST_SEP[lang].join(bad)))
     return errors
 
 
@@ -2036,17 +2103,18 @@ def _ledger_currency_of_source(statement, source: str) -> str:
     return max(counts, key=counts.get) if counts else "CNY"
 
 
-def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict) -> dict:
-    lines = ["文件里有 " + str(len(unresolved)) + " 个源账本还没对上："]
+def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict,
+                           lang: str = "zh") -> dict:
+    lines = [tr(lang, "imp.ask_ledgers_header", n=len(unresolved))]
     options: list[dict] = []
     for i, (src, count) in enumerate(unresolved, 1):
-        lines.append(f"{i}. {src} —— {count} 笔")
+        lines.append(tr(lang, "imp.ask_ledger_line", i=i, src=src, count=count))
         if len(options) < 3:
-            options.append({"label": f"{i}=新建", "value": f"{i}=新建"})
+            options.append({"label": tr(lang, "imp.opt_new_i", i=i),
+                            "value": f"{i}=新建"})
     for l in ledgers[:6 - len(options)]:
         options.append({"label": l.name, "value": l.name})
-    lines.append("回复：序号=本系统账本名（如 1=港币）、序号=新建、序号=跳过（按币种解析），"
-                 "可一次答多项（如「1=港币 2-4=跳过」）。")
+    lines.append(tr(lang, "imp.ask_ledgers_guide"))
     carry["stage"] = "ledger_map"
     carry["ledger_unresolved"] = unresolved
     return {
@@ -2059,7 +2127,8 @@ def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict) -> dict
 
 
 async def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
-                          ledger_map: dict, skipped: list, created: list) -> list[str]:
+                          ledger_map: dict, skipped: list, created: list,
+                          lang: str = "zh") -> list[str]:
     errors: list[str] = []
     if fold_script((text or "").strip()).lower() in _ALL_SKIP_WORDS:
         skipped.extend(src for src, _c in unresolved)
@@ -2072,7 +2141,7 @@ async def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
         ans = answers.get(i)
         if ans is None:
             continue
-        if ans in ("跳过", "忽略", "skip"):
+        if ans in ("跳过", "忽略", "skip", "ignore"):
             skipped.append(src)
             continue
         if ans.startswith("新建") or ans.lower() == "new":
@@ -2086,24 +2155,26 @@ async def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
             continue
         target = _resolve_one_ledger(ans, ledgers)
         if target is None:
-            errors.append(f"「{ans}」不是你的账本")
+            errors.append(tr(lang, "imp.err_not_your_ledger", ans=ans))
             continue
         ledger_map[src] = target.id
         _persist_ledger_alias(db, uid, src, target)
     if not answers:
-        errors.append("没看懂回复格式，请用「序号=答案」或直接说明哪些新建/跳过/映射到哪")
+        errors.append(tr(lang, "imp.err_answer_format"))
     elif bare and not llm_used:
-        errors.append("未理解：" + "、".join(bare))
+        errors.append(tr(lang, "imp.err_unparsed_prefix",
+                         tokens=LIST_SEP[lang].join(bare)))
     return errors
 
 
 # ── chunked walk (design §7) ───────────────────────────────────────────
 
-def _ask_chunk_granularity(span, asked: int, carry: dict, error: str | None = None) -> dict | None:
+def _ask_chunk_granularity(span, asked: int, carry: dict, error: str | None = None,
+                          lang: str = "zh") -> dict | None:
     if asked >= 3:
         return None   # caller falls through to month granularity
-    lines = [f"这份文件跨度较大（{span[0]}~{span[1]}），分块对账更稳：",
-             "按月处理还是按季度？也可以直接指定月份，如「只对 5-7月」。"]
+    lines = [tr(lang, "imp.chunk_ask_head", start=span[0], end=span[1]),
+             tr(lang, "imp.chunk_ask_guide")]
     if error:
         lines.append(f"❌ {error}")
     carry["stage"] = "chunk_size"
@@ -2113,7 +2184,8 @@ def _ask_chunk_granularity(span, asked: int, carry: dict, error: str | None = No
         "preliminary_data": carry,
         "pending_interrupt_reason": "\n".join(lines),
         "interrupt_payload": {"options": [
-            {"label": "按月", "value": "按月"}, {"label": "按季度", "value": "按季度"},
+            {"label": tr(lang, "imp.opt_month"), "value": "按月"},
+            {"label": tr(lang, "imp.opt_quarter"), "value": "按季度"},
         ]},
     }
 
@@ -2143,22 +2215,24 @@ def _chunk_view(statement: NormalizedStatement, chunk: ImportChunk) -> Normalize
     return view
 
 
-def _chunk_finish_reply(stats: dict, total_blocks: int) -> dict:
+def _chunk_finish_reply(stats: dict, total_blocks: int, lang: str = "zh") -> dict:
     skipped = stats.get("skipped_blocks") or []
-    lines = [f"本次导入完成：共补记 {stats.get('recorded', 0)} 笔、"
-             f"修正 {stats.get('fixed', 0)} 笔、补商户 {stats.get('filled', 0)} 笔"
-             + (f"，自动跳过 {len(skipped)} 个无需处理的块" if skipped else "") + "。"]
-    lines.append("可删除原文件消息以清理文件。")
+    skipped_note = (tr(lang, "imp.chunk_done_skipped_note", n=len(skipped))
+                    if skipped else "")
+    lines = [tr(lang, "imp.chunk_done",
+                recorded=stats.get("recorded", 0), fixed=stats.get("fixed", 0),
+                filled=stats.get("filled", 0), skipped=skipped_note)]
+    lines.append(tr(lang, "rc.cleanup_hint"))
     return {"reply": "\n".join(lines), "intent": "parse_statement"}
 
 
-def _chunk_nav_interrupt(payload: dict, asked: int) -> dict:
+def _chunk_nav_interrupt(payload: dict, asked: int, lang: str = "zh") -> dict:
     keys = payload.get("chunk_keys") or []
     idx = payload.get("chunk_index", 0)
     stats = payload.get("chunk_stats") or {}
     nxt = keys[idx] if idx < len(keys) else None
     if nxt is None:
-        return _chunk_finish_reply(stats, len(keys))
+        return _chunk_finish_reply(stats, len(keys), lang)
     carry = dict(payload)
     carry["stage"] = "chunk_nav"
     return {
@@ -2166,10 +2240,12 @@ def _chunk_nav_interrupt(payload: dict, asked: int) -> dict:
         "asked_count": asked + 1,
         "preliminary_data": carry,
         "pending_interrupt_reason": (
-            f"✅ 当前块处理完毕（累计补记 {stats.get('recorded', 0)} 笔、修正 {stats.get('fixed', 0)} 笔）。\n"
-            f"下一块 {nxt}：回「继续」走起，或「停」到此为止，也可直接指定月份（如「去 2026-03」）。"),
+            tr(lang, "imp.chunk_nav_done",
+               recorded=stats.get("recorded", 0), fixed=stats.get("fixed", 0))
+            + "\n" + tr(lang, "imp.chunk_nav_next", key=nxt)),
         "interrupt_payload": {"options": [
-            {"label": "继续", "value": "继续"}, {"label": "停", "value": "停"},
+            {"label": tr(lang, "rc.opt_continue"), "value": "继续"},
+            {"label": tr(lang, "rc.opt_stop"), "value": "停"},
         ]},
     }
 
@@ -2193,7 +2269,8 @@ def _block_carry_for(carry, keys, idx, stats) -> dict:
     return block_carry
 
 
-def _advance_chunks(db, uid, result, carry, nav_text, asked, chunk_map=None):
+def _advance_chunks(db, uid, result, carry, nav_text, asked, lang: str = "zh",
+                    chunk_map=None):
     """Walk blocks from carry["chunk_index"]: actionless blocks auto-skip
     (merged into one line), the first actionable block parks its report."""
     statement = result.statement
@@ -2211,20 +2288,20 @@ def _advance_chunks(db, uid, result, carry, nav_text, asked, chunk_map=None):
         months, err = None, None
         if statement.period_start and statement.period_end:
             months, err = parse_month_range(
-                text, (statement.period_start, statement.period_end))
+                text, (statement.period_start, statement.period_end), lang)
         if err:
-            bad = _chunk_nav_interrupt({**carry, "chunk_index": idx}, asked)
+            bad = _chunk_nav_interrupt({**carry, "chunk_index": idx}, asked, lang)
             bad["pending_interrupt_reason"] += f"\n❌ {err}"
             return bad
         if months:
             target = next((k for k in keys if _block_covers(k, months)), None)
             if target is None:
-                bad = _chunk_nav_interrupt({**carry, "chunk_index": idx}, asked)
-                bad["pending_interrupt_reason"] += "\n❌ 指定月份不在剩余块里"
+                bad = _chunk_nav_interrupt({**carry, "chunk_index": idx}, asked, lang)
+                bad["pending_interrupt_reason"] += "\n❌ " + tr(lang, "imp.err_month_not_in_blocks")
                 return bad
             idx = keys.index(target)
         elif fold_script(text.strip()).lower() in _CHUNK_STOP_WORDS:
-            return _chunk_finish_reply(stats, len(keys))
+            return _chunk_finish_reply(stats, len(keys), lang)
         # 继续/下一块/next/anything else → fall through to current idx
 
     newly_skipped: list[str] = []
@@ -2241,6 +2318,7 @@ def _advance_chunks(db, uid, result, carry, nav_text, asked, chunk_map=None):
             date_buffer_days=agent_settings.reconcile_date_buffer_days,
             post_date_buffer_days=agent_settings.reconcile_post_date_buffer_days,
             merchant_threshold=agent_settings.merchant_fuzzy_threshold,
+            lang=lang,
         )
         account_map = carry.get("account_map") or {}
         skipped_labels = carry.get("skipped_labels") or []
@@ -2251,10 +2329,11 @@ def _advance_chunks(db, uid, result, carry, nav_text, asked, chunk_map=None):
             carry.get("source_ledger_map") or {}, carry.get("skipped_ledgers") or [],
             carry.get("created_ledgers") or [],
             chunk_ctx=_block_carry_for(carry, keys, idx, stats),
-            chunk_key=key, chunk_view=view, just_skipped=newly_skipped, match=match)
+            chunk_key=key, chunk_view=view, just_skipped=newly_skipped, match=match,
+            lang=lang)
         if landed is None:
             newly_skipped.append(key)
             idx += 1
             continue
         return landed
-    return _chunk_finish_reply(stats, len(keys))
+    return _chunk_finish_reply(stats, len(keys), lang)
