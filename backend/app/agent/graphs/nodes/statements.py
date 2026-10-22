@@ -16,6 +16,7 @@ from decimal import Decimal
 import structlog
 
 from app.agent.config import settings as agent_settings
+from app.agent.i18n import fold_script
 from app.agent.graphs.prompts import STATEMENT_EXTRACTION_PROMPT
 from app.agent.graphs.resolvers import _resolve_account
 from app.agent.graphs.utils import _safe_json, merge_resume_fields
@@ -120,8 +121,11 @@ def _validate_upload_path(file_path: str) -> str | None:
 
 _ASK_FOR_FILE = "请发送银行/信用卡的月结单 PDF 或账单/账本文件（CSV/Excel），我来帮你对账。"
 _RECOVERABLE_EXTS = frozenset({".pdf", ".csv", ".xlsx", ".xls"})
+# file-recovery confirm words; EN twins (pin 4). The membership check folds
+# Traditional input (「繼續」≡「继续」).
 _RECOVER_YES_WORDS = frozenset(
-    {"用", "用它", "用它继续", "继续", "是", "是的", "对", "好", "好的", "可以", "嗯", "yes", "y"})
+    {"用", "用它", "用它继续", "继续", "是", "是的", "对", "好", "好的", "可以", "嗯",
+     "yes", "y", "ok", "continue", "use it"})
 
 
 def _ago_text(then: datetime) -> str:
@@ -473,7 +477,8 @@ async def parse_statement_node(state: dict) -> dict:
         if stage == "file_recover":
             cand = data.get("recover_candidate") or ""
             text = (state.get("text") or "").strip()
-            real = _validate_upload_path(cand) if text in _RECOVER_YES_WORDS and cand else None
+            real = (_validate_upload_path(cand)
+                    if cand and fold_script(text).lower() in _RECOVER_YES_WORDS else None)
             if real is not None:
                 # replay the recovered upload as if freshly sent; the yes-word
                 # itself must not leak in as a file note. asked_count resets —

@@ -255,6 +255,10 @@ class LedgerGraphRuntime:
             # chain alive for every later HITL round
             "file_path": base.get("file_path"),
             "tz_offset": base.get("tz_offset"),
+            # sticky within a pending flow: the HITL continuation keeps the
+            # language the flow started in (the header agrees in practice —
+            # the frontend sends it on every request)
+            "reply_lang": base.get("reply_lang", "zh"),
         }
 
     def _reattach_suspended(self, uid: str) -> str:
@@ -460,6 +464,7 @@ class LedgerGraphRuntime:
         image_path: str | None = None,
         file_path: str | None = None,
         tz_offset: int | None = None,
+        reply_lang: str = "zh",
     ) -> dict:
         if self.app is None:
             await self.initialize()
@@ -556,6 +561,7 @@ class LedgerGraphRuntime:
             "habit_context": habit_context,
             "profile_context": profile_context,
             "asked_count": 0,
+            "reply_lang": reply_lang,
         }
 
         if not has_ledger:

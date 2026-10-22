@@ -24,6 +24,7 @@ from decimal import Decimal
 import structlog
 
 from app.agent.config import settings as agent_settings
+from app.agent.i18n import fold_script
 from app.agent.graphs.nodes.reconcile_common import (
     _action_round_interrupt,
     _ledger_answer_or_rescan,
@@ -84,7 +85,8 @@ _MONTH_ACTION_RE = re.compile(r"^补(\d{4})-(\d{2})$")
 _ACCOUNT_CORRECT_RE = re.compile(
     r"^(?:把\s*)?(.+?)\s*(?:对应的是|对应|应该是|记到|记入|归到|归入|改成|改为|换成|用|是|→|=|＝)\s*(.+)$")
 
-_ALL_SKIP_WORDS = frozenset({"全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射"})
+_ALL_SKIP_WORDS = frozenset({"全部跳过", "都跳过", "全部忽略", "都忽略", "都不映射",
+                                 "skip all", "ignore all"})
 
 # first-round note account scope (§5.4):「仅导入招行的记录」「只导入支付宝和微信」
 # — inclusion filter on account labels. Month phrasing stays with
@@ -655,7 +657,7 @@ async def _apply_account_answers(db, uid: int, text: str, unresolved,
     unresolved item also accepts the bare answer (button clicks land here).
     """
     errors: list[str] = []
-    if (text or "").strip() in _ALL_SKIP_WORDS:
+    if fold_script((text or "").strip()).lower() in _ALL_SKIP_WORDS:
         skipped.extend(label for label, _c, _r in unresolved)
         return []
     labels = [label or "（无账户列）" for label, _c, _r in unresolved]
@@ -668,9 +670,13 @@ async def _apply_account_answers(db, uid: int, text: str, unresolved,
         if ans in ("跳过", "忽略", "skip"):
             skipped.append(label)
             continue
-        if ans.startswith("新建"):
+        # bare "new" = create with the default currency; only the zh 新建X
+        # form carries an inline currency (an EN "new X" prefix would
+        # shadow real account names starting with "New")
+        if ans.startswith("新建") or ans.lower() == "new":
             cur, cur_err = _create_currency_from_answer(
-                ans, label_currencies.get(label) or fallback_currency)
+                ans if ans.startswith("新建") else "",
+                label_currencies.get(label) or fallback_currency)
             if cur_err:
                 errors.append(cur_err)
                 continue
@@ -1104,9 +1110,17 @@ def _annotate_note_scope(ask: dict, result) -> dict:
     return ask
 
 
-_PAGE_NAV_STEPS = {"下页": 1, "下一页": 1, "上页": -1, "上一页": -1}
-_PAGE_NAV_LAST = ("末页", "尾页")
-_PAGE_JUMP_RE = re.compile(r"^第(\d+)页$")
+# step/last/jump words for the import report pager; EN twins ride along
+# (pin 4) — _page_nav_request compares on the folded, lowercased text
+_CHUNK_STOP_WORDS = frozenset({"停", "停止", "到此为止", "结束", "stop", "end"})
+
+_PAGE_NAV_STEPS = {
+    "下页": 1, "下一页": 1, "上页": -1, "上一页": -1,
+    "next": 1, "next page": 1, "previous": -1, "previous page": -1,
+    "prev": -1, "prev page": -1,
+}
+_PAGE_NAV_LAST = ("末页", "尾页", "last", "last page")
+_PAGE_JUMP_RE = re.compile(r"^(?:第(\d+)页|page\s+(\d+))$", re.IGNORECASE)
 
 
 def _missing_pages(missing: list) -> int:
@@ -1160,17 +1174,18 @@ def _page_nav_request(text: str, payload: dict) -> int | None:
     """A solo navigation token → requested page; None for anything else
     (actions, remaps, prose). Trailing sentence punctuation is tolerated
     (「下页。」via the gate path). Step words floor at 1; caller clamps."""
-    text = (text or "").strip().rstrip("。！？!?,，、")
+    text = fold_script((text or "").strip().rstrip("。！？!?,，、."))
+    low = text.lower()
     cur = payload.get("page") or 1
-    if text in _PAGE_NAV_STEPS:
-        return max(1, cur + _PAGE_NAV_STEPS[text])
-    if text == "首页":
+    if low in _PAGE_NAV_STEPS:
+        return max(1, cur + _PAGE_NAV_STEPS[low])
+    if low in ("首页", "first", "first page"):
         return 1
-    if text in _PAGE_NAV_LAST:
+    if low in _PAGE_NAV_LAST:
         return _missing_pages(payload.get("missing") or [])
-    m = _PAGE_JUMP_RE.match(text)
+    m = _PAGE_JUMP_RE.match(low)
     if m:
-        return int(m.group(1))
+        return int(m.group(1) or m.group(2))
     return None
 
 
@@ -1481,7 +1496,7 @@ def _parse_month_actions(text: str, payload: dict) -> tuple[dict, list[str]]:
     month_indices: set[int] = set()
     rest = []
     for tok in re.split(r"[\s,，]+", (text or "").strip()):
-        m = _MONTH_ACTION_RE.match(tok)
+        m = _MONTH_ACTION_RE.match(fold_script(tok))
         if m:
             ym = f"{m.group(1)}-{m.group(2)}"
             for i, item in enumerate(payload.get("missing") or [], 1):
@@ -1946,7 +1961,7 @@ async def _apply_category_answers(db, uid: int, text: str, proposals, category_m
         for p in proposals:
             _confirm(p["source"], p.get("suggestion"))
         return []
-    if (text or "").strip() in _ALL_SKIP_WORDS:
+    if fold_script((text or "").strip()).lower() in _ALL_SKIP_WORDS:
         for p in proposals:
             category_map[p["source"]] = None
         return []
@@ -2046,7 +2061,7 @@ def _ask_ledgers_interrupt(unresolved, ledgers, asked: int, carry: dict) -> dict
 async def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
                           ledger_map: dict, skipped: list, created: list) -> list[str]:
     errors: list[str] = []
-    if (text or "").strip() in _ALL_SKIP_WORDS:
+    if fold_script((text or "").strip()).lower() in _ALL_SKIP_WORDS:
         skipped.extend(src for src, _c in unresolved)
         return []
     ledgers = db.query(Ledger).filter(Ledger.owner_id == uid).all()
@@ -2060,7 +2075,7 @@ async def _apply_ledger_answers(db, uid: int, text: str, unresolved, statement,
         if ans in ("跳过", "忽略", "skip"):
             skipped.append(src)
             continue
-        if ans.startswith("新建"):
+        if ans.startswith("新建") or ans.lower() == "new":
             currency = _ledger_currency_of_source(statement, src)
             lg = Ledger(owner_id=uid, name=src, currency=currency, aliases=[src])
             db.add(lg)
@@ -2208,7 +2223,7 @@ def _advance_chunks(db, uid, result, carry, nav_text, asked, chunk_map=None):
                 bad["pending_interrupt_reason"] += "\n❌ 指定月份不在剩余块里"
                 return bad
             idx = keys.index(target)
-        elif text in ("停", "到此为止", "结束", "停止"):
+        elif fold_script(text.strip()).lower() in _CHUNK_STOP_WORDS:
             return _chunk_finish_reply(stats, len(keys))
         # 继续/下一块/next/anything else → fall through to current idx
 

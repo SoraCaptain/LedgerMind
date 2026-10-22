@@ -7,8 +7,14 @@ whether to HITL-clarify or fail the request.
 
 import difflib
 
-from sqlalchemy import func
+from app.agent.i18n import LIST_SEP, fold_script, lang_of, tr
 
+
+def _fold_cmp(s: str | None) -> str:
+    """Folded+lowered comparison form: script variants (現金/现金) compare
+    equal at matching boundaries (pin 6); the user's original text and the
+    stored names are never rewritten."""
+    return fold_script(s or "").lower()
 from app.agent.observability import observe_query
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
@@ -27,11 +33,11 @@ _SUGGEST_THRESHOLD = 0.45  # lower bar for "did you mean" suggestions
 def _rank_similar(name: str, names: list, threshold: float, limit: int = 3) -> list:
     """Rank candidate names by difflib similarity (case-insensitive), best first.
     Single-character references carry no signal — skip them entirely."""
-    n = (name or "").strip()
+    n = _fold_cmp(name)
     if len(n) < 2:
         return []
     scored = [
-        (cand, difflib.SequenceMatcher(None, n.lower(), str(cand).lower()).ratio())
+        (cand, difflib.SequenceMatcher(None, n, _fold_cmp(str(cand))).ratio())
         for cand in names
     ]
     scored = [(cand, s) for cand, s in scored if s >= threshold]
@@ -126,11 +132,16 @@ def _resolve_account_tiers(db, name: str, user_id: int | None = None) -> tuple:
     q = db.query(Account)
     if user_id is not None:
         q = q.filter(Account.user_id == user_id)
-    lowered = name.lower()
-    acc = q.filter(func.lower(Account.name) == lowered).first()
-    if acc:
-        return acc, "exact"
-    matches = q.filter(func.lower(Account.name).contains(lowered)).all()
+    folded = _fold_cmp(name)
+    all_accs = q.all()
+    # tiers 1-2 compare folded forms (現金≡现金, pin 6); several distinct
+    # names collapsing to one folded form is a genuine ambiguity
+    exact = [a for a in all_accs if _fold_cmp(a.name) == folded]
+    if len(exact) == 1:
+        return exact[0], "exact"
+    if len(exact) >= 2:
+        return None, "ambiguous"
+    matches = [a for a in all_accs if folded in _fold_cmp(a.name)]
     if len(matches) == 1:
         return matches[0], "fuzzy"
     if len(matches) >= 2:
@@ -138,7 +149,6 @@ def _resolve_account_tiers(db, name: str, user_id: int | None = None) -> tuple:
     # Typo tier: the user typed a near-miss (e.g. 自贡强基金 vs 自贡强积金).
     # Auto-pick only a clear winner; ties fall through to not_found, where the
     # clarify text offers near-misses as "did you mean" suggestions.
-    all_accs = q.all()
     similar = _rank_similar(name, [a.name for a in all_accs], _SIMILAR_THRESHOLD, limit=2)
     if similar:
         best_name, best_score = similar[0]
@@ -148,8 +158,8 @@ def _resolve_account_tiers(db, name: str, user_id: int | None = None) -> tuple:
                     return a, "similar"
     # Alias tier (last): bridges LLM-normalized references (现金→cash) via the
     # account's own aliases. Anything reaching here matched no name tier.
-    alias_hits = [a for a in all_accs if a.aliases and lowered in
-                  [str(x).strip().lower() for x in a.aliases]]
+    alias_hits = [a for a in all_accs if a.aliases and folded in
+                  [_fold_cmp(x) for x in (a.aliases or [])]]
     if len(alias_hits) == 1:
         return alias_hits[0], "alias"
     if len(alias_hits) >= 2:
@@ -164,37 +174,43 @@ def _resolve_account(db, name: str, user_id: int | None = None) -> tuple:
     return acc, reason
 
 
-def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str, role: str = "") -> str:
+def _account_clarify_text(db, name: str | None, user_id: int | None, reason: str,
+                          role: str = "", lang: str = "zh") -> str:
     """User-facing prompt when an account reference cannot be resolved.
-    Shared by record/transfer/receipt paths so every caller asks the same way."""
+    Shared by record/transfer/receipt paths so every caller asks the same
+    way. lang="zh" is the default — callers without graph state keep
+    today's Chinese; the record flow passes its state language."""
+    lang = lang_of({"reply_lang": lang})
     name = (name or "").strip()
-    label = f"{role}账户" if role else "账户"
+    label = tr(lang, "acct.label_to" if role else "acct.label")
     acc_q = db.query(Account)
     if user_id is not None:
         acc_q = acc_q.filter(Account.user_id == user_id)
 
+    all_accs = acc_q.all()
     if reason == "ambiguous":
-        lowered = (name or "").lower()
-        candidates = [
-            a.name for a in acc_q.filter(func.lower(Account.name).contains(lowered)).all()
-        ]
+        folded_name = _fold_cmp(name)
+        candidates = [a.name for a in all_accs if folded_name in _fold_cmp(a.name)]
         if not candidates:  # ambiguity came from the alias tier, not contains
             candidates = [
-                a.name for a in acc_q.all()
-                if a.aliases and lowered in [str(x).strip().lower() for x in a.aliases]
+                a.name for a in all_accs
+                if a.aliases and folded_name in [_fold_cmp(x) for x in a.aliases]
             ]
-        return f"「{name}」匹配到多个{label}：{'、'.join(candidates)}。请用完整名称。"
+        return tr(lang, "acct.ambiguous", name=name, label=label,
+                  candidates=LIST_SEP[lang].join(candidates))
 
-    all_accs = acc_q.all()
     if not all_accs:
-        return "你还没有账户。请先创建账户（如「新建账户 支付宝 支付宝 CNY」），然后再记账。"
+        return tr(lang, "acct.none")
     names = [a.name for a in all_accs[:10]]
-    acc_list = "、".join(names) + (f" …还有{len(all_accs) - 10}个" if len(all_accs) > 10 else "")
+    acc_list = LIST_SEP[lang].join(names) + (
+        tr(lang, "acct.more", n=len(all_accs) - 10) if len(all_accs) > 10 else ""
+    )
     if not name:
-        return f"请告诉我要用哪个{label}。可用账户：{acc_list}"
+        return tr(lang, "acct.ask", label=label, acc_list=acc_list)
     hints = _suggest_entities(db, name, user_id)
-    hint_line = f"你是不是指：{'、'.join(hints)}？请用完整名称重试。" if hints else ""
-    return f"未找到{label}「{name}」。{hint_line}可用账户：{acc_list}（可发送「新建账户 {name}」创建）"
+    hint_line = tr(lang, "acct.hint", hints=LIST_SEP[lang].join(hints)) if hints else ""
+    return tr(lang, "acct.not_found", label=label, name=name,
+              hint_line=hint_line, acc_list=acc_list)
 
 
 def _best_hint_name(needle: str, names: list) -> str | None:
@@ -270,18 +286,19 @@ def _resolve_category_tiers(db, name: str | None, user_id: int | None):
     name = (name or "").strip()
     if not name or user_id is None:
         return None
-    lowered = name.lower()
     q = db.query(Category).filter(Category.user_id == user_id)
-    cat = q.filter(func.lower(Category.name) == lowered).first()
-    if cat:
-        return cat
-    matches = q.filter(func.lower(Category.name).contains(lowered)).all()
+    folded = _fold_cmp(name)
+    all_cats = q.all()
+    # tiers compare folded forms (餐飲≡餐饮, pin 6)
+    exact = [c for c in all_cats if _fold_cmp(c.name) == folded]
+    if len(exact) == 1:
+        return exact[0]
+    matches = [c for c in all_cats if folded in _fold_cmp(c.name)]
     if len(matches) == 1:
         return matches[0]
     if len(matches) >= 2:
         return None  # ambiguous substring — let the caller surface it
     # no contains hit: typo tier, then synonyms
-    all_cats = q.all()
     similar = _rank_similar(name, [c.name for c in all_cats], _SIMILAR_THRESHOLD, limit=2)
     if similar:
         best_name, best_score = similar[0]
@@ -289,9 +306,9 @@ def _resolve_category_tiers(db, name: str | None, user_id: int | None):
             for c in all_cats:
                 if c.name == best_name:
                     return c
-    target = _CATEGORY_SYNONYMS.get(name) or _CATEGORY_SYNONYMS.get(lowered)
+    target = _CATEGORY_SYNONYMS.get(name) or _CATEGORY_SYNONYMS.get(folded)
     if target:
-        return q.filter(func.lower(Category.name) == target.lower()).first()
+        return next((c for c in all_cats if _fold_cmp(c.name) == _fold_cmp(target)), None)
     return None
 
 

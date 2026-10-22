@@ -18,6 +18,7 @@ from datetime import datetime
 
 from sqlalchemy import func
 
+from app.agent.i18n import fold_script
 from app.agent.tools.transactions_tools import (
     _get_session,
     delete_transaction,
@@ -31,7 +32,9 @@ from app.models.transaction import Transaction
 _ACTION_NUM = re.compile(r"^(\d+)(?:-(\d+))?$")
 _ACTION_FIX = re.compile(r"^([改删转]?)([A-Z]+)$")
 _ACTION_FILL = re.compile(r"^填([A-Z]+)$")
-_IGNORE_WORDS = frozenset({"忽略", "忽略本次", "不用了"})
+# EN twins (pin 4): ignore/skip the round, all = 全部补记
+_IGNORE_WORDS = frozenset({"忽略", "忽略本次", "不用了", "ignore", "skip"})
+_ALL_RECORD_WORDS = frozenset({"全部补记", "全部", "all"})
 
 
 def _parse_actions(text: str, payload: dict) -> dict:
@@ -51,21 +54,25 @@ def _parse_actions(text: str, payload: dict) -> dict:
     for tok in tokens:
         if not tok:
             continue
-        if tok in _IGNORE_WORDS:
+        # fold for matching only (刪B→删B, 補→补): bad-token errors echo the
+        # user's ORIGINAL spelling. Word sets compare case-insensitively; the
+        # letter-keyed regexes keep case (改A/删B/填C keys are uppercase).
+        cmp = fold_script(tok)
+        if cmp.lower() in _IGNORE_WORDS:
             ignore = True
-        elif tok in ("全部补记", "全部"):
+        elif cmp.lower() in _ALL_RECORD_WORDS:
             missing.update(range(1, total + 1))
-        elif m := _ACTION_NUM.match(tok):
+        elif m := _ACTION_NUM.match(cmp):
             a, b = int(m.group(1)), int(m.group(2) or m.group(1))
             if 1 <= a <= b <= total:
                 missing.update(range(a, b + 1))
             else:
                 bad.append(tok)
-        elif m := _ACTION_FIX.match(tok):
+        elif m := _ACTION_FIX.match(cmp):
             # bare letter (no verb prefix) resolves to the item's suggested
             # verb at execution — the report already prints 改A/删B/转C
             fixes[m.group(2)] = m.group(1) or ""
-        elif m := _ACTION_FILL.match(tok):
+        elif m := _ACTION_FILL.match(cmp):
             fills.add(m.group(1))
         else:
             bad.append(tok)

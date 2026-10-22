@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -77,11 +77,26 @@ class UserProfileOut(BaseModel):
     updated_at: Optional[datetime] = None
 
 
+def _reply_lang(accept_language: Optional[str]) -> str:
+    """Accept-Language header → reply language (pin 1, I18N_DESIGN.md):
+    en* → "en"; zh*, absent, or anything else → "zh" (today's behavior).
+    One language per turn, from the header — never persisted, never sniffed
+    from the message text."""
+    first = (accept_language or "").split(",")[0].strip().lower()
+    return "en" if first.startswith("en") else "zh"
+
+
 @router.post("/chat", response_model=ChatResponse)
-async def agent_chat(payload: ChatRequest, user: User = Depends(get_current_user)):
+async def agent_chat(
+    payload: ChatRequest,
+    user: User = Depends(get_current_user),
+    accept_language: Optional[str] = Header(default=None),
+):
     """
     Send a text message to the ledger assistant agent.
     Identity comes from the Bearer token — the payload user_id is ignored.
+    The frontend's Accept-Language (zh|en, sent on every request) picks the
+    reply language.
     Returns a text reply + intent metadata.
     """
     result = await agent_runtime.chat(
@@ -91,6 +106,7 @@ async def agent_chat(payload: ChatRequest, user: User = Depends(get_current_user
         image_path=payload.image_path,
         file_path=payload.file_path,
         tz_offset=payload.tz_offset,
+        reply_lang=_reply_lang(accept_language),
     )
     return ChatResponse(**result)
 

@@ -14,6 +14,7 @@ from app.agent.graphs.resolvers import (
     _resolve_account,
     _resolve_category,
 )
+from app.agent.i18n import LIST_SEP, lang_of, tr
 from app.agent.graphs.utils import _parse_txn_date, merge_resume_fields
 from app.agent.graphs.nodes.txn_flows import (
     _SIDE_FLOW_MARKERS,
@@ -61,14 +62,14 @@ from app.services.suggestions import (
 )
 
 
-def _dup_warning(tx: Transaction, uid) -> str:
+def _dup_warning(tx: Transaction, uid, lang: str = "zh") -> str:
     """Double-send warning for a just-recorded txn. The record has already
     succeeded — a check failure must stay silent, never eat the reply."""
     try:
         r = json.loads(find_duplicates_tool.invoke({"tx_id": tx.id, "user_id": uid}))
         dups = r.get("duplicates") or []
         if dups:
-            return f"\n⚠️ 与交易 #{dups[0]['tx_id']} 疑似重复发送（若确为两笔请忽略）"
+            return tr(lang, "txn.dup_warning", tx_id=dups[0]["tx_id"])
     except Exception:
         return ""
     return ""
@@ -89,6 +90,7 @@ def _account_options(state: LedgerGraphState, data: dict) -> list[dict]:
 
 async def record_transaction_node(state: LedgerGraphState) -> dict:
     """Record a transaction. If missing fields or currency mismatch, trigger HITL."""
+    lang = lang_of(state)
     data = merge_resume_fields(state)
     # a transfer-side menu round keeps its known amount under side_amount —
     # restore it before the missing-amount check can misfire
@@ -120,7 +122,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     )
     if (amount is None or float(amount) <= 0) and not _side_round:
         return {
-            "pending_interrupt_reason": "这笔的金额是多少？",
+            "pending_interrupt_reason": tr(lang, "txn.ask_amount"),
             "intent": "record_transaction",
             "preliminary_data": data,
         }
@@ -153,7 +155,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     account = data.get("account")
     if not account and (data.get("type") or "expense") not in ("refund", "proxy_in"):
         return {
-            "pending_interrupt_reason": "用哪个账户付款？（或直接输入其他账户）",
+            "pending_interrupt_reason": tr(lang, "txn.ask_account"),
             "interrupt_payload": {"options": _account_options(state, data)},
             "intent": "record_transaction",
             "preliminary_data": data,
@@ -161,7 +163,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
 
     if (data.get("type") or "expense") == "transfer" and not data.get("to_account"):
         return {
-            "pending_interrupt_reason": "转入哪个账户？（或直接输入其他账户）",
+            "pending_interrupt_reason": tr(lang, "txn.ask_to_account"),
             "interrupt_payload": {"options": _account_options(state, data)},
             "intent": "record_transaction",
             "preliminary_data": data,
@@ -206,13 +208,13 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         # ledgers — record there instead of the (former) active one
         ledger_id = data.get("ledger_id") or state.get("current_ledger_id")
         if not ledger_id:
-            return {"reply": "你还没有账本。请先创建账本：告诉我名称和货币，例如「创建账本 日常 HKD」"}
+            return {"reply": tr(lang, "txn.no_ledger")}
         state_user_id = state.get("user_id")
         # data["ledger_id"] only ever comes from server-side HITL switches, but
         # scope it anyway: a txn must never land in another user's ledger
         ledger = db.get(Ledger, ledger_id)
         if not ledger or ledger.owner_id != state_user_id:
-            return {"reply": f"账本 #{ledger_id} 不存在或不属于你，请重试或先切换账本。"}
+            return {"reply": tr(lang, "txn.ledger_not_found", ledger_id=ledger_id)}
 
         refund_original = None
         if tx_type == "refund":
@@ -256,7 +258,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         else:
             account, acc_reason = _resolve_account(db, acc_name, state_user_id)
             if account is None:
-                return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason)}
+                return {"reply": _account_clarify_text(db, acc_name, state_user_id, acc_reason, lang=lang)}
 
         to_account = None
         to_amount_val: Decimal | None = None
@@ -266,7 +268,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             to_name = data.get("to_account")
             to_account, to_reason = _resolve_account(db, to_name, state_user_id)
             if to_account is None:
-                return {"reply": _account_clarify_text(db, to_name, state_user_id, to_reason, role="转入")}
+                return {"reply": _account_clarify_text(db, to_name, state_user_id, to_reason, role="转入", lang=lang)}
             if to_account.id == account.id:
                 return {"reply": "转出和转入不能是同一个账户，请换一个转入账户。"}
             from_cur = (account.default_currency or settings.BASE_CURRENCY).upper()
@@ -310,8 +312,8 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 )
             if strong_suggestion(ranked):
                 cat = db.get(Category, ranked[0][0])
-                why = f"分类「{cat_name}」未匹配到，" if cat_name else ""
-                cat_warning = f"\n{why}按历史记为「{cat.name}」（如不对，回复分类名即可修正）"
+                why = tr(lang, "txn.cat_miss_prefix", cat_name=cat_name) if cat_name else ""
+                cat_warning = tr(lang, "txn.cat_from_history", prefix=why, category=cat.name)
             elif cat_name:
                 avail = [name for _id, name, _c in ranked]
                 avail += [
@@ -322,8 +324,13 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     .all()
                     if c.name not in avail
                 ][:10]
-                avail_line = "、".join(avail) if avail else "（无）"
-                cat_warning = f"\n⚠️ 分类「{cat_name}」未匹配到，已记为「未分类」。可用分类：{avail_line}（回复分类名即可修正）"
+                avail_line = (
+                    LIST_SEP[lang].join(avail) if avail else tr(lang, "txn.none_label")
+                )
+                cat_warning = tr(
+                    lang, "txn.cat_fallback",
+                    cat_name=cat_name, uncat=tr(lang, "txn.uncategorized"), avail=avail_line,
+                )
 
         if tx_type == "refund":
             # refunds file under the ORIGINAL's category as of now — stats net
@@ -354,7 +361,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         try:
             computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate, on_date)
         except RateFetchError as exc:
-            return {"reply": f"❌ {exc} 这笔没有记录。可带上汇率重发（如「汇率 7.8」）。",
+            return {"reply": tr(lang, "txn.rate_fetch_failed", error=exc),
                     "intent": "record_transaction"}
 
         if refund_original is not None:
@@ -443,13 +450,14 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             reply = f"✅ 已记录代购垫付 {amt} {cur} · {cat.name if cat else '未分类'}"
             reply += "\n⏳ 回款时说「他把代购的钱转我了」，差价会自动计入「代购收入」"
         else:
-            reply = f"✅ 已记录 {tx_type} · {cat.name if cat else '未分类'} · {amt} {cur}"
+            cat_label = cat.name if cat else tr(lang, "txn.uncategorized")
+            reply = tr(lang, "txn.recorded", type=tx_type, category=cat_label, amount=amt, currency=cur)
         if data.get("ledger_id") and data.get("ledger_id") != state.get("current_ledger_id"):
             switched = next((l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None)
             if switched:
-                reply += f"\n🔀 已切换到账本「{switched['name']}」（{switched['currency']}），之后的记账也在这本"
+                reply += tr(lang, "txn.ledger_switched", name=switched["name"], currency=switched["currency"])
         if txn_dt is not None and txn_dt.date() < datetime.utcnow().date():
-            reply += f"\n📅 交易日期 {txn_dt.strftime('%Y-%m-%d')}"
+            reply += tr(lang, "txn.backdate", date=txn_dt.strftime("%Y-%m-%d"))
         if to_account is not None:
             reply += f"\n{account.name} → {to_account.name}"
             if to_amount_val is not None:
@@ -461,15 +469,15 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         else:
             # Echo the resolved account — especially important when the name
             # was typo-matched, so the user can catch a wrong resolution.
-            reply += f"\n💳 {account.name}"
+            reply += tr(lang, "txn.echo_account", account=account.name)
         if cur != ledger_currency:
-            reply += f" (≈ {base_amount} {ledger_currency})"
+            reply += tr(lang, "txn.approx_base", amount=base_amount, currency=ledger_currency)
         reply += f"\n#ID{tx.id}"
         reply += cat_warning
         if refund_original is None and proxy_advance is None:
             # the original expense would false-positive as a near-duplicate;
             # a proxy_in shares merchant/title with its advance by nature
-            reply += _dup_warning(tx, state.get("user_id"))
+            reply += _dup_warning(tx, state.get("user_id"), lang)
         # A mismatch-flow ledger switch moved the active ledger — propagate
         # the new one into the graph state so the runtime response (and the
         # frontend's cached active ledger) follows.
@@ -489,7 +497,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         return result
     except Exception as e:
         db.rollback()
-        return {"reply": f"记账失败: {e}"}
+        return {"reply": tr(lang, "txn.record_failed", error=e)}
     finally:
         db.close()
 

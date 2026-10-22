@@ -12,6 +12,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 
 from app.agent.graphs.utils import _parse_txn_date
+from app.agent.i18n import fold_script, lang_of, tr
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account
@@ -31,6 +32,11 @@ from app.services.refunds import (
     resolve_refund_original,
     search_refund_candidates,
 )
+
+# EN side attribution words for the cross-currency transfer menu (pin 4) —
+# word-boundary anchored: a bare substring "in" would match "continue" etc.
+_EN_EXPENSE_RE = re.compile(r"\b(?:expense|spent|debit|outgoing|paid\s+from)\b", re.IGNORECASE)
+_EN_INCOME_RE = re.compile(r"\b(?:income|received|incoming|credit|deposit)\b", re.IGNORECASE)
 
 
 def _user_ledgers(uid) -> list[dict]:
@@ -72,8 +78,10 @@ def _switch_active_ledger(uid, target: dict) -> None:
 def _ledger_options(state: LedgerGraphState, ledgers: list[dict]) -> list[dict]:
     """Ledger quick options (the current one excluded — switching to it is
     what triggered the question)."""
+    lang = lang_of(state)
     return [
-        {"label": f"{l['name']}（{l['currency']}）", "value": l["name"]}
+        {"label": tr(lang, "txn.ledger_opt_label", name=l["name"], currency=l["currency"]),
+         "value": l["name"]}
         for l in ledgers
         if l["id"] != state.get("current_ledger_id")
     ]
@@ -131,6 +139,7 @@ def _currency_mismatch_flow(
     # Objective comparison only — never trust a classifier flag here: a
     # resume round used to skip this block and record straight into the
     # current ledger.
+    lang = lang_of(state)
     # Transfers defer on their first round: the side/amount questions settle
     # what the currency even is; ledger conversion runs at live rate (≈).
     defer_to_side_ask = (data.get("type") or "expense") == "transfer" and (
@@ -142,17 +151,14 @@ def _currency_mismatch_flow(
         if asked == 0:
             # First ask: want to switch or keep?
             return {
-                "pending_interrupt_reason": (
-                    f"当前账本是 {ledger_currency}，你输入了 {currency}。是要：\n"
-                    f"① 保留 {currency} 记账（给汇率）\n"
-                    f"② 我去查实时汇率给你确认\n"
-                    f"③ 切到其他账本\n"
-                    f"回复 ①/②/③"
+                "pending_interrupt_reason": tr(
+                    lang, "mismatch.menu",
+                    ledger_currency=ledger_currency, currency=currency,
                 ),
                 "interrupt_payload": {"options": [
-                    {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
-                    {"label": "② 查实时汇率确认", "value": "2"},
-                    {"label": "③ 切到其他账本", "value": "3"},
+                    {"label": tr(lang, "mismatch.opt_keep", currency=currency), "value": "1"},
+                    {"label": tr(lang, "mismatch.opt_rate"), "value": "2"},
+                    {"label": tr(lang, "mismatch.opt_switch"), "value": "3"},
                 ]},
                 "intent": "record_transaction",
                 "preliminary_data": data,
@@ -167,9 +173,15 @@ def _currency_mismatch_flow(
             target = _find_ledger(user_answer, state.get("user_id"))
             if target is None:
                 ledgers = _user_ledgers(state.get("user_id"))
-                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers)
+                lines = "\n".join(
+                    tr(lang, "txn.ledger_line", name=l["name"], currency=l["currency"])
+                    for l in ledgers
+                )
                 return {
-                    "pending_interrupt_reason": f"没找到账本「{user_answer}」。切到哪本？\n{lines}\n回复账本名即可。",
+                    "pending_interrupt_reason": tr(
+                        lang, "mismatch.ledger_not_found",
+                        user_answer=user_answer, lines=lines,
+                    ),
                     "interrupt_payload": {"options": _ledger_options(state, ledgers)},
                     "intent": "record_transaction",
                     "preliminary_data": data,
@@ -186,15 +198,18 @@ def _currency_mismatch_flow(
                 data["foreign_currency"] = currency
                 data["foreign_currency_rate"] = rate
             except ValueError:
-                return {"pending_interrupt_reason": "请输入有效数字作为汇率：", "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}, ledger_currency
+                return {"pending_interrupt_reason": tr(lang, "mismatch.rate_invalid"), "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}, ledger_currency
         elif data.get("user_choice") == "agent_rate":
-            if user_answer.lower() not in ("yes", "y", "是", "确认", "ok"):
-                return {"reply": "已取消该笔记账。"}, ledger_currency
+            if fold_script(user_answer).lower() not in ("yes", "y", "是", "确认", "ok", "confirm"):
+                return {"reply": tr(lang, "mismatch.cancelled")}, ledger_currency
         else:
             # menu-answer round (no user_choice yet)
             if user_answer in ("1", "①"):
                 return {
-                    "pending_interrupt_reason": f"请输入 {currency}→{ledger_currency} 的汇率：",
+                    "pending_interrupt_reason": tr(
+                        lang, "mismatch.ask_rate",
+                        currency=currency, ledger_currency=ledger_currency,
+                    ),
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "user_choice": "user_rate"},
                     "asked_count": 2,
@@ -216,24 +231,29 @@ def _currency_mismatch_flow(
                     rate = get_rate(currency, ledger_currency)
                     if rate is not None:
                         return {
-                            "pending_interrupt_reason": (
-                                f"{on_date} 当日汇率不可用，今日 {currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？或回复 ① 手动给汇率 (yes/no)"
+                            "pending_interrupt_reason": tr(
+                                lang, "mismatch.rate_confirm_today",
+                                on_date=on_date, currency=currency,
+                                ledger_currency=ledger_currency, rate=rate,
                             ),
                             "interrupt_payload": {"options": [
-                                {"label": "确认入账", "value": "yes"},
-                                {"label": "取消", "value": "no"},
+                                {"label": tr(lang, "mismatch.opt_confirm"), "value": "yes"},
+                                {"label": tr(lang, "mismatch.opt_cancel"), "value": "no"},
                             ]},
                             "intent": "record_transaction",
                             "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
                             "asked_count": 2,
                         }, ledger_currency
                 if rate is None:
-                    return {"reply": f"无法获取 {currency}→{ledger_currency} 汇率", "intent": "record_transaction"}, ledger_currency
+                    return {"reply": tr(lang, "mismatch.rate_unavailable", currency=currency, ledger_currency=ledger_currency), "intent": "record_transaction"}, ledger_currency
                 return {
-                    "pending_interrupt_reason": f"{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
+                    "pending_interrupt_reason": tr(
+                        lang, "mismatch.rate_confirm",
+                        currency=currency, ledger_currency=ledger_currency, rate=rate,
+                    ),
                     "interrupt_payload": {"options": [
-                        {"label": "确认入账", "value": "yes"},
-                        {"label": "取消", "value": "no"},
+                        {"label": tr(lang, "mismatch.opt_confirm"), "value": "yes"},
+                        {"label": tr(lang, "mismatch.opt_cancel"), "value": "no"},
                     ]},
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "exchange_rate": rate, "foreign_currency": currency, "foreign_currency_rate": rate, "user_choice": "agent_rate"},
@@ -241,9 +261,12 @@ def _currency_mismatch_flow(
                 }, ledger_currency
             elif user_answer in ("3", "③"):
                 ledgers = _user_ledgers(state.get("user_id"))
-                lines = "\n".join(f"· {l['name']}（{l['currency']}）" for l in ledgers) or "·（无其他账本）"
+                lines = "\n".join(
+                    tr(lang, "txn.ledger_line", name=l["name"], currency=l["currency"])
+                    for l in ledgers
+                ) or tr(lang, "txn.no_other_ledgers")
                 return {
-                    "pending_interrupt_reason": f"切到哪本账本？切好后这笔会自动记入该账本：\n{lines}\n回复账本名即可。",
+                    "pending_interrupt_reason": tr(lang, "mismatch.ask_ledger", lines=lines),
                     "interrupt_payload": {"options": _ledger_options(state, ledgers)},
                     "intent": "record_transaction",
                     "preliminary_data": {**data, "user_choice": "switch_ledger"},
@@ -253,11 +276,11 @@ def _currency_mismatch_flow(
                 # unrecognized answer with no new info — re-ask the menu
                 # instead of silently recording
                 return {
-                    "pending_interrupt_reason": f"请回复 ①/②/③：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本",
+                    "pending_interrupt_reason": tr(lang, "mismatch.menu_reask", currency=currency),
                     "interrupt_payload": {"options": [
-                        {"label": f"① 保留 {currency}（给汇率）", "value": "1"},
-                        {"label": "② 查实时汇率确认", "value": "2"},
-                        {"label": "③ 切到其他账本", "value": "3"},
+                        {"label": tr(lang, "mismatch.opt_keep", currency=currency), "value": "1"},
+                        {"label": tr(lang, "mismatch.opt_rate"), "value": "2"},
+                        {"label": tr(lang, "mismatch.opt_switch"), "value": "3"},
                     ]},
                     "intent": "record_transaction",
                     "preliminary_data": data,
@@ -338,6 +361,7 @@ def _transfer_sides_flow(
             f"请用 {from_cur} 金额重发，例如「{account.name}转{to_account.name} 5000 {from_cur}」。"
         )}, amt, cur
     if dest_cur != from_cur:
+        folded_answer = fold_script(user_answer)
         if (
             data.get("to_amount") is None
             and data.get("amount") not in (None, "", 0)
@@ -365,7 +389,8 @@ def _transfer_sides_flow(
                     },
                     "asked_count": 1,
                 }, amt, cur
-            if user_answer in ("1", "①") or "支出" in user_answer or "转出" in user_answer:
+            if (user_answer in ("1", "①") or "支出" in folded_answer
+                    or "转出" in folded_answer or _EN_EXPENSE_RE.search(user_answer)):
                 return {
                     "pending_interrupt_reason": (
                         f"转出 {amt} {from_cur}（{account.name} 扣款）。"
@@ -378,7 +403,8 @@ def _transfer_sides_flow(
                     },
                     "asked_count": 2,
                 }, amt, cur
-            if user_answer in ("2", "②") or "收入" in user_answer or "到账" in user_answer:
+            if (user_answer in ("2", "②") or "收入" in folded_answer
+                    or "到账" in folded_answer or _EN_INCOME_RE.search(user_answer)):
                 return {
                     "pending_interrupt_reason": (
                         f"到账 {amt} {dest_cur}（{to_account.name} 入账）。"

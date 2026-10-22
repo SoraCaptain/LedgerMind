@@ -15,6 +15,11 @@ class LedgerGraphState(TypedDict, total=False):
     # stored as naive UTC. Must be declared here — LangGraph DROPS state keys
     # that are absent from the schema.
     tz_offset: Optional[int]
+    # reply language for THIS turn ("en" | "zh"), normalized from the
+    # Accept-Language header at the router (pin 1, I18N_DESIGN.md). A pending
+    # HITL checkpoint carries it forward so a flow finishes in the language
+    # it started; never persisted on the user.
+    reply_lang: str
 
     # ── user & ledger ──
     user_id: Optional[int]

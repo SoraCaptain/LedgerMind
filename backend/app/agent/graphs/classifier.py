@@ -17,6 +17,7 @@ from app.agent.graphs.extractors import (
     sanitize_date_fields,
 )
 from app.agent.graphs.utils import _compact_answer_separators, _safe_json
+from app.agent.i18n import fold_script
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 
@@ -30,10 +31,13 @@ _PHOTO_FORCED_RECEIPT_INTENTS = (
 )
 
 # Short answers that mean "option N / yes / no" for a pending menu question —
-# never free-form content the classifier should interpret on its own
+# never free-form content the classifier should interpret on its own.
+# Membership is checked on the FOLDED text: 「確認」≡「确认」hits the
+# zero-LLM resume path (pin 6).
 _MENU_ANSWERS = {
     "1", "2", "3", "4", "①", "②", "③", "④",
     "yes", "y", "no", "n", "是", "否", "好", "确认", "取消", "算了", "ok",
+    "confirm", "cancel",
 }
 
 # whole-word answers to import rounds (navigation, confirmations, shortcuts)
@@ -47,7 +51,9 @@ _STATEMENT_ANSWER_WORDS = frozenset({
 })
 # token shapes the import rounds parse deterministically: 序号/区间/N=答案/
 # 改A/删B/填C/补YYYY-MM/bare latin-or-digit words (passwords, card numbers,
-# English account names)
+# English account names). _statement_answer_shaped FOLDS the text before
+# matching, so Traditional input (第N頁/刪B/補2026-03) hits these classes via
+# its folded form — the classes themselves stay simplified-canonical.
 _STATEMENT_ANSWER_TOKEN_RE = re.compile(
     r"^(?:\d+(?:[-－–—~～〜至到]\d+)?(?:[=＝:：].+)?"
     r"|第\d+页"
@@ -55,12 +61,27 @@ _STATEMENT_ANSWER_TOKEN_RE = re.compile(
     r"|[A-Za-z][A-Za-z0-9_-]*|\d+)$")
 
 
+# known multi-word EN phrases meaning the same as whole-word answers (pin 4)
+# — matched on the folded, lowercased whole text BEFORE the all-latin guard
+# (which exists to keep latin prose on the gate path)
+# ("all on this page" is deliberately absent: the action grammar has no page
+# range for it — it would execute as GLOBAL all; it stays on the gate path)
+_STATEMENT_EN_PHRASES = frozenset({
+    "next page", "previous page", "prev page", "first page", "last page",
+    "skip all", "ignore all",
+})
+
+
 def _statement_answer_shaped(text: str) -> bool:
     """Every token matches the import grammar or its whole-word answers —
     the zero-LLM resume bypass may fire. Any prose token fails and the
-    message goes to the pending gate instead."""
+    message goes to the pending gate instead. Folding happens INSIDE this
+    check only — the caller's original text is never rewritten."""
+    text = fold_script((text or "").strip())
+    if text.lower() in _STATEMENT_EN_PHRASES:
+        return True
     toks = [t for t in re.split(r"[\s,，、;；]+",
-                                 _compact_answer_separators(text or "")) if t]
+                                 _compact_answer_separators(text)) if t]
     if not toks:
         return False
     if len(toks) > 1 and all(re.fullmatch(r"[A-Za-z]+", t) for t in toks):
@@ -214,7 +235,7 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     # re-routing them by surface meaning (「3」 after a "③ 切到其他账本"
     # menu → switch_ledger), hijacking and dropping the pending flow.
     if (
-        (state.get("text") or "").strip().lower() in _MENU_ANSWERS
+        fold_script((state.get("text") or "").strip()).lower() in _MENU_ANSWERS
         and (state.get("pending_question") or "").strip()
     ):
         return {
