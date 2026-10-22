@@ -75,6 +75,8 @@ const zh = {
   'type.income': '收入',
   'type.transfer': '转账',
   'type.refund': '退款',
+  'type.proxy_out': '代购垫付',
+  'type.proxy_in': '代购回款',
   'type.adjustment': '调整',
 
   // ── 总览 ──
@@ -125,6 +127,8 @@ const zh = {
   'tx.dayIncome': '收入 {amount}',
   'tx.clickEdit': '点击编辑',
   'tx.openOriginal': '打开原支出',
+  'tx.openProxyAdvance': '打开原垫付',
+  'tx.proxyClosed': '认赔',
   'tx.none': '暂无交易。',
   'tx.converted': '折合 {amount} {currency}',
   'tx.addTitle': '➕ 添加交易',

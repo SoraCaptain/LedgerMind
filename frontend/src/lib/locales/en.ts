@@ -76,6 +76,8 @@ const en: Record<keyof typeof zh, string> = {
   'type.income': 'Income',
   'type.transfer': 'Transfer',
   'type.refund': 'Refund',
+  'type.proxy_out': 'Proxy advance',
+  'type.proxy_in': 'Proxy repayment',
   'type.adjustment': 'Adjustment',
 
   // ── dashboard ──
@@ -126,6 +128,8 @@ const en: Record<keyof typeof zh, string> = {
   'tx.dayIncome': 'Income {amount}',
   'tx.clickEdit': 'Click to edit',
   'tx.openOriginal': 'Open original expense',
+  'tx.openProxyAdvance': 'Open original advance',
+  'tx.proxyClosed': 'Written off',
   'tx.none': 'No transactions.',
   'tx.converted': '≈ {amount} {currency}',
   'tx.addTitle': '➕ Add Transaction',

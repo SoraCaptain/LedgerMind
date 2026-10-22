@@ -42,7 +42,7 @@ export function Dashboard() {
             return (
               <MobileRow
                 left={<><span className="text-xs text-gray-500 mr-1.5">#{id}</span><TypeBadge type={raw} /></>}
-                right={<span className={`font-semibold tabular-nums ${raw === 'expense' ? 'text-red-400' : raw === 'income' ? 'text-green-400' : raw === 'adjustment' ? 'text-amber-400' : raw === 'refund' ? 'text-indigo-300' : 'text-blue-400'}`}>{amount} <span className="text-xs text-gray-500">{currency}</span></span>}
+                right={<span className={`font-semibold tabular-nums ${raw === 'expense' ? 'text-red-400' : raw === 'income' ? 'text-green-400' : raw === 'adjustment' ? 'text-amber-400' : raw === 'refund' ? 'text-indigo-300' : raw === 'proxy_out' ? 'text-teal-300' : raw === 'proxy_in' ? 'text-cyan-300' : 'text-blue-400'}`}>{amount} <span className="text-xs text-gray-500">{currency}</span></span>}
                 sub={<span className="text-gray-500">≈ {base} · {time}</span>}
               />
             );
@@ -86,6 +86,8 @@ const TYPE_LABEL_KEYS: Record<string, TfKey> = {
   transfer: 'type.transfer',
   adjustment: 'type.adjustment',
   refund: 'type.refund',
+  proxy_out: 'type.proxy_out',
+  proxy_in: 'type.proxy_in',
 };
 
 /** Translated label for a txn type enum; unknown values pass through raw. */
@@ -101,6 +103,8 @@ export function TypeBadge({ type }: { type: string }) {
     : type === 'income' ? 'bg-green-500/15 text-green-400'
     : type === 'adjustment' ? 'bg-amber-500/15 text-amber-400'
     : type === 'refund' ? 'bg-indigo-500/15 text-indigo-300'
+    : type === 'proxy_out' ? 'bg-teal-500/15 text-teal-300'
+    : type === 'proxy_in' ? 'bg-cyan-500/15 text-cyan-300'
     : 'bg-blue-500/15 text-blue-400';
   const label = TYPE_LABEL_KEYS[type] ? tr(TYPE_LABEL_KEYS[type]) : type;
   return <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${style}`}>{label}</span>;

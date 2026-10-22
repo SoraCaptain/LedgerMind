@@ -83,9 +83,10 @@ export function Transactions() {
   // Click-a-row edit dialog (title / amount / date)
   const [editing, setEditing] = useState<any | null>(null);
 
-  // a refund row's ↩ chip opens the ORIGINAL expense for editing — the link
-  // target is server-enforced immutable on the refund itself
-  const openRefundOriginal = (e: React.MouseEvent, id: number) => {
+  // a linked row's ↩ chip (refund → original expense, proxy_in → the advance)
+  // opens the linked original for editing — the link target is server-enforced
+  // immutable on the linking row itself
+  const openLinkedOriginal = (e: React.MouseEvent, id: number) => {
     e.stopPropagation();
     api.get(`/transactions/${id}`).then((tx: any) => setEditing(tx)).catch(() => {});
   };
@@ -142,6 +143,8 @@ export function Transactions() {
     { value: 'income', label: tr('type.income') },
     { value: 'transfer', label: tr('type.transfer') },
     { value: 'refund', label: tr('type.refund') },
+    { value: 'proxy_out', label: tr('type.proxy_out') },
+    { value: 'proxy_in', label: tr('type.proxy_in') },
     { value: 'adjustment', label: tr('type.adjustment') },
   ];
   const filterControls = (
@@ -233,7 +236,7 @@ export function Transactions() {
                   </tr>
                   {open && rows.map((t: any) => (
                     <tr key={t.id} className="border-t border-border hover:bg-surface-light/50 cursor-pointer" onClick={() => setEditing(t)} title={tr('tx.clickEdit')}>
-                      <td className="px-3 py-2"><TypeBadge type={t.type} /></td><td className="px-3 py-2 tabular-nums text-right whitespace-nowrap">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right whitespace-nowrap">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300 whitespace-nowrap">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300 truncate">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2 truncate">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300 truncate">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2 truncate">{t.refunded_txn_id != null && <button className="text-indigo-300 hover:text-indigo-200 text-xs mr-1" onClick={(e) => openRefundOriginal(e, t.refunded_txn_id)} title={tr('tx.openOriginal')}>↩ #{t.refunded_txn_id}</button>}{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
+                      <td className="px-3 py-2"><TypeBadge type={t.type} />{t.type === 'proxy_out' && t.proxy_closed && <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-xs font-medium">{tr('tx.proxyClosed')}</span>}</td><td className="px-3 py-2 tabular-nums text-right whitespace-nowrap">{fmtAmount(t.original_amount)}</td><td className="px-3 py-2">{t.currency}</td><td className="px-3 py-2 tabular-nums text-right whitespace-nowrap">{fmtAmount(t.base_amount)}</td><td className="px-3 py-2 tabular-nums text-right text-gray-300 whitespace-nowrap">{fmtRate(t.exchange_rate ?? 1)}</td><td className="px-3 py-2 text-gray-300 truncate">{t.ledger_id == null ? '—' : ledgerMap[t.ledger_id] ?? `#${t.ledger_id}`}</td><td className="px-3 py-2 truncate">{accMap[t.account_id] || t.account_id}{t.type === 'transfer' && t.to_account_id != null && <> → {accMap[t.to_account_id] ?? `#${t.to_account_id}`}</>}</td><td className="px-3 py-2 text-gray-300 truncate">{catMap[t.category_id] || '—'}</td><td className="px-3 py-2 truncate">{t.refunded_txn_id != null && <button className="text-indigo-300 hover:text-indigo-200 text-xs mr-1" onClick={(e) => openLinkedOriginal(e, t.refunded_txn_id)} title={tr('tx.openOriginal')}>↩ #{t.refunded_txn_id}</button>}{t.proxy_txn_id != null && <button className="text-cyan-300 hover:text-cyan-200 text-xs mr-1" onClick={(e) => openLinkedOriginal(e, t.proxy_txn_id)} title={tr('tx.openProxyAdvance')}>↩ #{t.proxy_txn_id}</button>}{t.title || t.merchant || ''}</td><td className="px-3 py-2 text-gray-400 whitespace-nowrap">{fmtTime(t.txn_date ?? t.created_at)}</td><td className="px-3 py-2"><button className="text-red-400 hover:text-red-300 text-xs p-1" onClick={(e) => { e.stopPropagation(); deleteTx.mutate(t.id); }}>🗑</button></td>
                     </tr>
                   ))}
                 </Fragment>
@@ -264,12 +267,14 @@ export function Transactions() {
                   onClick={() => setEditing(t)}
                   left={<>
                     <TypeBadge type={t.type} />
-                    {t.refunded_txn_id != null && <button className="ml-1.5 text-indigo-300 active:text-indigo-200 text-xs" onClick={(e) => openRefundOriginal(e, t.refunded_txn_id)}>↩ #{t.refunded_txn_id}</button>}
+                    {t.type === 'proxy_out' && t.proxy_closed && <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-xs font-medium">{tr('tx.proxyClosed')}</span>}
+                    {t.refunded_txn_id != null && <button className="ml-1.5 text-indigo-300 active:text-indigo-200 text-xs" onClick={(e) => openLinkedOriginal(e, t.refunded_txn_id)}>↩ #{t.refunded_txn_id}</button>}
+                    {t.proxy_txn_id != null && <button className="ml-1.5 text-cyan-300 active:text-cyan-200 text-xs" onClick={(e) => openLinkedOriginal(e, t.proxy_txn_id)}>↩ #{t.proxy_txn_id}</button>}
                     <span className="ml-2 truncate">{t.title || t.merchant || accMap[t.account_id] || '—'}</span>
                   </>}
                   right={
                     <div className="flex items-center gap-2">
-                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : t.type === 'adjustment' ? 'text-amber-400' : t.type === 'refund' ? 'text-indigo-300' : 'text-blue-400'}`}>
+                      <span className={`font-semibold tabular-nums ${t.type === 'expense' ? 'text-red-400' : t.type === 'income' ? 'text-green-400' : t.type === 'adjustment' ? 'text-amber-400' : t.type === 'refund' ? 'text-indigo-300' : t.type === 'proxy_out' ? 'text-teal-300' : t.type === 'proxy_in' ? 'text-cyan-300' : 'text-blue-400'}`}>
                         {fmtAmount(t.original_amount)} <span className="text-xs text-gray-500 font-normal">{t.currency}</span>
                       </span>
                       <button

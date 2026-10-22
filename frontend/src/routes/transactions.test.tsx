@@ -81,6 +81,19 @@ describe('Transactions type filter', () => {
       expect(txUrls().some(u => u.includes('tx_type=refund'))).toBe(true);
     });
   });
+
+  it('offers both proxy types as filter values and sends tx_type=proxy_out', async () => {
+    renderPage();
+    const typeSelect = screen.getAllByLabelText('类型')[0] as HTMLSelectElement;
+    const outOpt = Array.from(typeSelect.options).find(o => o.value === 'proxy_out');
+    const inOpt = Array.from(typeSelect.options).find(o => o.value === 'proxy_in');
+    expect(outOpt?.textContent).toBe('代购垫付');
+    expect(inOpt?.textContent).toBe('代购回款');
+    fireEvent.change(typeSelect, { target: { value: 'proxy_out' } });
+    await waitFor(() => {
+      expect(txUrls().some(u => u.includes('tx_type=proxy_out'))).toBe(true);
+    });
+  });
 });
 
 describe('Refund row rendering', () => {
@@ -138,6 +151,67 @@ describe('Refund row rendering', () => {
     expect(headerText).not.toContain('收入');
     // the refund row itself renders with its original link
     expect(await screen.findByTitle('打开原支出')).toBeTruthy();
+  });
+});
+
+describe('Proxy row rendering', () => {
+  it('shows the ↩ advance link on a proxy_in; clicking fetches the original advance', async () => {
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
+      if (url.startsWith('/transactions/')) {
+        if (url.endsWith('/attachments')) return [];
+        if (url.includes('?')) {
+          return [{
+            id: 51, type: 'proxy_in', proxy_txn_id: 12, original_amount: 105,
+            currency: 'HKD', base_amount: 105, base_currency: 'HKD', account_id: 1,
+            title: '奶茶代购回款', txn_date: '2026-04-10T10:00:00Z', created_at: '2026-04-10T10:00:00Z',
+          }];
+        }
+        return { id: 12, type: 'proxy_out', original_amount: 100, currency: 'HKD', title: '奶茶代购' };
+      }
+      if (url === '/accounts/' || url === '/categories/') return [];
+      if (url === '/ledgers/') return [{ id: 1, name: 'Daily', currency: 'HKD' }];
+      if (url === '/currencies/') return [{ code: 'HKD' }];
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderPage();
+
+    const link = await screen.findByTitle('打开原垫付');
+    expect(link.textContent).toBe('↩ #12');
+    fireEvent.click(link);
+    await waitFor(() => {
+      expect(txUrls().some(u => u.endsWith('/transactions/12'))).toBe(true);
+    });
+    await screen.findByText('编辑交易');
+  });
+
+  it('day summary skips proxy legs: advance + repayment day shows only the real expense; closed advance carries the 认赔 marker', async () => {
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
+      if (url.startsWith('/transactions/') && url.includes('?')) {
+        return [
+          { id: 61, type: 'proxy_out', proxy_closed: true, original_amount: 100, currency: 'HKD', base_amount: 100, base_currency: 'HKD', account_id: 1, title: '球鞋代购', txn_date: '2026-03-05T10:00:00Z', created_at: '2026-03-05T10:00:00Z' },
+          { id: 62, type: 'proxy_in', proxy_txn_id: 61, original_amount: 60, currency: 'HKD', base_amount: 60, base_currency: 'HKD', account_id: 1, title: '球鞋代购回款', txn_date: '2026-03-05T12:00:00Z', created_at: '2026-03-05T12:00:00Z' },
+          { id: 63, type: 'expense', original_amount: 50, currency: 'HKD', base_amount: 50, base_currency: 'HKD', account_id: 1, title: '午餐', txn_date: '2026-03-05T13:00:00Z', created_at: '2026-03-05T13:00:00Z' },
+        ];
+      }
+      if (url.startsWith('/transactions/')) return { id: 61, type: 'proxy_out' };
+      if (url === '/accounts/' || url === '/categories/') return [];
+      if (url === '/ledgers/') return [{ id: 1, name: 'Daily', currency: 'HKD' }];
+      if (url === '/currencies/') return [{ code: 'HKD' }];
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderPage();
+
+    const header = (await screen.findAllByText(/2026-03-05/))[0];
+    const headerText = header.closest('tr')?.textContent ?? header.textContent ?? '';
+    // daySummary counts gross income/expense rows only — proxy legs are gross-
+    // excluded types (their surplus/shortfall are derived stats, not rows)
+    expect(headerText).toContain('支出 50.00');
+    expect(headerText).not.toContain('收入');
+    // the closed (认赔) advance carries the write-off marker (desktop only:
+    // this file mocks MobileRow to null, so exactly one instance renders)
+    expect(screen.getAllByText('认赔')).toHaveLength(1);
+    // the repayment row renders its advance link
+    expect(screen.getByTitle('打开原垫付').textContent).toBe('↩ #61');
   });
 });
 

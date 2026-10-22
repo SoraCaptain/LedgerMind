@@ -98,4 +98,29 @@ describe('Dashboard recent transactions', () => {
     expect(await screen.findAllByText('支出')).toHaveLength(2);
     expect(screen.queryByText('expense')).toBeNull();
   });
+
+  it('renders proxy types translated on both desktop cell and mobile badge', async () => {
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
+      if (url.startsWith('/transactions/')) {
+        return [
+          { id: 8, type: 'proxy_out', original_amount: 100, currency: 'HKD', base_amount: 100, base_currency: 'HKD', txn_date: '2026-10-14T02:00:00' },
+          { id: 9, type: 'proxy_in', original_amount: 105, currency: 'HKD', base_amount: 105, base_currency: 'HKD', txn_date: '2026-10-15T02:00:00' },
+        ];
+      }
+      if (url === '/reports/balance') return [];
+      if (url === '/metrics/jetson') return {};
+      if (url === '/reports/summary') return { groups: [] };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <Dashboard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findAllByText('代购垫付')).toHaveLength(2);
+    expect(screen.getAllByText('代购回款')).toHaveLength(2);
+    expect(screen.queryByText('proxy_out')).toBeNull();
+    expect(screen.queryByText('proxy_in')).toBeNull();
+  });
 });
