@@ -100,6 +100,14 @@ ZH: dict[str, str] = {
     "acct.not_found": "未找到{label}「{name}」。{hint_line}可用账户：{acc_list}（可发送「新建账户 {name}」创建）",
     "acct.hint": "你是不是指：{hints}？请用完整名称重试。",
     "acct.more": " …还有{n}个",
+    # ── analyst terminal replies (analyst.py — the free-text node, pin 3) ──
+    "analyst.stall": "分析没有新进展（同样的工具调用重复了），请把问题拆得更具体一些，或换个问法。",
+    "analyst.cap": "分析轮次已达上限，请把问题拆得更具体一些（例如先问某个月、某个分类）。",
+    "analyst.refuse_ungrounded": (
+        "这次分析没有取到数据（没有调用任何数据工具），为避免给出编造的数字，不能汇报统计结果；"
+        "请把问题拆得更具体一些，或换个问法再试。"
+    ),
+    "analyst.no_result": "（分析无结果，请换个问法）",
 }
 
 EN: dict[str, str] = {
@@ -170,6 +178,14 @@ EN: dict[str, str] = {
     "acct.not_found": "{label} \"{name}\" not found. {hint_line}Available accounts: {acc_list} (send \"新建账户 {name}\" to create it)",
     "acct.hint": "Did you mean: {hints}? Please retry with the full name. ",
     "acct.more": " …and {n} more",
+    # ── analyst terminal replies (analyst.py — the free-text node, pin 3) ──
+    "analyst.stall": "The analysis stalled (the same tool calls kept repeating) — try a more specific question, or rephrase.",
+    "analyst.cap": "The analysis hit its tool-round cap — try a more specific question (e.g. one month, one category first).",
+    "analyst.refuse_ungrounded": (
+        "No data tools were called for this analysis, so no statistics can be reported without fabricating "
+        "numbers — try a more specific question, or rephrase and retry."
+    ),
+    "analyst.no_result": "(no analysis result — try rephrasing)",
 }
 
 

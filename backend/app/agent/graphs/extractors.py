@@ -314,6 +314,7 @@ _MANAGE_DISPATCH_PROMPT = """你是管理操作分发模块。用户消息属于
 - query_ledger_currency 问账本用什么货币；add_currency 添加货币支持；exchange_rate_query 查汇率
 - merge_accounts=合并账户（把A的都记到B/并入/合并到，删A留B）→ source=被删的，target=保留的；只是改名/改属性用 update_account
 - manage_categories 的 action=update 是【改】已有分类：「改成/改为+类型词」（income/expense/transfer/收入/支出/转账）是改 type，绝不把类型词填进 new_name；只有明确说「改名/改名为/换名/改叫X」才填 new_name；看分类列表 action=list；新建 action=create
+输入可能是繁体中文或英文：按语义匹配操作（create/delete/switch/rename/merge…对应新建/删除/切换/改名/合并，如 switch to the yen ledger→switch_ledger）；名称类字段照抄用户原文，不翻译不改繁简。
 严格输出 JSON：{{"intent":"<操作名>","data":{{...}}}}"""
 
 _BUDGET_DISPATCH_PROMPT = """你是预算操作分发模块。选出具体预算操作并抽取字段。
@@ -323,6 +324,7 @@ _BUDGET_DISPATCH_PROMPT = """你是预算操作分发模块。选出具体预算
 {members}
 区分要点：
 - budget_set=设置/定预算（含分类限额）；budget_advice=建议/规划/推荐预算方案；budget_status=执行情况/还剩多少/超了没
+输入可能是繁体中文或英文（set a budget→budget_set、advice/plan a budget→budget_advice、how much is left→budget_status；this month→本月 YYYYMM）。
 严格输出 JSON：{{"intent":"<操作名>","data":{{...}}}}"""
 
 
@@ -376,7 +378,8 @@ _RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图�
 - currency 仅在用户明确提到货币时填：块/元→CNY，港币/港纸→HKD，日元→JPY，美元→USD，欧元→EUR，英镑→GBP。绝不能从对话历史、账本货币或追问选项里推断——哪怕历史出现过货币，仅当前这条用户消息里出现才算
 - to_amount：跨币种转账且用户明示到账金额时填到账侧数字（如「恒生转招行 58564.45HKD->50000RMB」→ amount=58564.45、currency=HKD、to_amount=50000）；同币种转账或未明示留 null
 - date 是交易【实际发生日期】：相对表述（昨天/前天/上周二/8月3号）换算成绝对日期；今天或未提及填 null
-- 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果"""
+- 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果
+输入可能是繁体中文或英文：日期按语义换算（last Tuesday/2 days ago→绝对日期；「上週二」同上周二）；名称类字段（category/account/title/merchant）照抄用户原文的语言与字形，不翻译不改繁简"""
 
 _QUERY_TX = """你是交易查询参数抽取模块。今天是 {today}。
 对话历史：{history}
@@ -389,7 +392,8 @@ _QUERY_TX = """你是交易查询参数抽取模块。今天是 {today}。
 - limit 默认 10；「最近N笔/前N笔/再来N笔/再看N笔/最X的N笔」→ limit=N（「哪笔/那一笔」→ 1）
 - order：按金额排序时填——「最高/最大/最多/最贵」→ amount_desc，「最低/最少/最小/最便宜」→ amount_asc；未提及留空
 - type：「消费/支出/花销」→ expense，「收入/进账」→ income；未提及填 null
-- 若为对追问的回答：合并此前字段与本条新信息"""
+- 若为对追问的回答：合并此前字段与本条新信息
+输入可能是繁体中文或英文：top 3/biggest/largest→order=amount_desc、cheapest/smallest→amount_asc、last N→limit=N、the 3rd one=第3笔指代；名称照抄原文不翻译"""
 
 _REPORT_SUMMARY = """你是当前时段汇总参数抽取模块。今天是 {today}。
 对话历史：{history}
@@ -399,7 +403,8 @@ _REPORT_SUMMARY = """你是当前时段汇总参数抽取模块。今天是 {tod
 - period：今天→today，本周→week，本月/这个月→month，今年→year，近三个月/最近三个月→3m
 - display_currency：「用X币统计/折算/换成X币看」的展示货币3位码（日元JPY 港币HKD 美元USD 人民币CNY 欧元EUR 英镑GBP）
 - target_ledger：「X账本/账本X」（X为账本名或货币别名）→ 填账本名。注意「用X币统计」是展示货币不是账本
-- 追问（如「换成日元看看」「那日币账本呢」）：period 继承上一轮，只更新用户本轮提及的字段"""
+- 追问（如「换成日元看看」「那日币账本呢」）：period 继承上一轮，只更新用户本轮提及的字段
+输入可能是繁体中文或英文：this month→month、this year→year、in yen/JPY→display_currency=JPY（「換成日元」同）；账本名照抄原文"""
 
 _REPORT_PERIOD = """你是特定时段报表参数抽取模块。今天是 {today}（星期{weekday_cn}）。
 对话历史：{history}
@@ -410,7 +415,8 @@ _REPORT_PERIOD = """你是特定时段报表参数抽取模块。今天是 {toda
 - annual 整年：period=YYYY（「2025年的报告」「去年」）
 - custom 起止区间：必须填 start_date/end_date（YYYY-MM-DD）。「上周」→上周一到周日；「8月20日到9月5日」按今天换算年份；「近/最近N个月/N天/N周/半年」→custom 按今天倒推（如近三个月→两个月前的1号）；模糊词取合理近似（月底≈当月20日，月初≈当月10日）
 - display_currency / target_ledger 规则同汇总报表：「用X币统计」→display_currency；「X账本」→target_ledger；两者可同时填
-- 若为对追问的回答：合并此前字段与本条新信息"""
+- 若为对追问的回答：合并此前字段与本条新信息
+输入可能是繁体中文或英文：last month→上一个月、this August/August statement→最近过去的8月、in USD→display_currency=USD（「上個月」同上月）；账本名照抄原文"""
 
 _UPDATE_DELETE = """你是交易修改/删除参数抽取模块。今天是 {today}。
 对话历史：{history}
@@ -420,7 +426,8 @@ _UPDATE_DELETE = """你是交易修改/删除参数抽取模块。今天是 {tod
 - 「第N笔」「那一笔」指上一条交易列表回复中的第 N 条：从该回复的 #编号 解析出交易 id 填 tx_id
 - 「#12」「交易12」→ tx_id=12
 - updates 只含用户明确要改的字段（title/amount/category/date/account 等），未提及的不填
-- 代购垫付认赔：「剩下的X他不会给了/这笔认赔(关了)/差的部分算我的/当坏账」且指代某笔代购垫付 → updates 填 {{"proxy_closed": true}}；「重开/不认赔/又还了钱」→ {{"proxy_closed": false}}（只能在代购垫付上设，tx_id 指向它）"""
+- 代购垫付认赔：「剩下的X他不会给了/这笔认赔(关了)/差的部分算我的/当坏账」且指代某笔代购垫付 → updates 填 {{"proxy_closed": true}}；「重开/不认赔/又还了钱」→ {{"proxy_closed": false}}（只能在代购垫付上设，tx_id 指向它）
+输入可能是繁体中文或英文：the 3rd one/transaction #12 同样解析为 tx_id（「第3筆」同第3笔）；updates 值照抄用户原文"""
 
 _PROMPTS = {
     "record_transaction": _RECORD,

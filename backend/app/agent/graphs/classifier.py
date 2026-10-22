@@ -106,6 +106,8 @@ budget：预算相关（设置预算/预算建议规划/预算执行情况）
 manage：账户·账本·分类·货币·汇率·账户余额的管理操作——建立、修改、删除、查询、切换账本。「余额改成X/余额加X/调低/账户【余额】少了X」是调余额属此意图；「八达通充了200/花了X」是记账不是管理；「换成X币统计」是报表不是管理
 help：闲聊/无关/无法理解
 
+输入可能是简体中文、繁体中文或英文：按语义判断意图，字形或语言变体不改变判断（如 how much did I spend this month=report_summary、top 3 expenses=query_transactions、create a ledger=create_ledger、确认/yes/OK 均可为对追问的回答）。
+
 省略式追问：用户消息本身信息不全（如「那上周呢」「再来10笔」「第3笔改成餐饮」「饮食呢」）且对话历史里有上一条 assistant 回答时，按对该回答的追问理解并选意图：
 - 同维度换时段/换范围/换币种 → report_summary 或 report_period 或 query_transactions
 - 「第N笔」「那一笔」指上一条交易列表回复的第 N 条 → update_or_delete_transaction
@@ -127,6 +129,7 @@ _PENDING_GATE_PROMPT = """你是追问应答判定模块。系统正在等待用
 - 是（给出追问要的信息、确认、或选项答复）→ answers=true，intent 必须填挂起意图（不得按消息本身重新分类），输出合并后的完整 data（保留此前字段，补入本条新信息；模板为空则 data 为 {{}}）
 - 否（新话题：查询/报告/记账以外的请求，或与追问无关的任何内容）→ answers=false，data 为 {{}}
 常见误判提醒：「先看看花了多少」「帮我查…」「记一笔…」这类完整的新请求不是回答，即使其中出现数字。
+用户回答可能是繁体中文或英文（「確認」=确认、yes=是、the first one=第1个）——语义等价即算回答，不要因字形或语言变体判 answers=false。
 严格 JSON：{{"answers":true,"intent":"","data":{{}}}}"""
 
 

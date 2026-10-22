@@ -17,6 +17,7 @@ import structlog
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent.config import settings as agent_settings
+from app.agent.i18n import fold_script, lang_of, tr
 from app.agent.local_models import get_text_llm
 from app.agent.state import LedgerGraphState
 from app.agent.tools.analysis_tools import READONLY_ANALYSIS_TOOLS
@@ -28,9 +29,11 @@ logger = structlog.get_logger()
 
 # An answer reporting numbers with zero tool calls is fabricated by
 # definition — one corrective round, then refuse if the model doubles down.
+# Reply language follows the system rule regardless of this nudge's script.
 _UNGROUNDED_NUDGE = (
     "系统检查：你上一条回答没有调用任何工具，其中的金额、笔数、日期等数字没有数据来源，不可信。"
     "请用工具获取真实数据后重新回答；如果问题确实不需要数据，请直接说明，不要输出任何数字。"
+    "（回复语言仍按系统提示的语言规则执行。）"
 )
 
 
@@ -38,6 +41,19 @@ def _has_digits(text: str) -> bool:
     return any(ch.isdigit() for ch in text)
 
 _TOOL_MAP = {t.name: t for t in ANALYSIS_TOOLS}
+
+
+def _language_rule(reply_lang: str, user_text: str) -> str:
+    """Free-text reply language for one analyst turn (I18N pin 3): en header
+    → English; zh + Traditional-script message → Traditional (follow the
+    user's script); otherwise Simplified. Traditional detection is
+    compare-only — fold_script never rewrites the user's text."""
+    if reply_lang == "en":
+        return "Reply in English"
+    if fold_script(user_text) != (user_text or ""):
+        return "回答用繁体中文（跟随用户消息的繁体字形）"
+    return "回答用简体中文"
+
 
 ANALYST_SYSTEM = """你是 LedgerMind 记账助手的财务分析师，通过只读分析工具回答用户的分析类问题。今天是 {today}。
 
@@ -47,7 +63,7 @@ ANALYST_SYSTEM = """你是 LedgerMind 记账助手的财务分析师，通过只
 - user_id/ledger_id 由系统自动注入，绝不向用户索要，也绝不自己编造
 - 对比/趋势/预测类问题先调工具拿数据（如 compare_periods、spend_forecast），再下结论
 - 纯算术（AA 均摊、百分比、加总）用 calculator，不要心算
-- 回答用中文，金额保留 2 位小数并带货币码；结论直接、简短，先答案后细节
+- {lang_rule}，金额保留 2 位小数并带货币码；结论直接、简短，先答案后细节
 - 你只能分析，不能记账或修改任何数据；用户要记账时提醒直接说「记 XX 元」
 - 数据不够就直说缺什么，不要猜
 - 明细/列举类问题（「包括哪些」「有哪些消费」「那几笔是什么」）用 list_transactions_tool，每一条都必须来自它的返回；没有匹配就明说没有，绝不编造条目、日期或金额
@@ -104,8 +120,10 @@ async def analyst_node(state: LedgerGraphState) -> dict:
     # (state value exists only while fresh — see SessionMemory)
     ledger_id = (state.get("last_report_ledger") or {}).get("id") or state.get("current_ledger_id")
     llm = get_text_llm(temperature=0).bind_tools(ANALYSIS_TOOLS)
+    lang = lang_of(state)
     system = ANALYST_SYSTEM.format(
         today=datetime.utcnow().strftime("%Y-%m-%d"),
+        lang_rule=_language_rule(lang, state.get("text") or ""),
     )
     messages: list = [
         SystemMessage(content=system),
@@ -148,11 +166,11 @@ async def analyst_node(state: LedgerGraphState) -> dict:
     else:
         terminated = "cap"
     if terminated == "stall":
-        return {"reply": "分析没有新进展（同样的工具调用重复了），请把问题拆得更具体一些，或换个问法。"}
+        return {"reply": tr(lang, "analyst.stall")}
     if terminated == "cap":
-        return {"reply": "分析轮次已达上限，请把问题拆得更具体一些（例如先问某个月、某个分类）。"}
+        return {"reply": tr(lang, "analyst.cap")}
     reply = (getattr(resp, "content", "") or "").strip()
     if nudged and not seen_calls and _has_digits(reply):
         logger.warning("analyst_ungrounded_numbers_refused", user_id=user_id)
-        return {"reply": "这次分析没有取到数据（没有调用任何数据工具），为避免给出编造的数字，不能汇报统计结果；请把问题拆得更具体一些，或换个问法再试。"}
-    return {"reply": reply or "（分析无结果，请换个问法）"}
+        return {"reply": tr(lang, "analyst.refuse_ungrounded")}
+    return {"reply": reply or tr(lang, "analyst.no_result")}

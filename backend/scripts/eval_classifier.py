@@ -48,10 +48,19 @@ def _past_ym(month: int) -> str:
 
 LAST_MONTH_YM = (TODAY.replace(day=1) - timedelta(days=1)).strftime("%Y%m")
 NEXT_MONTH_YM = ((TODAY.replace(day=28) + timedelta(days=5)).replace(day=1)).strftime("%Y%m")
+THIS_MONTH_YM = TODAY.strftime("%Y%m")
 LAST_YEAR = str(TODAY.year - 1)
 RANGE_YEAR = TODAY.year if TODAY.month > 9 else TODAY.year - 1  # "8月20日到9月5日" year
 M3_START = (((TODAY.replace(day=1) - timedelta(days=1)).replace(day=1)
              - timedelta(days=1)).replace(day=1)).isoformat()  # 近三个月窗口起点
+
+
+def _last_weekday(wd: int, weeks_back: int = 0) -> str:
+    """Most recent strictly-past weekday `wd` (Mon=0), optionally N weeks
+    earlier — "last Tuesday" said on a Tuesday means 7 days back, and some
+    speakers mean the previous week's weekday, so both readings stay valid."""
+    back = (TODAY.weekday() - wd - 1) % 7 + 1 + 7 * weeks_back
+    return (TODAY - timedelta(days=back)).isoformat()
 
 
 # ── lenient checkers ────────────────────────────────────────────────
@@ -354,6 +363,28 @@ CASES = [
        fields=[("type", lambda v: v == "annual"), ("period", lambda v: str(v) == LAST_YEAR)]),
     D(id="rename-ledger-2", text="把日币账本改名为日本", intent="update_ledger",
        fields=[("target_name", lambda v: has(v, "日币")), ("new_name", lambda v: has(v, "日本"))]),
+
+    # ── i18n input robustness (I18N_DESIGN.md pin 5): EN + Traditional ──
+    D(id="i18n-en-backdated", text="lunch last Tuesday 45", intent="record_transaction",
+       fields=[("amount", lambda v: num_close(v, 45)),
+               # both "most recent Tuesday" and "Tuesday of last week" are
+               # valid readings of "last Tuesday" — any correct Tuesday passes
+               ("date", lambda v: str(v) in (_last_weekday(1), _last_weekday(1, 1)))]),
+    D(id="i18n-en-summary", text="how much did I spend this month", intent="report_summary",
+       fields=[("period", lambda v: v == "month")]),
+    D(id="i18n-en-top3", text="my 3 biggest expenses", intent="query_transactions",
+       fields=[("order", lambda v: v == "amount_desc"), ("limit", lambda v: num_close(v, 3, 0.5)),
+               ("type", lambda v: v == "expense")]),
+    D(id="i18n-en-create-ledger", text="create a new ledger for my Japan trip in yen",
+       intent="create_ledger",
+       fields=[("currency", lambda v: cur_eq(v, "JPY")), ("name", lambda v: bool(str(v or "").strip()))]),
+    D(id="i18n-en-budget", text="set a budget of 5000 for this month", intent="budget_set",
+       fields=[("total_limit", lambda v: num_close(v, 5000)), ("period", lambda v: str(v) == THIS_MONTH_YM)]),
+    D(id="i18n-trad-record", text="午餐 45 人民幣 支付寶", intent="record_transaction",
+       fields=[("amount", lambda v: num_close(v, 45)), ("currency", lambda v: cur_eq(v, "CNY")),
+               ("account", lambda v: in_set(v, ["支付宝", "支付寶"]))]),
+    D(id="i18n-trad-period", text="上個月的報告", intent="report_period",
+       fields=[("type", lambda v: v == "monthly"), ("period", lambda v: str(v) == LAST_MONTH_YM)]),
 ]
 
 

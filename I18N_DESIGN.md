@@ -1,6 +1,6 @@
 # Agent 回复本地化：English 完整支持 + 繁體输入兼容（设计稿，实施中）
 
-> 状态：已锚定，按 §5 切片推进 —— 切片 1（管道 + record 流 EN 试点）、切片 2（英文答案词 + 繁简折叠进全部确定性解析集与 resolvers 比对层）已落地；守门测试 tests/test_i18n_{parity,record_en,answers}.py + tests/test_script_fold.py。
+> 状态：已锚定，按 §5 切片推进 —— 切片 1（管道 + record 流 EN 试点）、切片 2（英文答案词 + 繁简折叠进全部确定性解析集与 resolvers 比对层）、切片 3（自由文本语言规则 + 输入鲁棒性 prompt 行 + 7 条 i18n-* eval 用例，gate 107/107 intent 0 回退）已落地；守门测试 tests/test_i18n_{parity,record_en,answers,prompts}.py + tests/test_script_fold.py。
 > 动机：英文用户需能流畅走完 agent 全流程；繁體用户的输入（含答案）需被完整理解。
 
 ---
