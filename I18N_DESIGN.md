@@ -59,7 +59,7 @@ Request(Accept-Language) ─→ routers/agent.py 归一化(en|zh)
 ```
 
 - **目录模块** `app/agent/i18n.py`（proposal）：`ZH: dict[str,str]`、`EN: dict[str,str]`，key 命名 `node.flow.slug`（如 `txn.ask_account`, `accounts.confirm_delete`）；`tr(lang,key,**fmt)` = `EN/ZH.get(key).format(**fmt)`，en 缺键回退 zh 并 log warn。
-- **折叠模块** 同文件 `fold_script(text)`：vendored 繁→简映射表，初版覆盖关键词集字符 + 种子实体字符（支付宝/現金/微信…）+ 常用繁简差集字，按需增补；纯函数可测。
+- **折叠模块** 同文件 `fold_script(text)`：vendored 繁→简映射表——OpenCC TSCharacters 全量字符级数据（`i18n_fold_data.py`，`scripts/gen_fold_table.py` 再生成，Apache-2.0；无 opencc 运行时依赖），覆盖完备而非按需增补；纯函数可测。
 - **迁移即搬迁**：迁一个字符串 = 原文逐字进 `ZH` + 同 commit 补 `EN` + 调用点改 `tr()`。zh 用户任何切片时刻零行为变化；未迁字符串对 en 用户暂显中文（增量推进，目录外字符串无 parity 约束）。
 - **prompt 改动**（配合 pin 3/5）：`ANALYST_SYSTEM` 语言行重写；`INTENT_PROMPT`、`_PENDING_GATE_PROMPT`、extractor 模板加输入语言鲁棒性行。注意 `{{}}` 转义。
 
@@ -86,7 +86,7 @@ Request(Accept-Language) ─→ routers/agent.py 归一化(en|zh)
 | 风险 | 缓解 |
 |---|---|
 | 266 处字符串迁移面宽，en 用户中途见中英混杂 | 增量回退 zh 目录值即安全；parity 只锁已迁键 |
-| fold 表覆盖不足（生僻字/用户自建繁体账户名） | 相似度层仍兜底；表按需增补；测试锁住已交付覆盖 |
+| fold 表覆盖不足（生僻字/用户自建繁体账户名） | 已换全量 OpenCC 字符表（生成式，非手维护）；上下文歧义字按 OpenCC 首值，比较型折叠两侧同表无害 |
 | 挂起 HITL 存续期间用户切换 UI 语言 | 恢复轮沿用 pending 起始语言（saved state 粘滞），侧路回复暂为旧语言直至流程结束——header 实践中每请求一致；观察到实际案例再考虑反转 |
 | prompt 改动引发分类回退 | eval 守门（AGENTS.md 规矩），回退不合入 |
 | `.format()` 花括号坑 | 新增 EN 值含 JSON 样例时 `{{}}` 转义；评审点 |
