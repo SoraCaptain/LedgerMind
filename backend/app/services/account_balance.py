@@ -27,6 +27,7 @@ from app.models.balance_adjustment import BalanceAdjustment
 from app.models.category import Category, CategoryType
 from app.models.transaction import Transaction, TransactionType
 from app.services.exchange_rate import get_rate
+from app.services.proxy import proxy_settlement_window
 
 #: Per-user category name used for balance-adjustment txns.
 ADJUSTMENT_CATEGORY_NAME = "调整"
@@ -120,17 +121,11 @@ def record_balance_adjustment(
     }
 
 
-def _converted_to_account_currency(
-    txn: Transaction, account_currency: str, rate_cache: dict[str, Decimal | None]
+def _live_rate(
+    base: str, account_currency: str, rate_cache: dict[str, Decimal | None]
 ) -> Decimal:
-    """Txn amount in ``account_currency``: the recorded side whose currency
-    matches, else ``base_amount`` converted with a live (1h-cached) rate.
-    Raises ``ValueError`` when that rate cannot be fetched."""
-    if txn.currency and txn.currency.upper() == account_currency:
-        return txn.original_amount
-    if txn.base_currency and txn.base_currency.upper() == account_currency:
-        return txn.base_amount
-    base = txn.base_currency.upper()
+    """Live (1h-cached) rate base→account_currency; raises ``ValueError``
+    when it cannot be fetched."""
     if base not in rate_cache:
         fetched = get_rate(base, account_currency)
         rate_cache[base] = Decimal(str(fetched)) if fetched is not None else None
@@ -140,7 +135,34 @@ def _converted_to_account_currency(
             f"Cannot fetch exchange rate {base}→{account_currency} "
             "needed to compute this account's amount"
         )
+    return rate
+
+
+def _converted_to_account_currency(
+    txn: Transaction, account_currency: str, rate_cache: dict[str, Decimal | None]
+) -> Decimal:
+    """Txn amount in ``account_currency``: the recorded side whose currency
+    matches, else ``base_amount`` converted with a live (1h-cached) rate."""
+    if txn.currency and txn.currency.upper() == account_currency:
+        return txn.original_amount
+    if txn.base_currency and txn.base_currency.upper() == account_currency:
+        return txn.base_amount
+    rate = _live_rate(txn.base_currency.upper(), account_currency, rate_cache)
     return (txn.base_amount * rate).quantize(Decimal("0.0001"))
+
+
+def _base_amount_in_account_currency(
+    amount: Decimal, base_currency: str, account_currency: str,
+    rate_cache: dict[str, Decimal | None],
+) -> Decimal:
+    """A derived stats-layer amount (proxy surplus/shortfall — no row of its
+    own, so no original-currency side) denominated in ``base_currency``, in
+    ``account_currency``. Same conversion branch as a txn's base fallback."""
+    if base_currency.upper() == account_currency:
+        return amount
+    return (amount * _live_rate(base_currency.upper(), account_currency, rate_cache)).quantize(
+        Decimal("0.0001")
+    )
 
 
 def transaction_flows(db: Session, account: Account, ledger_id: int | None = None) -> Decimal:
@@ -202,10 +224,13 @@ def account_flow_summary(db: Session, account: Account) -> dict:
     ``base_amount`` would add numerals of different ledger currencies
     together. Membership mirrors the stats口径 (AGENTS.md): income →
     total_income; expense → total_expense; refunds are never income and
-    deduct from total_expense. Transfers and adjustments are not part of
-    these totals; off_book txns are included (account-centric view, like
-    the balance). Raises ``ValueError`` when a needed exchange rate cannot
-    be fetched.
+    deduct from total_expense. Proxy legs' gross never enters either total;
+    the DERIVED settlement does (PROXY_DESIGN §5.3): surplus joins
+    total_income anchored on the crossing repayment leg's account, a closed
+    advance's shortfall joins total_expense anchored on the advance's paying
+    account. Transfers and adjustments are not part of these totals; off_book
+    txns are included (account-centric view, like the balance). Raises
+    ``ValueError`` when a needed exchange rate cannot be fetched.
     """
     account_currency = (account.default_currency or settings.BASE_CURRENCY).upper()
     rate_cache: dict[str, Decimal | None] = {}
@@ -230,6 +255,22 @@ def account_flow_summary(db: Session, account: Account) -> dict:
             total_expense -= amount
         else:
             total_expense += amount
+    # proxy settlement (all-time, every ledger — account-centric like the
+    # loop above): derived values anchor on their own leg's account, so a
+    # repayment landing in another account adds nothing here
+    surplus_rows, shortfall_rows = proxy_settlement_window(
+        db, None, None, None, user_id=account.user_id
+    )
+    for leg, s_k in surplus_rows:
+        if leg.account_id == account.id:
+            total_income += _base_amount_in_account_currency(
+                s_k, leg.base_currency, account_currency, rate_cache
+            )
+    for advance, gap in shortfall_rows:
+        if advance.account_id == account.id:
+            total_expense += _base_amount_in_account_currency(
+                gap, advance.base_currency, account_currency, rate_cache
+            )
     return {
         "currency": account_currency,
         "total_income": total_income.quantize(Decimal("0.01")),

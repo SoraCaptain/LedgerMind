@@ -1,6 +1,6 @@
 # 代购记账设计（proxy）
 
-> 状态：**Slice 1、Slice 2、Slice 3 已实现并测试通过**（Slice 1：迁移 `f2dd8380af53`、后端全量零回归含 tests/test_proxy_txn.py 33 例；Slice 2：agent 全链路——extractor 槽位/触发词、`search_proxy_candidates`+`plan_proxy_settlement`（服务层补齐）、HITL confirm/pick（sticky/钉死/#id 旁路/同币种跳菜单）、lump settlement 计划流（§8 的「确认时可改挂」未实现，接受/取消二元，改挂靠取消后逐笔记）、认赔关闭与预览、agent 报表差价与缺口、eval 四例；测试 54 例，全量 1139 例零回归，eval 100/100 intent 零回退（两次连跑）；Slice 3：前端——TypeBadge 两型（teal/cyan）与筛选项、`↩ #N` 链接（refund 与 proxy 共用 `openLinkedOriginal`）、认赔 chip（amber）、locales 双字典 4 新键（i18n parity 自动守门）、daySummary 跳过两型钉回归（变异验证）；前端 108 例全过，tsc 零错。前端测试基线 104→108）。前门 11 意图集合不变，仅给 update_or_delete 描述加了认赔消歧子句（§8 落点判定：不是新对话类别，是既有意图的措辞消歧）。三个 open question 已拍板（§13 已并入正文）：缺口显式关闭后计支出（§5.1）；差价挂固定类别「代购收入」（§5.5）；类型值用英文（proxy_out / proxy_in）。口径规则（§1、§5）是本设计的契约，不接受隐式偏离。
+> 状态：**全部四个 Slice 已实现并测试通过**（Slice 1：迁移 `f2dd8380af53`、后端全量零回归含 tests/test_proxy_txn.py 33 例；Slice 2：agent 全链路——extractor 槽位/触发词、`search_proxy_candidates`+`plan_proxy_settlement`（服务层补齐）、HITL confirm/pick（sticky/钉死/#id 旁路/同币种跳菜单）、lump settlement 计划流（§8 的「确认时可改挂」未实现，接受/取消二元，改挂靠取消后逐笔记）、认赔关闭与预览、agent 报表差价与缺口、eval 四例；测试 54 例，全量 1139 例零回归，eval 100/100 intent 零回退（两次连跑）；Slice 3：前端——TypeBadge 两型（teal/cyan）与筛选项、`↩ #N` 链接（refund 与 proxy 共用 `openLinkedOriginal`）、认赔 chip（amber）、locales 双字典 4 新键（i18n parity 自动守门）、daySummary 跳过两型钉回归（变异验证）；前端 108 例全过，tsc 零错。前端测试基线 104→108；Slice 4：次级口径——`account_flow_summary` 差价→total_income（锚 crossing 回款腿账户）/缺口→total_expense（锚垫付账户，全时窗、含表外，跨币种走 live rate 同款换算）、月报披露行（代购差价/认赔缺口，非零才出现，差价行标注「代购收入」桶）、`monthly_summary_tool` 新增 proxy_surplus/proxy_shortfall 字段；测试 +8 例（合计 62），全量 1147 例零回归）。前门 11 意图集合不变，仅给 update_or_delete 描述加了认赔消歧子句（§8 落点判定：不是新对话类别，是既有意图的措辞消歧）。三个 open question 已拍板（§13 已并入正文）：缺口显式关闭后计支出（§5.1）；差价挂固定类别「代购收入」（§5.5）；类型值用英文（proxy_out / proxy_in）。口径规则（§1、§5）是本设计的契约，不接受隐式偏离。正本归档于 `design/`。
 > 结构镜像 `design/REFUND_DESIGN.md`（refund 是最近的同构先例：链接式对消 + 统计层净额）。
 
 ## 1. 需求与目标口径
@@ -135,7 +135,7 @@ sₖ = max(0, Cₖ − base(O)) − max(0, Cₖ₋₁ − base(O))    # 每腿�
 | `expense_stats.py::expense_breakdown` | **零改动**：proxy_out 本就不进 expense 维度分组；缺口不进分类分组（它没有分类语义，见 §5.5） |
 | 预算 / 建议 / 用户画像 / 商户重复检测 | **零改动**：`type == expense` 精确匹配，垫付自动不可见；缺口同理不进预算/习惯口径（认赔是一次性损失，不是消费习惯——与 refund"基线保持毛额排除"同一论证） |
 | `transaction_count` | 主查询按行计数，proxy 腿天然计入；差价/缺口是派生值，不加 count |
-| `account_flow_summary` | 两腿不在 `type.in_([income, expense, refund])` 里 → 自动不进账户毛收支（零改动）；差价/缺口进账户合计 = slice 4（docstring 自称 mirror stats 口径，要补齐但非首批） |
+| `account_flow_summary` | 两腿不在 `type.in_([income, expense, refund])` 里 → 自动不进账户毛收支；差价/缺口进账户合计（slice 4 已实现：差价锚 crossing 回款腿账户入 total_income，缺口锚垫付账户入 total_expense，全时窗、含表外，跨币种 base×live rate 换算） |
 
 ### 5.4 窗口与 off_book 语义
 
@@ -145,7 +145,7 @@ sₖ = max(0, Cₖ − base(O)) − max(0, Cₖ₋₁ − base(O))    # 每腿�
 ### 5.5 收入分组归属：固定类别「代购收入」
 
 - 差价**仍是派生值，不是合成交易行**（统计层加总，mirror refund 不造合成行的哲学）；在收入维度分组/报表呈现时挂进固定类别**「代购收入」**——类别行是 per-user 真实数据（`ensure_proxy_income_category` 懒创建），分组逻辑引用其 id/name，用户可改名/配色，与其他类别在 UI 上一致。
-- 缺口不进分类分组（无分类语义）；月报「代购差价 / 认赔缺口」披露行为 slice 4 增强。
+- 缺口不进分类分组（无分类语义）；月报「代购差价 / 认赔缺口」披露行已实现（slice 4：agent 月报两行仅在非零时出现，差价行标注「代购收入」桶名；`monthly_summary_tool` 以 proxy_surplus/proxy_shortfall 字段披露，供 analyst 归因）。
 
 ## 6. 余额 flows（`account_balance.transaction_flows`）
 
@@ -214,7 +214,8 @@ Alembic additive revision：`proxy_txn_id` nullable FK（带索引）+ `proxy_cl
   done-when："帮朋友垫付了100" 落 proxy_out；"他把代购的钱105转我了" 候选确认带差价预览后落链接的 proxy_in；"他把之前三笔的钱445一起转我了" 出完整分配计划、一次确认落 3 行；"剩下的40他不会给了" 关闭带缺口预览；eval (96+4)/(96+4) 零回退。独立 review 修复：`merge_resume_fields` 跳过空容器（认赔散文确认轮 updates:{} 不再拍掉存量）、`_proxy_pair_net` 跨币种历史腿改 base 口径、trigger №2 统一账本币比较。
 - **Slice 3（前端）**：✅ 已实现（TypeBadge/TYPE_LABEL_KEYS 加两型，proxy_out=teal、proxy_in=cyan；筛选下拉两型透传 tx_type；`openRefundOriginal` 改名 `openLinkedOriginal`，refund 与 proxy_in 的 `↩ #N` 共用，proxy 链接 title=「打开原垫付」；认赔 chip=「认赔」/"Written off" 挂 TypeBadge 旁（desktop+mobile）；locales 新增 type.proxy_out/proxy_in、tx.openProxyAdvance、tx.proxyClosed 四键双字典，parity 测试自动守门；daySummary 零改动（本就只数 income/expense），回归测试钉住且变异验证）。
   done-when（全满足）：TypeBadge/报表文案 zh-en 双语；筛选 tx_type=proxy_out 直达；proxy_in 行 ↩ 点击拉原垫付开编辑弹窗；关闭垫付显认赔标记；daySummary 不数两型。
-- **Slice 4（次级口径，可缓）**：`account_flow_summary` 差价与缺口进账户合计；月报「代购差价 / 认赔缺口」披露行；收入分组挂「代购收入」桶的报表呈现细化。
+- **Slice 4（次级口径）**：✅ 已实现（`account_flow_summary` 差价/缺口进账户合计——锚点各随己腿：差价入 crossing 回款腿账户的 total_income、缺口入垫付账户的 total_expense，全时窗含表外，跨币种派生额按 base×live rate 换算（`_base_amount_in_account_currency`，与既有 `_converted_to_account_currency` 共享 `_live_rate`）；agent 月报（report_period_node）披露行：`💬 代购差价: X（计入收入，类别「代购收入」）` / `⚠️ 认赔缺口: X（计入支出，归属垫付当月）`，仅非零时出现；`monthly_summary_tool` 新增 proxy_surplus/proxy_shortfall JSON 字段供 analyst 归因披露）。
+  done-when：垫100/回105 同账户 → 账户 summary income=5.00；关闭垫100/回60 → 垫付账户 expense=40.00；跨账户锚点各自只计己侧派生值；未关闭缺口不入；TWD base 派生额 ×live rate 入 HKD 账户；月报双零时无披露行；全量 1147 例零回归。
 
 测试布局 mirror refund：`tests/test_proxy_txn.py`（DB 约束 / REST / 统计净额 / agent 流四段）+ eval 四例 + 前端回归。agent 多轮 runtime 测试用自建 session 提交种子（test_refund_txn 的 TestAgentRefund 模式，MEMORY 2026-10-14）。
 

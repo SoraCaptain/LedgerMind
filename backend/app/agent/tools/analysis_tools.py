@@ -169,7 +169,10 @@ def monthly_summary_tool(
 
     Returns:
         JSON {"month", "group_by", "currency", "expense_total", "income_total",
-        "count", "off_book_expense", "groups": [{"name", "amount", "count"}]}.
+        "count", "off_book_expense", "proxy_surplus", "proxy_shortfall",
+        "groups": [{"name", "amount", "count"}]}. proxy_surplus /
+        proxy_shortfall disclose how much of income_total / expense_total is
+        the derived proxy settlement (already included, not additional).
     """
     db = _sess()
     try:
@@ -206,14 +209,18 @@ def monthly_summary_tool(
         off_refunds = refunds_by_original_window(db, start, end, True, ledger_id=ledger_id)
         off_book -= sum(float(t.base_amount) for t in off_refunds)
         surplus_rows, shortfall_rows = proxy_settlement_window(db, start, end, False, ledger_id=ledger_id)
-        inc += sum(float(s) for _leg, s in surplus_rows)
-        exp += sum(float(gap) for _adv, gap in shortfall_rows)
+        proxy_surplus = sum(float(s) for _leg, s in surplus_rows)
+        proxy_shortfall = sum(float(gap) for _adv, gap in shortfall_rows)
+        inc += proxy_surplus
+        exp += proxy_shortfall
         _off_surplus, off_shortfall = proxy_settlement_window(db, start, end, True, ledger_id=ledger_id)
         off_book += sum(float(gap) for _adv, gap in off_shortfall)
         return json.dumps({
             "month": month, "group_by": group_by, "currency": _ledger_currency(db, ledger_id),
             "expense_total": round(exp, 2), "income_total": round(inc, 2),
             "count": cnt, "off_book_expense": round(off_book, 2),
+            "proxy_surplus": round(proxy_surplus, 2),
+            "proxy_shortfall": round(proxy_shortfall, 2),
             "groups": [{"name": n, "amount": round(a, 2), "count": c} for n, a, c in groups],
         }, ensure_ascii=False)
     except Exception as e:

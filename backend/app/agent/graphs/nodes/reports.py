@@ -30,7 +30,7 @@ from app.models.transaction import Transaction, TransactionType
 from app.services.exchange_rate import get_rate
 from app.services.expense_stats import category_display_name
 from app.services.refunds import refunds_by_original_window
-from app.services.proxy import proxy_settlement_window
+from app.services.proxy import PROXY_INCOME_CATEGORY_NAME, proxy_settlement_window
 
 # beyond ±10% vs the monthly average a category counts as "changed"
 INSIGHT_PCT_THRESHOLD = 10.0
@@ -438,8 +438,10 @@ async def report_period_node(state: LedgerGraphState) -> dict:
             db, start_dt, end_dt + timedelta(microseconds=1),
             None if include_off_book else False, ledger_id=led_id,
         )
-        inc += sum(float(s) * fx for _leg, s in surplus_rows)
-        exp += sum(float(gap) * fx for _adv, gap in shortfall_rows)
+        proxy_surplus = sum(float(s) * fx for _leg, s in surplus_rows)
+        proxy_shortfall = sum(float(gap) * fx for _adv, gap in shortfall_rows)
+        inc += proxy_surplus
+        exp += proxy_shortfall
         cnt = len(txs) + len(refunds)
         done({"income": inc, "expense": exp, "net": inc - exp, "count": cnt})
 
@@ -461,9 +463,17 @@ async def report_period_node(state: LedgerGraphState) -> dict:
                  f"💰 收入: {inc:,.2f} {lc}",
                  f"💸 支出: {exp:,.2f} {lc}",
                  f"📈 净额: {inc-exp:+,.2f} {lc}",
-                 f"📝 共 {cnt} 笔",
-                 f"",
-                 f"📂 分类支出："]
+                 f"📝 共 {cnt} 笔"]
+        # disclosure rows (PROXY §5.5): the derived settlement is already
+        # inside the totals above — name it instead of burying it
+        if proxy_surplus:
+            lines.append(
+                f"💬 代购差价: {proxy_surplus:,.2f} {lc}（计入收入，类别「{PROXY_INCOME_CATEGORY_NAME}」）"
+            )
+        if proxy_shortfall:
+            lines.append(f"⚠️ 认赔缺口: {proxy_shortfall:,.2f} {lc}（计入支出，归属垫付当月）")
+        lines += [f"",
+                  f"📂 分类支出："]
         notable: list[tuple[str, float, float]] = []  # (cat, pct, diff) beyond threshold
         for cat, amt in sorted(cat_spending.items(), key=lambda x: -x[1]):
             pct = (amt / exp * 100) if exp > 0 else 0

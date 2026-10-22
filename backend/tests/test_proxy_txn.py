@@ -499,6 +499,115 @@ class TestProxyStatsSettlement:
         assert row["balance"] == 5.0  # −100 advance +105 repayment
 
 
+# ── Slice 4: account summary totals carry the derived settlement ────────────
+
+
+class TestProxyAccountSummary:
+    """GET /accounts/{id}/summary — surplus joins total_income on the
+    crossing leg's account, closed shortfall joins total_expense on the
+    advance's account (PROXY_DESIGN §5.3 slice 4)."""
+
+    def _summary(self, client, account_id) -> dict:
+        r = client.get(f"/api/v1/accounts/{account_id}/summary")
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def test_surplus_joins_income_not_gross(self, db, client):
+        acc = _db_account(db, "ProxySumSurplus")
+        advance = _db_proxy_out(db, acc.id, amount=100)
+        _db_proxy_in(db, acc.id, advance.id, amount=105)
+        assert self._summary(client, acc.id) == {
+            "currency": "CNY", "total_income": "5.00", "total_expense": "0.00",
+        }
+
+    def test_closed_shortfall_joins_expense(self, db, client):
+        acc = _db_account(db, "ProxySumGap")
+        advance = _db_proxy_out(db, acc.id, amount=100, closed=True)
+        _db_proxy_in(db, acc.id, advance.id, amount=60)
+        assert self._summary(client, acc.id) == {
+            "currency": "CNY", "total_income": "0.00", "total_expense": "40.00",
+        }
+
+    def test_unclosed_gap_waits_outside_totals(self, db, client):
+        acc = _db_account(db, "ProxySumWait")
+        advance = _db_proxy_out(db, acc.id, amount=100, closed=False)
+        _db_proxy_in(db, acc.id, advance.id, amount=60)
+        assert self._summary(client, acc.id) == {
+            "currency": "CNY", "total_income": "0.00", "total_expense": "0.00",
+        }
+
+    def test_anchor_follows_each_legs_account(self, db, client):
+        """Surplus anchors on the REPAYMENT's account, shortfall on the
+        ADVANCE's — a pair spanning two accounts lights up each side with
+        its own derived value only."""
+        payer = _db_account(db, "ProxySumPayer")
+        collector = _db_account(db, "ProxySumCollector")
+        # surplus pair: 100 advanced from payer, 105 collected in collector
+        adv1 = _db_proxy_out(db, payer.id, amount=100)
+        _db_proxy_in(db, collector.id, adv1.id, amount=105)
+        # closed shortfall pair: 100 advanced from payer, 60 into collector
+        adv2 = _db_proxy_out(db, payer.id, amount=100, closed=True)
+        _db_proxy_in(db, collector.id, adv2.id, amount=60)
+        assert self._summary(client, payer.id) == {
+            "currency": "CNY", "total_income": "0.00", "total_expense": "40.00",
+        }
+        assert self._summary(client, collector.id) == {
+            "currency": "CNY", "total_income": "5.00", "total_expense": "0.00",
+        }
+
+    def test_off_book_account_includes_derived_values(self, db, client):
+        """Account-centric view: off-book accounts see their derived
+        settlement too (like the balance, no off_book filter)."""
+        acc = _db_account(db, "ProxySumOff", off_book=True)
+        advance = _db_proxy_out(db, acc.id, amount=100)
+        _db_proxy_in(db, acc.id, advance.id, amount=105)
+        assert self._summary(client, acc.id) == {
+            "currency": "CNY", "total_income": "5.00", "total_expense": "0.00",
+        }
+
+    def test_foreign_base_pair_converts_via_live_rate(self, db, client, monkeypatch):
+        from app.services import account_balance
+        from app.models.ledger import Ledger
+        led = Ledger(owner_id=TEST_USER_ID, name="ProxySumTWD", currency="TWD")
+        db.add(led)
+        db.flush()
+        acc = _db_account(db, "ProxySumFX", currency="HKD")
+        surplus_adv = Transaction(
+            type="proxy_out", ledger_id=led.id, user_id=TEST_USER_ID,
+            account_id=acc.id, original_amount=100, currency="TWD",
+            base_amount=100, base_currency="TWD",
+        )
+        db.add(surplus_adv)
+        gap_adv = Transaction(
+            type="proxy_out", ledger_id=led.id, user_id=TEST_USER_ID,
+            account_id=acc.id, original_amount=100, currency="TWD",
+            base_amount=100, base_currency="TWD", proxy_closed=True,
+        )
+        db.add(gap_adv)
+        db.flush()
+        db.add_all([
+            Transaction(
+                type="proxy_in", ledger_id=led.id, user_id=TEST_USER_ID,
+                account_id=acc.id, proxy_txn_id=surplus_adv.id,
+                original_amount=105, currency="TWD",
+                base_amount=105, base_currency="TWD",
+            ),
+            Transaction(
+                type="proxy_in", ledger_id=led.id, user_id=TEST_USER_ID,
+                account_id=acc.id, proxy_txn_id=gap_adv.id,
+                original_amount=60, currency="TWD",
+                base_amount=60, base_currency="TWD",
+            ),
+        ])
+        db.flush()
+        # derived amounts are base-denominated (TWD) — converted like any
+        # cross-currency flow: 5×0.25 income, 40×0.25 expense
+        monkeypatch.setattr(account_balance, "get_rate", lambda frm, to: "0.25")
+        assert self._summary(client, acc.id) == {
+            "currency": "HKD", "total_income": "1.25", "total_expense": "10.00",
+        }
+
+
 # ── Slice 2: lump settlement planner (deterministic, no LLM) ────────────────
 
 
@@ -1281,5 +1390,50 @@ class TestAgentProxyReports:
             reply = (await report_period_node(state))["reply"]
             assert "支出: 40.00 CNY" in reply
             assert "收入: 0.00 CNY" in reply
+            # disclosure rows name the derived settlement (slice 4)
+            assert "代购差价" not in reply  # surplus pair lives in May, not here
+            assert "⚠️ 认赔缺口: 40.00 CNY（计入支出，归属垫付当月）" in reply
+        finally:
+            self._cleanup(acc_id)
+
+    async def test_monthly_tool_disclosure_fields(self):
+        """monthly_summary_tool carries proxy_surplus / proxy_shortfall so
+        the analyst can attribute them inside income_total / expense_total
+        (slice 4 disclosure)."""
+        acc_id, _adv = self._seed_pair("AgentProxyRep4")
+        try:
+            from app.agent.tools.analysis_tools import monthly_summary_tool
+            may = json.loads(monthly_summary_tool.invoke({
+                "user_id": TEST_USER_ID, "ledger_id": 1, "month": "202605"}))
+            assert float(may["proxy_surplus"]) == 5.0
+            assert float(may["proxy_shortfall"]) == 0.0
+            mar = json.loads(monthly_summary_tool.invoke({
+                "user_id": TEST_USER_ID, "ledger_id": 1, "month": "202603"}))
+            assert float(mar["proxy_surplus"]) == 0.0
+            assert float(mar["proxy_shortfall"]) == 0.0  # not closed
+        finally:
+            self._cleanup(acc_id)
+
+    async def test_period_node_disclosure_lines(self):
+        """月报披露行：差价/缺口非零时点名，双零时完全不出现。"""
+        acc_id, _adv = self._seed_pair("AgentProxyRep5")
+        try:
+            from app.agent.graphs.nodes.reports import report_period_node
+            from app.agent.state import LedgerGraphState
+
+            async def _reply(period: str) -> str:
+                state = LedgerGraphState(
+                    text="报告", user_id=TEST_USER_ID, current_ledger_id=1,
+                    current_ledger_currency="CNY", current_ledger_name="TestLedger",
+                    preliminary_data={"type": "monthly", "period": period},
+                )
+                return (await report_period_node(state))["reply"]
+
+            may = await _reply("202605")
+            assert "💬 代购差价: 5.00 CNY（计入收入，类别「代购收入」）" in may
+            assert "认赔缺口" not in may
+            mar = await _reply("202603")  # unclosed advance month: both zero
+            assert "代购差价" not in mar
+            assert "认赔缺口" not in mar
         finally:
             self._cleanup(acc_id)
