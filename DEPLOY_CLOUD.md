@@ -56,6 +56,30 @@ cd ~/gitlocal/LedgerMind
 docker compose exec -T postgres pg_dump -U ledger -d ledgerdb -O -x > ledgerdb.sql
 ```
 
+### 1.1 Local dump / restore round-trip (same machine)
+
+The same pg_dump/psql pair without the migration flags, for snapshotting or
+rebuilding the local dev DB. Local postgres runs as container
+`ledgermind-postgres-1` (from the repo dir, `docker compose exec -T postgres
+…` is equivalent):
+
+```bash
+# export — run from the repo root; ledgerdb.sql there is gitignored,
+# never leaves the machine
+docker exec ledgermind-postgres-1 pg_dump -U ledger -d ledgerdb > ledgerdb.sql
+
+# restore — the target must be EMPTY: restoring over live data spews
+duplicate-object errors. --force (pg13+) also kills the backend's pool
+connections before the drop; restart the local backend afterwards.
+docker exec ledgermind-postgres-1 dropdb --force -U ledger ledgerdb
+docker exec ledgermind-postgres-1 createdb -U ledger ledgerdb
+docker exec -i ledgermind-postgres-1 psql -U ledger -d ledgerdb < ledgerdb.sql
+```
+
+`-O -x` (§1) omits owner/grant statements so a dump can be restored by a
+different user on the server; for a same-user local round-trip both forms
+restore identically.
+
 ## 2. Ship the data to the server
 
 Run on the Jetson. `-e` carries the ssh key; `--chown=999:999` lands the
