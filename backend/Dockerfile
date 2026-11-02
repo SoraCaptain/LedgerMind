@@ -1,9 +1,9 @@
-# ── ARM64-native base image (Jetson Orin compatible) ──────────────────────────
+# ── Base image (official multi-arch) ─────────────────────────────────────────
 FROM python:3.11-slim
 
 # Build-time metadata
 LABEL org.opencontainers.image.title="LedgerMind Backend"
-LABEL org.opencontainers.image.description="FastAPI bookkeeping backend – Jetson Edition"
+LABEL org.opencontainers.image.description="FastAPI bookkeeping backend"
 
 # Security: run as non-root. uid/gid pinned to 999 so cloud bind mounts
 # (./data/attachments, ./data/memory) can be chowned deterministically.
@@ -11,7 +11,7 @@ RUN groupadd -r -g 999 ledger && useradd -r -u 999 -g ledger ledger
 
 WORKDIR /app
 
-# Install system deps needed for psycopg2-binary on ARM64
+# Install system deps needed for psycopg2-binary
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libpq-dev \

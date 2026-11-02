@@ -1,8 +1,8 @@
 # =============================================================================
 # LedgerMind – docker-compose.yml
 #
-# ARM64/v8-compatible services for NVIDIA Jetson Orin
-# All images are official multi-arch builds that include arm64v8.
+# All images are official multi-arch builds — Docker picks the host-native
+# variant (amd64 on the Aliyun ECS, arm64 on Jetson); no platform pins.
 # =============================================================================
 
 # ── Named Volumes ──────────────────────────────────────────────────────────────
@@ -18,11 +18,10 @@ networks:
 services:
 
   # ────────────────────────────────────────────────────────────────────────────
-  # PostgreSQL 15 (official multi-arch image includes arm64v8)
+  # PostgreSQL 15 (official multi-arch image)
   # ────────────────────────────────────────────────────────────────────────────
   postgres:
     image: postgres:15-alpine
-    platform: linux/arm64/v8
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ledger}
@@ -48,7 +47,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    platform: linux/arm64/v8
     restart: unless-stopped
     env_file:
       - .env
@@ -86,7 +84,6 @@ services:
   #
   # nginx:
   #   image: nginx:alpine
-  #   platform: linux/arm64/v8
   #   restart: unless-stopped
   #   ports:
   #     - "8501:80"
@@ -101,7 +98,7 @@ services:
 
   # ────────────────────────────────────────────────────────────────────────────
   # Signal CLI REST API
-  # bbernhard/signal-cli-rest-api has official arm64 builds.
+  # bbernhard/signal-cli-rest-api is multi-arch (amd64 + arm64).
   #
   # First-run setup:
   #   docker compose run --rm signal-cli sh -c \
@@ -111,7 +108,6 @@ services:
   # ────────────────────────────────────────────────────────────────────────────
   signal-cli:
     image: bbernhard/signal-cli-rest-api:latest
-    platform: linux/arm64/v8
     restart: unless-stopped
     environment:
       # normal mode: WEBHOOK_URL + AUTO_RECEIVE_SCHEDULE work together:
