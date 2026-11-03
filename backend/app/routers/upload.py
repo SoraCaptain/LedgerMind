@@ -165,7 +165,7 @@ def get_uploaded_image(filename: str, size: str = Query(default="display"), down
     itself. Falls back to the named file whenever a variant is missing
     (legacy uploads from before compression existed).
     download=1 → Content-Disposition: attachment, so the browser saves the
-    file instead of displaying it (chat lightbox download button).
+    file instead of displaying it (chat doc-attachment chip).
     """
     # reject anything resembling a traversal attempt
     if "/" in filename or "\\" in filename or ".." in filename or filename.startswith("."):

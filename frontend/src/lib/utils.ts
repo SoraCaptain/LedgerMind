@@ -11,6 +11,34 @@ export function fmtAmount(value: unknown): string {
     : String(value ?? '—');
 }
 
+/** Save a same-origin file without leaving the page: an <a download> href
+ *  navigates the webview, stranding the iOS standalone-PWA user on the file
+ *  preview once the save-to-Files sheet is dismissed. */
+export async function saveFile(url: string): Promise<void> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`saveFile ${url}: HTTP ${res.status}`);
+  const blob = await res.blob();
+  const name = url.split('/').pop()?.split('?')[0] || 'download';
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+    } catch (e) {
+      // dismissing the share sheet rejects with AbortError — not a failure
+      if (!(e instanceof Error && e.name === 'AbortError')) throw e;
+    }
+    return;
+  }
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 10_000);
+}
+
 /** Backend stores naive-UTC timestamps; append Z so Date parses them as UTC
  *  and we can render in the browser's local timezone. */
 export function toLocalDate(iso?: string | null): Date | null {

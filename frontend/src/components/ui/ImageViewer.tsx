@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { useT } from '../../lib/i18n';
+import { saveFile } from '../../lib/utils';
 
 /**
  * Full-screen receipt image viewer (chat lightbox).
@@ -20,7 +21,6 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
 
   const sep = url.includes('?') ? '&' : '?';
   const thumbSrc = `${url}${sep}size=thumb`;
-  const downloadSrc = `${url}${sep}download=1`;
 
   const close = () => { onClose(); setFullLoaded(false); };
 
@@ -50,16 +50,14 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
           right: 'calc(env(safe-area-inset-right) + 12px)',
         }}
       >
-        <a
-          href={downloadSrc}
-          download
+        <button
           className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
           aria-label={tr('imgv.download')}
           title={tr('imgv.download')}
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); void saveFile(url).catch(console.error); }}
         >
           <Download className="w-5 h-5" />
-        </a>
+        </button>
         <button
           className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
           aria-label={tr('imgv.close')}
