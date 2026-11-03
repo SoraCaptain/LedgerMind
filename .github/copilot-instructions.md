@@ -1,7 +1,7 @@
 # LedgerMind — Copilot Project Instructions
 
-> **Vibe-Led Multi-Currency Finance System (Jetson Edition)**
-> AI 辅助记账系统，运行于 NVIDIA Jetson Orin (ARM64)。
+> **Vibe-Led Multi-Currency Finance System**
+> AI 辅助记账系统，运行于 x86_64 云主机（Aliyun ECS）。
 > 通过 Signal 消息发送自然语言指令，由本地 LLM 解析意图，自动记录多货币交易，并在 Streamlit 看板查看报表。
 
 ---
@@ -12,7 +12,7 @@ LedgerMind 是一套为个人/小团队设计的自动化记账系统：
 - **输入**：在手机 Signal App 发送自然语言指令（如 `支出 饮食 50 HKD 支付宝`、`本月花了多少钱`）
 - **处理**：本地 LLM（OpenAI 兼容 API）识别意图；FastAPI 执行操作；Frankfurter API 获取汇率，换算为基准货币（**HKD**）
 - **展示**：Streamlit 4 页看板（总览、交易、账户、报表）
-- **硬件**：部署在 NVIDIA Jetson Orin，所有 Docker 镜像使用 `linux/arm64/v8`
+- **硬件**：x86_64 云主机（Aliyun ECS）；所有 Docker 镜像为官方 multi-arch，不锁 `platform`
 
 ---
 
@@ -35,7 +35,7 @@ LedgerMind 是一套为个人/小团队设计的自动化记账系统：
 | 图表 | Plotly | 5.22.0 |
 | 数据处理 | Pandas | 2.2.2 |
 | 数据库 | **PostgreSQL** | 15-alpine（Docker） |
-| Signal 集成 | bbernhard/signal-cli-rest-api | latest（ARM64，v0.98，**normal** 模式） |
+| Signal 集成 | bbernhard/signal-cli-rest-api | latest（multi-arch，v0.98，**normal** 模式） |
 | LLM agent | 本地 OpenAI 兼容 API | `http://10.6.88.13:8002/v1`（httpx 直连，无 openai 包） |
 | 测试 | pytest + pytest-cov | 8.2.0 / 5.0.0 |
 | 硬件监控 | python-jetson-stats (jtop) | 可选，优雅降级 |
@@ -168,7 +168,7 @@ LedgerMind/
 | frontend | ledgermind-frontend (自建) | 8501 | 依赖 backend healthy |
 | signal-cli | bbernhard/signal-cli-rest-api:latest | 8080 | **normal** 模式 + WEBHOOK_URL |
 
-所有服务：`restart: unless-stopped`，`platform: linux/arm64/v8`。
+所有服务：`restart: unless-stopped`；镜像 multi-arch，不锁 `platform`。
 
 ---
 
