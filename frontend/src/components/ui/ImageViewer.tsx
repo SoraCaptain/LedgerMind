@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, X } from 'lucide-react';
 import { useT } from '../../lib/i18n';
 import { saveFile } from '../../lib/utils';
@@ -11,6 +12,12 @@ import { saveFile } from '../../lib/utils';
  * - both image layers fit against the overlay's definite height directly —
  *   an auto-height wrapper breaks the max-height % chain (tall images render
  *   at natural height, top-stuck under the viewport);
+ * - the overlay height is 100dvh: plain inset-0 spans the iOS Safari LAYOUT
+ *   viewport, which sits taller than the visible area while toolbars are
+ *   shown — centered content then reads high;
+ * - the overlay portals to document.body — a transform on any AppShell
+ *   ancestor (keyboard-open shell pinning) hijacks fixed positioning into
+ *   that ancestor's box and leaves the image high after the keyboard lifts.
  * - long-press the image for the native iOS save sheet, or tap 下载;
  * - close/download buttons sit BELOW the status-bar touch dead zone —
  *   top-4 in a viewport-fit=cover standalone PWA lands under the status
@@ -27,9 +34,9 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
 
   const close = () => { onClose(); setFullLoaded(false); };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80"
+      className="fixed inset-0 h-[100dvh] z-50 flex items-center justify-center bg-black/80"
       onClick={() => close()}
     >
       <img
@@ -68,6 +75,7 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
           <X className="w-5 h-5" />
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

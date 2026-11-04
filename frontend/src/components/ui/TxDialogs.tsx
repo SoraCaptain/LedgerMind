@@ -4,6 +4,7 @@ import { TypeBadge } from '../../routes/dashboard';
 import { api, parseApiError } from '../../lib/api';
 import { toLocalDate } from '../../lib/utils';
 import { useT } from '../../lib/i18n';
+import { ImageViewer } from './ImageViewer';
 
 // ── Shared form primitives (used by the add/edit transaction dialogs) ──
 
@@ -201,6 +202,9 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(tx.title || '');
+  // receipt attachment opened in the in-app lightbox — a bare image tab
+  // renders top-left and strands PWA users outside the app
+  const [viewingAtt, setViewingAtt] = useState<string | null>(null);
   const [amount, setAmount] = useState(tx.original_amount != null ? String(tx.original_amount) : '');
   const [dt, setDt] = useState(toDatetimeLocal(tx.txn_date ?? tx.created_at));
   const [merchant, setMerchant] = useState(tx.merchant || '');
@@ -370,6 +374,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
   });
 
   return (
+    <>
     <Modal onClose={() => !saving && onClose()}>
       <div className="flex items-center gap-2 mb-4">
         <Pencil size={18} className="text-blue-400" />
@@ -484,7 +489,7 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
                   src={`/api/v1/attachments/key/${a.storage_key}?size=thumb`}
                   className="w-16 h-16 object-cover rounded border border-border cursor-zoom-in"
                   title={tr('tx.viewFullImage')}
-                  onClick={() => window.open(`/api/v1/attachments/key/${a.storage_key}`, '_blank')}
+                  onClick={() => setViewingAtt(`/api/v1/attachments/key/${a.storage_key}`)}
                 />
                 <button
                   className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white text-xs leading-none shadow"
@@ -519,6 +524,8 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
         </button>
       </div>
     </Modal>
+    {viewingAtt && <ImageViewer url={viewingAtt} onClose={() => setViewingAtt(null)} />}
+    </>
   );
 }
 

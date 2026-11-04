@@ -47,7 +47,13 @@ describe('ImageViewer', () => {
   it('fits both layers against the overlay directly (no auto-height wrapper)', () => {
     render(<ImageViewer url={IMG_URL} onClose={() => {}} />);
     const overlay = screen.getByAltText('').parentElement as HTMLElement;
+    // the overlay ports to document.body — an AppShell ancestor transform
+    // (keyboard pinning) must never become the fixed containing block
+    expect(overlay.parentElement).toBe(document.body);
     expect(overlay.className).toContain('fixed');
+    // 100dvh keeps the overlay on the VISIBLE viewport — inset-0 alone spans
+    // the iOS Safari layout viewport (content reads high when toolbars show)
+    expect(overlay.className).toContain('h-[100dvh]');
     expect(overlay.className).toContain('flex');
     expect(overlay.className).toContain('items-center');
     // the thumb is a direct flex child of the definite-height overlay

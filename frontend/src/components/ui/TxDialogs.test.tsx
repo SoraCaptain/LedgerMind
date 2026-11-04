@@ -398,3 +398,22 @@ describe('AddTxDialog rate block (cross-currency)', () => {
     expect(body.exchange_rate).toBeUndefined();
   });
 });
+
+describe('EditTxDialog receipt attachment viewer', () => {
+  it('opens the in-app lightbox on thumbnail tap — never window.open (bare image tab)', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    (api.get as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
+      if (url === '/currencies/') return [{ code: 'HKD' }, { code: 'USD' }];
+      if (url.includes('/attachments')) return [{ id: 7, storage_key: 'abc123.jpeg' }];
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderDialog();
+    const thumb = await waitFor(() => screen.getByTitle('点击查看原图'));
+    fireEvent.click(thumb);
+    // the shared lightbox mounts (portaled to body)
+    expect(screen.getByAltText('票据大图')).toBeTruthy();
+    expect(screen.getByLabelText('下载图片')).toBeTruthy();
+    expect(openSpy).not.toHaveBeenCalled();
+    openSpy.mockRestore();
+  });
+});
