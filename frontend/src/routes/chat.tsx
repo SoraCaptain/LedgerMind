@@ -1165,7 +1165,7 @@ export function Chat() {
       </div>
       </div>
 
-      {/* Full-size image viewer — click backdrop or image to close */}
+      {/* Full-size image viewer — click backdrop to close (image taps don't) */}
       {viewingImage && (
         <ImageViewer url={viewingImage} onClose={() => setViewingImage(null)} />
       )}

@@ -7,6 +7,9 @@ import { ImageViewer } from './ImageViewer';
  * - progressive load: the cached thumbnail renders instantly, the full-size
  *   original fades in on load (the 175KB original stalls on the tailscale
  *   relay — the viewer must never be blank while it loads);
+ * - both image layers fit against the overlay's definite height directly —
+ *   an auto-height wrapper breaks the max-height % chain (tall images render
+ *   at natural height, top-stuck under the viewport);
  * - close/download buttons sit BELOW the status-bar touch dead zone
  *   (offset by env(safe-area-inset-top)) so they are tappable;
  * - the download button saves via fetch + share-sheet / blob anchor — a
@@ -33,11 +36,39 @@ const stubNavigator = (props: Record<string, unknown>) => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('ImageViewer', () => {
-  it('renders the thumbnail layer immediately (before the full image loads)', () => {
+  it('renders the thumbnail layer immediately, dimmed until the full image loads', () => {
     render(<ImageViewer url={IMG_URL} onClose={() => {}} />);
     const thumb = screen.getByAltText('');
-    expect(thumb).toBeTruthy();
-    expect(getComputedStyle(thumb as HTMLImageElement).visibility).not.toBe('hidden');
+    expect(thumb.classList.contains('opacity-60')).toBe(true);
+    fireEvent.load(screen.getByAltText('票据大图'));
+    expect(thumb.classList.contains('opacity-0')).toBe(true);
+  });
+
+  it('fits both layers against the overlay directly (no auto-height wrapper)', () => {
+    render(<ImageViewer url={IMG_URL} onClose={() => {}} />);
+    const overlay = screen.getByAltText('').parentElement as HTMLElement;
+    expect(overlay.className).toContain('fixed');
+    expect(overlay.className).toContain('flex');
+    expect(overlay.className).toContain('items-center');
+    // the thumb is a direct flex child of the definite-height overlay
+    expect(screen.getByAltText('').className).toContain('max-h-full');
+    const full = screen.getByAltText('票据大图');
+    expect(full.className).toContain('absolute');
+    expect(full.className).toContain('inset-0');
+    // full layer never intercepts clicks — the thumb keeps them
+    expect(full.className).toContain('pointer-events-none');
+  });
+
+  it('tap on the image keeps the viewer open; tap on the backdrop closes it', () => {
+    let closed = false;
+    render(<ImageViewer url={IMG_URL} onClose={() => { closed = true; }} />);
+    fireEvent.click(screen.getByAltText(''));
+    expect(closed).toBe(false);
+    // full layer is pointer-events-none (pinned in the structure test) —
+    // jsdom cannot hit-test that, so only the thumb/backdrop paths run here
+    const overlay = screen.getByAltText('').parentElement as HTMLElement;
+    fireEvent.click(overlay);
+    expect(closed).toBe(true);
   });
 
   it('download button opens the native share sheet with the fetched file (iOS path)', async () => {

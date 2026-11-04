@@ -8,6 +8,9 @@ import { saveFile } from '../../lib/utils';
  *
  * - shows the cached thumbnail instantly; the full-size original (which can
  *   take a while over the tailscale relay) fades in when loaded;
+ * - both image layers fit against the overlay's definite height directly —
+ *   an auto-height wrapper breaks the max-height % chain (tall images render
+ *   at natural height, top-stuck under the viewport);
  * - long-press the image for the native iOS save sheet, or tap 下载;
  * - close/download buttons sit BELOW the status-bar touch dead zone —
  *   top-4 in a viewport-fit=cover standalone PWA lands under the status
@@ -26,23 +29,22 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80"
       onClick={() => close()}
     >
-      <div className="relative max-w-full max-h-full" onClick={(e) => e.stopPropagation()}>
-        <img
-          src={thumbSrc}
-          alt=""
-          className={`max-w-full max-h-full object-contain rounded-lg shadow-2xl ${fullLoaded ? 'invisible' : 'visible opacity-60'}`}
-        />
-        <img
-          src={url}
-          alt={tr('imgv.fullAlt')}
-          className="absolute inset-0 w-full h-full object-contain rounded-lg shadow-2xl"
-          style={{ opacity: fullLoaded ? 1 : 0, transition: 'opacity 300ms ease' }}
-          onLoad={() => setFullLoaded(true)}
-        />
-      </div>
+      <img
+        src={thumbSrc}
+        alt=""
+        className={`max-w-full max-h-full object-contain rounded-lg shadow-2xl ${fullLoaded ? 'opacity-0' : 'opacity-60'}`}
+        onClick={(e) => e.stopPropagation()}
+      />
+      <img
+        src={url}
+        alt={tr('imgv.fullAlt')}
+        className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+        style={{ opacity: fullLoaded ? 1 : 0, transition: 'opacity 300ms ease' }}
+        onLoad={() => setFullLoaded(true)}
+      />
       <div
         className="absolute right-3 flex items-center gap-2"
         style={{
