@@ -14,7 +14,11 @@ import { ImageViewer } from './ImageViewer';
  *   (offset by env(safe-area-inset-top)) so they are tappable;
  * - the download button saves via fetch + share-sheet / blob anchor — a
  *   plain <a download> href navigates the iOS standalone-PWA webview to the
- *   file preview, which has no way back after the save-to-Files sheet.
+ *   file preview, which has no way back after the save-to-Files sheet;
+ * - the full-size original sits inside a full-bleed pointer-events-none
+ *   wrapper so its box hugs the fitted picture: backdrop taps still reach
+ *   the overlay and close, while iOS long-press "存入相册" — which saves
+ *   the img under the finger — targets the original, not the hidden thumb.
  */
 
 const IMG_URL = '/api/v1/upload/abc123.jpeg';
@@ -44,6 +48,26 @@ describe('ImageViewer', () => {
     expect(thumb.classList.contains('opacity-0')).toBe(true);
   });
 
+  it('swaps hit-testing to the full image after load — long-press saves the original, not the thumb', () => {
+    render(<ImageViewer url={IMG_URL} onClose={() => {}} />);
+    const thumb = screen.getByAltText('') as HTMLElement;
+    const full = screen.getByAltText('票据大图') as HTMLElement;
+    const wrap = full.parentElement as HTMLElement;
+    // the full img is picture-sized inside a full-bleed pe-none wrapper —
+    // never a hittable inset-0 layer covering the backdrop. pointer-events
+    // inherits, so the re-enable class on the img itself is load-bearing
+    expect(wrap.classList.contains('pointer-events-none')).toBe(true);
+    expect(full.className).not.toContain('absolute');
+    expect(full.className).toContain('pointer-events-auto');
+    // before load: the thumb is the hittable layer
+    expect(thumb.classList.contains('invisible')).toBe(false);
+    fireEvent.load(full);
+    // after load: the thumb is fully out of hit-testing (opacity-0 alone
+    // still hit-tests), the original takes the long-press / save callout
+    expect(thumb.classList.contains('invisible')).toBe(true);
+    expect(thumb.classList.contains('pointer-events-none')).toBe(true);
+  });
+
   it('fits both layers against the overlay directly (no auto-height wrapper)', () => {
     render(<ImageViewer url={IMG_URL} onClose={() => {}} />);
     const overlay = screen.getByAltText('').parentElement as HTMLElement;
@@ -59,10 +83,13 @@ describe('ImageViewer', () => {
     // the thumb is a direct flex child of the definite-height overlay
     expect(screen.getByAltText('').className).toContain('max-h-full');
     const full = screen.getByAltText('票据大图');
-    expect(full.className).toContain('absolute');
-    expect(full.className).toContain('inset-0');
-    // full layer never intercepts clicks — the thumb keeps them
-    expect(full.className).toContain('pointer-events-none');
+    const wrap = full.parentElement as HTMLElement;
+    // the wrapper is full-bleed with DEFINITE height (inset-0, not the
+    // auto-height wrapper that broke the max-% chain) and never hittable
+    expect(wrap.className).toContain('absolute');
+    expect(wrap.className).toContain('inset-0');
+    expect(wrap.className).toContain('pointer-events-none');
+    expect(full.className).toContain('max-h-full');
   });
 
   it('tap on the image keeps the viewer open; tap on the backdrop closes it', () => {
@@ -70,8 +97,15 @@ describe('ImageViewer', () => {
     render(<ImageViewer url={IMG_URL} onClose={() => { closed = true; }} />);
     fireEvent.click(screen.getByAltText(''));
     expect(closed).toBe(false);
-    // full layer is pointer-events-none (pinned in the structure test) —
-    // jsdom cannot hit-test that, so only the thumb/backdrop paths run here
+    // after load the full image takes the taps — it must also stop
+    // propagation, or tapping the picture would close the viewer; its
+    // wrapper is pe-none, so backdrop taps still reach the overlay
+    // (jsdom cannot hit-test — the picture-sized-box classes are pinned
+    // in the swap test)
+    const full = screen.getByAltText('票据大图');
+    fireEvent.load(full);
+    fireEvent.click(full);
+    expect(closed).toBe(false);
     const overlay = screen.getByAltText('').parentElement as HTMLElement;
     fireEvent.click(overlay);
     expect(closed).toBe(true);

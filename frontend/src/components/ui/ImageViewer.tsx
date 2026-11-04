@@ -18,6 +18,17 @@ import { saveFile } from '../../lib/utils';
  * - the overlay portals to document.body — a transform on any AppShell
  *   ancestor (keyboard-open shell pinning) hijacks fixed positioning into
  *   that ancestor's box and leaves the image high after the keyboard lifts.
+ * - once the full-size image finishes loading, hit-testing swaps: the
+ *   thumb turns invisible + pointer-events-none, and the original takes
+ *   the events. iOS's long-press "save to Photos" saves the <img> under
+ *   the finger — with the original pointer-events-none and the opacity-0
+ *   thumb (opacity never removes hit-testing) still hittable below it,
+ *   every long-press silently saved the 300px thumb;
+ * - the original sits inside a full-bleed pointer-events-none wrapper so
+ *   its box hugs the fitted picture (max-% against the wrapper's definite
+ *   inset-0 height, not an auto-height parent): only the picture rect is
+ *   hittable — backdrop taps reach the overlay and close, picture taps
+ *   don't;
  * - long-press the image for the native iOS save sheet, or tap 下载;
  * - close/download buttons sit BELOW the status-bar touch dead zone —
  *   top-4 in a viewport-fit=cover standalone PWA lands under the status
@@ -42,16 +53,19 @@ export function ImageViewer({ url, onClose }: { url: string; onClose: () => void
       <img
         src={thumbSrc}
         alt=""
-        className={`max-w-full max-h-full object-contain rounded-lg shadow-2xl ${fullLoaded ? 'opacity-0' : 'opacity-60'}`}
+        className={`max-w-full max-h-full object-contain rounded-lg shadow-2xl ${fullLoaded ? 'opacity-0 invisible pointer-events-none' : 'opacity-60'}`}
         onClick={(e) => e.stopPropagation()}
       />
-      <img
-        src={url}
-        alt={tr('imgv.fullAlt')}
-        className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-        style={{ opacity: fullLoaded ? 1 : 0, transition: 'opacity 300ms ease' }}
-        onLoad={() => setFullLoaded(true)}
-      />
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <img
+          src={url}
+          alt={tr('imgv.fullAlt')}
+          className="max-w-full max-h-full object-contain rounded-lg shadow-2xl pointer-events-auto"
+          style={{ opacity: fullLoaded ? 1 : 0, transition: 'opacity 300ms ease' }}
+          onLoad={() => setFullLoaded(true)}
+          onClick={(e) => e.stopPropagation()}
+        />
+      </div>
       <div
         className="absolute right-3 flex items-center gap-2"
         style={{
