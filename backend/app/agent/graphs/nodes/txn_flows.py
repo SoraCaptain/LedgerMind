@@ -7,7 +7,7 @@ currency-evidence helpers they share. The handler nodes
 
 import re
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from fastapi import HTTPException
 
@@ -110,6 +110,46 @@ _CNY_YUAN_RE = re.compile(r"(?<![美港日欧英加澳韩新澳台葡])元")
 # mismatch flow's defer rule
 _SIDE_FLOW_MARKERS = ("transfer_side", "transfer_fill_to", "transfer_fill_from")
 
+_BASE_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+# thousands separators between digits (1,234 / 1 234 — a 3-digit tail) fold
+# away; a leftover comma before 1-2 trailing digits is a decimal comma
+_THOUSANDS_RE = re.compile(r"(?<=\d)[,\s\u00a0](?=\d{3}(?:\.\d+)?(?!\d))")
+_DECIMAL_COMMA_RE = re.compile(r"(?<=\d),(?=\d{1,2}(?!\d))")
+
+
+def _parse_base_amount(text: str) -> Decimal | None:
+    """The ledger-currency amount typed as an answer to the mismatch ④
+    round: the whole text or its first number (tolerates thousands
+    separators, a decimal comma, and a currency suffix like 92人民币),
+    finite and positive; None when nothing parses."""
+    t = (text or "").strip()
+    t = _THOUSANDS_RE.sub("", t).replace("，", "")
+    t = _DECIMAL_COMMA_RE.sub(".", t)
+    candidates = [t]
+    m = _BASE_NUM_RE.search(t)
+    if m is not None:
+        candidates.append(m.group())
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            val = Decimal(cand)
+        except InvalidOperation:
+            continue
+        if val.is_finite() and val > 0:
+            return val
+    return None
+
+
+def _base_amount_round(data: dict, currency: str) -> dict:
+    """Preliminary data for a mismatch ④ round: park the original
+    amount/currency under stash keys — the bare-number answer would
+    otherwise overwrite them via the record extractor's resume merge."""
+    return {
+        **data, "amount": None, "orig_amount": str(data.get("amount")),
+        "orig_currency": currency, "user_choice": "user_base",
+    }
+
 
 def _currency_stated(code: str, text: str) -> bool:
     """The record extractor inherits currency from conversation history and
@@ -129,7 +169,7 @@ def _currency_mismatch_flow(
 ) -> tuple[dict | None, str]:
     """HITL menu when the record's currency differs from the active
     ledger's: ① keep the currency + manual rate / ② live-rate confirm /
-    ③ switch ledger.
+    ③ switch ledger / ④ user-typed base (ledger-currency) amount.
 
     Returns (result, ledger_currency): result is a node-return dict when the
     flow asks, cancels, or cannot fetch a rate, else None — record proceeds
@@ -159,6 +199,7 @@ def _currency_mismatch_flow(
                     {"label": tr(lang, "mismatch.opt_keep", currency=currency), "value": "1"},
                     {"label": tr(lang, "mismatch.opt_rate"), "value": "2"},
                     {"label": tr(lang, "mismatch.opt_switch"), "value": "3"},
+                    {"label": tr(lang, "mismatch.opt_base", ledger_currency=ledger_currency), "value": "4"},
                 ]},
                 "intent": "record_transaction",
                 "preliminary_data": data,
@@ -199,6 +240,17 @@ def _currency_mismatch_flow(
                 data["foreign_currency_rate"] = rate
             except ValueError:
                 return {"pending_interrupt_reason": tr(lang, "mismatch.rate_invalid"), "intent": "record_transaction", "preliminary_data": data, "asked_count": 2}, ledger_currency
+        elif data.get("user_choice") == "user_base":
+            base = _parse_base_amount(user_answer)
+            if base is None:
+                return {
+                    "pending_interrupt_reason": tr(lang, "mismatch.base_invalid"),
+                    "intent": "record_transaction",
+                    "preliminary_data": _base_amount_round(data, currency),
+                    "asked_count": 2,
+                }, ledger_currency
+            # the exact base lands on the record; the rate is derived from it
+            data["user_base_amount"] = str(base)
         elif data.get("user_choice") == "agent_rate":
             if fold_script(user_answer).lower() not in ("yes", "y", "是", "确认", "ok", "confirm"):
                 return {"reply": tr(lang, "mismatch.cancelled")}, ledger_currency
@@ -272,6 +324,17 @@ def _currency_mismatch_flow(
                     "preliminary_data": {**data, "user_choice": "switch_ledger"},
                     "asked_count": 2,
                 }, ledger_currency
+            elif user_answer in ("4", "④"):
+                return {
+                    "pending_interrupt_reason": tr(
+                        lang, "mismatch.ask_base",
+                        amount=data.get("amount"), currency=currency,
+                        ledger_currency=ledger_currency,
+                    ),
+                    "intent": "record_transaction",
+                    "preliminary_data": _base_amount_round(data, currency),
+                    "asked_count": 2,
+                }, ledger_currency
             elif data.get("exchange_rate") is None:
                 # unrecognized answer with no new info — re-ask the menu
                 # instead of silently recording
@@ -281,6 +344,7 @@ def _currency_mismatch_flow(
                         {"label": tr(lang, "mismatch.opt_keep", currency=currency), "value": "1"},
                         {"label": tr(lang, "mismatch.opt_rate"), "value": "2"},
                         {"label": tr(lang, "mismatch.opt_switch"), "value": "3"},
+                        {"label": tr(lang, "mismatch.opt_base", ledger_currency=ledger_currency), "value": "4"},
                     ]},
                     "intent": "record_transaction",
                     "preliminary_data": data,

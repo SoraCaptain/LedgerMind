@@ -82,16 +82,20 @@ ZH: dict[str, str] = {
         "① 保留 {currency} 记账（给汇率）\n"
         "② 我去查实时汇率给你确认\n"
         "③ 切到其他账本\n"
-        "回复 ①/②/③"
+        "④ 直接告诉我折合多少 {ledger_currency}\n"
+        "回复 ①/②/③/④"
     ),
-    "mismatch.menu_reask": "请回复 ①/②/③：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本",
+    "mismatch.menu_reask": "请回复 ①/②/③/④：① 保留 {currency} 记账（给汇率）② 查实时汇率确认 ③ 切到其他账本 ④ 直接给折合后的账本货币金额",
     "mismatch.opt_keep": "① 保留 {currency}（给汇率）",
     "mismatch.opt_rate": "② 查实时汇率确认",
     "mismatch.opt_switch": "③ 切到其他账本",
+    "mismatch.opt_base": "④ 直接给折合后的 {ledger_currency} 金额",
     "mismatch.opt_confirm": "确认入账",
     "mismatch.opt_cancel": "取消",
     "mismatch.ask_rate": "请输入 {currency}→{ledger_currency} 的汇率：",
     "mismatch.rate_invalid": "请输入有效数字作为汇率：",
+    "mismatch.ask_base": "这笔 {amount} {currency} 折合多少 {ledger_currency}？直接回复金额（如 92）：",
+    "mismatch.base_invalid": "没认出金额，请直接回复数字（如 92）：",
     "mismatch.rate_confirm": "{currency}→{ledger_currency} = {rate}。按 {rate} 入账，确认？(yes/no)",
     "mismatch.rate_confirm_today": (
         "{on_date} 当日汇率不可用，今日 {currency}→{ledger_currency} = {rate}。"
@@ -750,16 +754,20 @@ EN: dict[str, str] = {
         "① Keep {currency} (enter a rate)\n"
         "② I'll fetch the live rate for you to confirm\n"
         "③ Switch to another ledger\n"
-        "Reply ①/②/③"
+        "④ Tell me the converted {ledger_currency} amount directly\n"
+        "Reply ①/②/③/④"
     ),
-    "mismatch.menu_reask": "Reply ①/②/③: ① keep {currency} (enter a rate) ② fetch the live rate ③ switch to another ledger",
+    "mismatch.menu_reask": "Reply ①/②/③/④: ① keep {currency} (enter a rate) ② fetch the live rate ③ switch to another ledger ④ give the converted ledger-currency amount directly",
     "mismatch.opt_keep": "① Keep {currency} (enter a rate)",
     "mismatch.opt_rate": "② Fetch the live rate to confirm",
     "mismatch.opt_switch": "③ Switch to another ledger",
+    "mismatch.opt_base": "④ Give the converted {ledger_currency} amount directly",
     "mismatch.opt_confirm": "Confirm record",
     "mismatch.opt_cancel": "Cancel",
     "mismatch.ask_rate": "Enter the rate for {currency}→{ledger_currency}:",
     "mismatch.rate_invalid": "Please enter a valid number as the rate:",
+    "mismatch.ask_base": "How much is this {amount} {currency} in {ledger_currency}? Reply with just the amount (e.g. 92):",
+    "mismatch.base_invalid": "Couldn't read an amount — reply with just a number (e.g. 92):",
     "mismatch.rate_confirm": "{currency}→{ledger_currency} = {rate}. Record at {rate}? (yes/no)",
     "mismatch.rate_confirm_today": (
         "No rate available for {on_date}; today's {currency}→{ledger_currency} = {rate}. "

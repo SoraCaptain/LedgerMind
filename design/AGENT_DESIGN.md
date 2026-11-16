@@ -293,22 +293,25 @@ entry → intent_classifier
 
 触发：`currency != ledger_currency`（客观比较，不信任 classifier 标志）。resume 轮按 `user_choice` 分支（**不是** asked 奇偶——runtime 存 pending 时会把 asked_count +1），`asked_count` 只区分首问菜单：
 
-- `asked_count == 0`：发三选项
+- `asked_count == 0`：发四选项
   ```
   当前账本是 {ledger_currency}，你输入了 {currency}。是要：
   ① 保留 {currency} 记账（给汇率）
   ② 我去查实时汇率给你确认
   ③ 切到其他账本
+  ④ 直接告诉我折合多少 {ledger_currency}
   ```
 - resume 轮（菜单答案轮无 `user_choice`，其余按 `user_choice` 分支）：
   - 答案 ① → 问“请输入 X→Y 的汇率”，置 `user_choice=user_rate`
   - 答案 ② → `get_rate`（回溯记录按交易日取）→ 显示“按 {rate} 入账，确认？(yes/no)”，置 `user_choice=agent_rate`
   - 答案 ③ → 列出账本问切到哪本，置 `user_choice=switch_ledger`
+  - 答案 ④ → 问“这笔 {amount} {currency} 折合多少 {ledger_currency}？”，置 `user_choice=user_base`；原金额/币种 stash 到 `orig_amount`/`orig_currency`（裸数字答案会被 extractor 的 resume 合并改写 amount/currency，节点顶恢复——同 transfer 侧的 `side_amount` 模式）
   - `user_rate`：解析用户数字（无效重问）；写 `exchange_rate` + `foreign_currency` + `foreign_currency_rate`
+  - `user_base`：解析用户数字（容错千分位/币种后缀，无效重问并重新 stash）；写 `user_base_amount`
   - `agent_rate`：确认 yes 落库 / no 取消；`switch_ledger`：找到账本则切活跃账本并落库到新账本，找不到重问
   - 未识别答案且无 `exchange_rate` → 重发菜单（绝不静默落库）
 
-落库时 `base_amount = original_amount × rate`，`base_currency = ledger_currency`，`original_amount/currency` 保持用户原值。
+落库时 `base_amount = original_amount × rate`，`base_currency = ledger_currency`，`original_amount/currency` 保持用户原值。`user_base_amount` 存在时例外：`base_amount = 用户输入值`（原样入库，不经过乘法），`exchange_rate = user_base / original_amount` 派生（列 6dp），不查汇率。
 
 ### 5.5 未实现的节点 / 子流
 

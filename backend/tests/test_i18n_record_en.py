@@ -194,7 +194,7 @@ async def test_en_currency_mismatch_rounds():
         q1 = r1["pending_interrupt_reason"]
         assert q1.startswith("The active ledger is CNY, you entered JPY.")
         assert "① Keep JPY (enter a rate)" in q1
-        assert [o["value"] for o in r1["interrupt_payload"]["options"]] == ["1", "2", "3"]
+        assert [o["value"] for o in r1["interrupt_payload"]["options"]] == ["1", "2", "3", "4"]
         assert r1["interrupt_payload"]["options"][0]["label"] == "① Keep JPY (enter a rate)"
 
         # answer ① → asks for the rate, in English

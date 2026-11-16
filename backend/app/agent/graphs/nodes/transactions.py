@@ -96,6 +96,12 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     # restore it before the missing-amount check can misfire
     if data.get("user_choice") == "transfer_side" and "side_amount" in data:
         data["amount"] = data.pop("side_amount")
+    # a mismatch ④ round parked the original amount/currency the same way —
+    # the bare-number/base-currency answer would have overwritten both
+    if data.get("user_choice") == "user_base" and "orig_amount" in data:
+        data["amount"] = data.pop("orig_amount")
+        if "orig_currency" in data:
+            data["currency"] = data.pop("orig_currency")
     # A live refund flow owns the pending: a prose answer to the which-expense
     # round re-runs the record extractor, which reads the bare description
     # (商户/日期, no 退款 word) as a NEW expense and flips type back —
@@ -358,11 +364,18 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         )
 
         manual_rate = Decimal(str(data["exchange_rate"])) if data.get("exchange_rate") else None
-        try:
-            computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate, on_date)
-        except RateFetchError as exc:
-            return {"reply": tr(lang, "txn.rate_fetch_failed", error=exc),
-                    "intent": "record_transaction"}
+        # mismatch ④: the user typed the base amount directly — it wins over
+        # any rate lookup; the rate is derived from it (column rounds to 6dp)
+        user_base = _parse_to_amount(data.get("user_base_amount"))
+        if user_base is not None and cur != ledger_currency and amt > 0:
+            computed_rate = user_base / amt
+            base_amount = user_base
+        else:
+            try:
+                computed_rate, base_amount = _compute_base(amt, cur, ledger_currency, manual_rate, on_date)
+            except RateFetchError as exc:
+                return {"reply": tr(lang, "txn.rate_fetch_failed", error=exc),
+                        "intent": "record_transaction"}
 
         if refund_original is not None:
             try:

@@ -218,8 +218,9 @@ async def test_mismatch_menu_options():
         "asked_count": 0,
     })
     options = result["interrupt_payload"]["options"]
-    assert [o["value"] for o in options] == ["1", "2", "3"]
+    assert [o["value"] for o in options] == ["1", "2", "3", "4"]
     assert options[0]["label"].startswith("① 保留 JPY")
+    assert options[3]["label"].startswith("④")
 
 
 async def test_switch_ledger_options_exclude_current(client, db):
