@@ -417,3 +417,71 @@ describe('EditTxDialog receipt attachment viewer', () => {
     openSpy.mockRestore();
   });
 });
+
+describe('AddTxDialog default ledger follows the account currency', () => {
+  const multi = [
+    { id: 2, name: '日常', currency: 'HKD' },
+    { id: 5, name: '港币备用', currency: 'HKD' },
+    { id: 7, name: '人民币', currency: 'CNY' },
+  ];
+
+  it('picks the newest ledger matching the account currency (case-folded; id order = creation order)', async () => {
+    render(<AddTxDialog accounts={[{ id: 3, name: 'Cash' }]} categories={[]}
+      ledgers={[...multi, { id: 9, name: '残行', currency: undefined as unknown as string }]}
+      defaultAccountId="3" defaultCurrency="hkd"
+      saving={false} error={null} onSave={vi.fn()} onClose={() => {}} />);
+    await act(async () => {});
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('5');
+    // the currency field normalizes the prop — a lowercase 'hkd' must not
+    // case-mismatch the ledger's 'HKD' and open the FX rate block
+    expect((screen.getByLabelText('货币') as HTMLSelectElement).value).toBe('HKD');
+  });
+
+  it('falls back to the first ledger when no ledger shares the account currency', async () => {
+    render(<AddTxDialog accounts={[{ id: 3, name: 'Cash' }]} categories={[]}
+      ledgers={multi} defaultAccountId="3" defaultCurrency="USD"
+      saving={false} error={null} onSave={vi.fn()} onClose={() => {}} />);
+    await act(async () => {});
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('2');
+  });
+
+  it('fills the default once a late ledger list lands, and follows a late account currency until the user picks', async () => {
+    const props = (ls: typeof multi, cur?: string) => (
+      <AddTxDialog accounts={[{ id: 3, name: 'Cash' }]} categories={[]}
+        ledgers={ls} defaultAccountId="3" defaultCurrency={cur}
+        saving={false} error={null} onSave={vi.fn()} onClose={() => {}} />
+    );
+    const { rerender } = render(props([], undefined));
+    // list arrives after mount → the account-currency default fills in
+    rerender(props(multi, 'HKD'));
+    await act(async () => {});
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('5');
+
+    // list landed before the account's currency did → both defaults still follow it
+    rerender(props([], undefined));
+    rerender(props(multi, undefined));
+    await act(async () => {});
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('2');
+    expect((screen.getByLabelText('货币') as HTMLSelectElement).value).toBe('HKD');
+    rerender(props(multi, 'CNY'));
+    await act(async () => {});
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('7');
+    // the currency field follows too — a stale HKD would reopen the
+    // cross-currency rate block on a same-currency record
+    expect((screen.getByLabelText('货币') as HTMLSelectElement).value).toBe('CNY');
+
+    // user picks survive later re-renders
+    fireEvent.change(screen.getByLabelText('账本'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('货币'), { target: { value: 'USD' } });
+    rerender(props(multi, 'CNY'));
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('2');
+    expect((screen.getByLabelText('货币') as HTMLSelectElement).value).toBe('USD');
+  });
+
+  it('keeps the first-ledger default while the account query is still in flight', async () => {
+    render(<AddTxDialog accounts={[{ id: 3, name: 'Cash' }]} categories={[]}
+      ledgers={multi} saving={false} error={null} onSave={vi.fn()} onClose={() => {}} />);
+    await act(async () => {});
+    expect((screen.getByLabelText('账本') as HTMLSelectElement).value).toBe('2');
+  });
+});

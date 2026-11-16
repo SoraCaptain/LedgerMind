@@ -531,6 +531,18 @@ export function EditTxDialog({ tx, ledgers, categories, accounts, saving, error,
 
 // ── Add dialog — POST /transactions/ ──
 
+// The account page's default ledger: the newest one (serial ids are
+// insertion order) whose currency matches the account's own, else the first
+function defaultLedgerId(ledgers: { id: number; currency: string }[], defaultCurrency?: string): string {
+  if (defaultCurrency) {
+    const match = ledgers
+      .filter(l => (l.currency || '').toUpperCase() === defaultCurrency.toUpperCase())
+      .reduce((best, l) => (best === null || l.id > best.id ? l : best), null as { id: number } | null);
+    if (match) return String(match.id);
+  }
+  return ledgers[0] ? String(ledgers[0].id) : '';
+}
+
 export function AddTxDialog({
   accounts, categories, ledgers,
   defaultAccountId, defaultCurrency,
@@ -548,11 +560,11 @@ export function AddTxDialog({
 }) {
   const [form, setForm] = useState({
     type: 'expense',
-    ledger_id: ledgers[0] ? String(ledgers[0].id) : '',
+    ledger_id: defaultLedgerId(ledgers, defaultCurrency),
     account_id: defaultAccountId ?? '',
     category_id: '',
     original_amount: '',
-    currency: defaultCurrency ?? ledgers[0]?.currency ?? 'HKD',
+    currency: (defaultCurrency ?? ledgers[0]?.currency ?? 'HKD').toUpperCase(),
     title: '',
     merchant: '',
     notes: '',
@@ -560,6 +572,18 @@ export function AddTxDialog({
   });
   const set = (patch: Partial<typeof form>) => setForm(f => ({ ...f, ...patch }));
   const tr = useT();
+
+  // ledgers/account can still be in flight at mount — re-apply both defaults
+  // until the user picks; a pick is never overridden
+  const ledgerTouched = useRef(false);
+  const currencyTouched = useRef(false);
+  useEffect(() => {
+    if (ledgerTouched.current || ledgers.length === 0) return;
+    const id = defaultLedgerId(ledgers, defaultCurrency);
+    const cur = (defaultCurrency ?? ledgers[0]?.currency ?? 'HKD').toUpperCase();
+    setForm(f => (f.ledger_id === id && (currencyTouched.current || f.currency === cur))
+      ? f : { ...f, ledger_id: id, currency: currencyTouched.current ? f.currency : cur });
+  }, [ledgers, defaultCurrency]);
 
   // Selectable currencies from the maintained list; keep the current pick as
   // an option even when missing from the list
@@ -570,6 +594,8 @@ export function AddTxDialog({
   const currencyOpts = Array.from(new Set([form.currency, ...currencyCodes])).map(c => ({ value: c, label: c }));
   // picking a ledger defaults the currency to that ledger's own
   const onLedgerChange = (v: string) => {
+    ledgerTouched.current = true;
+    currencyTouched.current = true;
     const cur = ledgers.find(l => String(l.id) === v)?.currency;
     set({ ledger_id: v, currency: cur ? cur.toUpperCase() : form.currency });
   };
@@ -596,7 +622,7 @@ export function AddTxDialog({
         <Input label={tr('tx.amountWithCurrency', { c: form.currency })} value={form.original_amount} onChange={onAmount} type="number" />
         <Select label={tr('tx.labelLedger')} value={form.ledger_id} onChange={onLedgerChange} options={ledgers.map(l => ({ value: String(l.id), label: `${l.name} (${l.currency})` }))} />
         <Select label={tr('tx.labelAccount')} value={form.account_id} onChange={(v) => set({ account_id: v })} options={accounts.map(a => ({ value: String(a.id), label: a.name }))} />
-        <Select label={tr('tx.labelCurrency')} value={form.currency} onChange={(v) => { set({ currency: v }); rate.goAuto(); }} options={currencyOpts} />
+        <Select label={tr('tx.labelCurrency')} value={form.currency} onChange={(v) => { currencyTouched.current = true; set({ currency: v }); rate.goAuto(); }} options={currencyOpts} />
         <Select label={tr('tx.labelCategory')} value={form.category_id} onChange={(v) => set({ category_id: v })} options={[{ value: '', label: '--' }, ...categories.filter(c => c.type === form.type).map(c => ({ value: String(c.id), label: c.name }))]} />
         {needsRate && (
           <div className="col-span-2 space-y-3">
