@@ -219,7 +219,7 @@ export function Accounts() {
   };
 
   const types = ['bank', 'alipay', 'wechat', 'cash', 'credit_card', 'debit_card', 'savings_card', 'investment', 'other'];
-  const currencies = ['HKD', 'CNY', 'JPY', 'TWD', 'USD'];
+  const currencies = ['HKD', 'CNY', 'JPY', 'TWD', 'USD', 'AUD'];
 
   const balanceRows: BalanceRow[] = Array.isArray(data) ? data : [];
   const balanceByAccount = new Map<string, { balance: number; currency?: string; offBook?: boolean }>();

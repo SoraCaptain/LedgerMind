@@ -73,6 +73,7 @@ def _seed_currencies() -> None:
                 Currency(code="JPY", name="日元"),
                 Currency(code="USD", name="美元"),
                 Currency(code="TWD", name="新台币"),
+                Currency(code="AUD", name="澳元"),
             ]
             db.add_all(defaults)
             db.commit()

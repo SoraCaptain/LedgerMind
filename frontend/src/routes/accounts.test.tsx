@@ -97,3 +97,12 @@ describe('Accounts list layout stability', () => {
     expect(colWidths()).toEqual(before);
   });
 });
+
+describe('Add-account currency dropdown', () => {
+  it('offers AUD alongside the seeded defaults', async () => {
+    renderPage();
+    await screen.findByText('Alipay');
+
+    expect(screen.getByRole('option', { name: 'AUD' })).toBeTruthy();
+  });
+});
