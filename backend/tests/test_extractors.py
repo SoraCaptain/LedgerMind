@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import pytest
 
 from app.agent.graphs.extractors import (
+    _resolve_dotted_date,
     _resolve_period_fields,
     _resolve_single_date,
     extract_slots,
@@ -62,6 +63,72 @@ class TestSingleDateRules:
 
     def test_no_match(self):
         assert _resolve_single_date("午饭45块", TODAY) is None
+
+
+class TestDottedDates:
+    """点分/斜杠日期（10.10、10/10、2026.10.10）——年份语义同裸月日。"""
+
+    def test_dotted_past(self):
+        assert _resolve_dotted_date("9.20 午餐 30", TODAY) == date(2026, 9, 20)
+
+    def test_dotted_future_is_last_year(self):
+        assert _resolve_dotted_date("10.10 午餐 30", TODAY) == date(2025, 10, 10)
+
+    def test_dotted_explicit_year(self):
+        assert _resolve_dotted_date("2025.10.10 午餐", TODAY) == date(2025, 10, 10)
+
+    def test_slash_date(self):
+        assert _resolve_dotted_date("10/10 午餐30", TODAY) == date(2025, 10, 10)
+
+    def test_relative_year_prefix(self):
+        assert _resolve_dotted_date("去年9.20午餐30", TODAY) == date(2025, 9, 20)
+        assert _resolve_dotted_date("前年9.20聚餐", TODAY) == date(2024, 9, 20)
+        assert _resolve_dotted_date("去年10.10聚餐", TODAY) == date(2025, 10, 10)
+        # 今年 pins even a future date — no last-year shift
+        assert _resolve_dotted_date("今年10.10聚餐", TODAY) == date(2026, 10, 10)
+        assert _resolve_dotted_date("明年1.5交押金", TODAY) == date(2027, 1, 5)
+
+    def test_explicit_year_word_hybrid(self):
+        assert _resolve_dotted_date("2025年9.20的午餐", TODAY) == date(2025, 9, 20)
+
+    def test_amount_consumed_token_is_money(self):
+        # LLM 已把 10.10 抽成金额 → 是钱不是日期（打车10.10 = 10块1）
+        assert _resolve_dotted_date("打车 10.10", TODAY, amount=10.1) is None
+
+    def test_money_suffix_or_prefix_is_not_date(self):
+        assert _resolve_dotted_date("10.10元买水", TODAY) is None
+        assert _resolve_dotted_date("打了9.9折", TODAY) is None
+        assert _resolve_dotted_date("花了¥10.5", TODAY) is None
+
+    def test_invalid_day_falls_through(self):
+        assert _resolve_dotted_date("4.31记一笔", TODAY) is None
+
+    def test_later_token_after_blocked_one(self):
+        assert _resolve_dotted_date("9.9折优惠，9.20聚餐", TODAY) == date(2026, 9, 20)
+
+    def test_record_sanitize_sets_date(self):
+        data = {"amount": 30}
+        sanitize_date_fields("record_transaction", "记10.10的午餐30块", data)
+        t = date.today()  # sanitize uses the real clock, not TODAY
+        expected = date(t.year, 10, 10) if date(t.year, 10, 10) <= t else date(t.year - 1, 10, 10)
+        assert data["date"] == expected.isoformat()
+
+    def test_record_sanitize_keeps_amount_reading(self):
+        data = {"amount": 10.1}
+        sanitize_date_fields("record_transaction", "打车 10.10", data)
+        assert "date" not in data
+
+    def test_period_single_day(self):
+        assert _resolve_period_fields("10.10的支出报表", TODAY) == {
+            "type": "custom", "start_date": "2025-10-10", "end_date": "2025-10-10"}
+
+    def test_period_rel_year_single_day(self):
+        assert _resolve_period_fields("去年9.20的支出", TODAY) == {
+            "type": "custom", "start_date": "2025-09-20", "end_date": "2025-09-20"}
+
+    def test_period_dotted_range_left_to_llm(self):
+        # two dotted tokens = a range — the rule must not collapse it to the first day
+        assert _resolve_period_fields("10.10-10.20的支出", TODAY) == {}
 
 
 class TestPeriodRules:

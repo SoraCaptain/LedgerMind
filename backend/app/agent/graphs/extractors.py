@@ -9,6 +9,7 @@ replaced, never merged).
 import json
 import re
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 
 from app.agent.graphs.resolvers import _build_entity_context
 from app.agent.graphs.utils import _safe_json
@@ -68,7 +69,6 @@ def _resolve_single_date(text: str, today: date) -> date | None:
     m = re.search(r"(?:(大前|[前去今明后])年|(\d{4})\s*年)?\s*(\d{1,2})月(\d{1,2})[日号]", text)
     if m:
         rel, explicit_y, mo, day = m.groups()
-        _YEAR_OFFSETS = {"大前": -3, "前": -2, "去": -1, "今": 0, "明": 1, "后": 2}
         if explicit_y is not None:
             y = int(explicit_y)
         elif rel is not None:
@@ -83,6 +83,43 @@ def _resolve_single_date(text: str, today: date) -> date | None:
         if rel is None and explicit_y is None:
             return _shift_year(d, -1) if d > today else d
         return d
+    return None
+
+
+# Dotted/slash calendar dates (10.10、10/10、2026.10.10), optionally pinned by
+# an explicit or relative year word. A token wearing a money/discount suffix
+# or a currency prefix is a decimal amount, not a date.
+_DOT_DATE_RE = re.compile(
+    r"(?<![\d.¥$￥€£])(?:(20\d{2})\s*(?:年\s*|[./])|(大前|[前去今明后])年\s*)?"
+    r"(\d{1,2})\s*[./]\s*(\d{1,2})(?!\d)(?![元件块毛蚊折倍])")
+_YEAR_OFFSETS = {"大前": -3, "前": -2, "去": -1, "今": 0, "明": 1, "后": 2}
+
+
+def _resolve_dotted_date(text: str, today: date, amount=None) -> date | None:
+    """Dotted/slash date (10.10、2026/10/10、去年9.20); month-first, same year
+    logic as the 月日 rule — an explicit or relative year word pins, a bare
+    future date assumes last year's occurrence. A token the extractor already
+    consumed as the amount is money — skipped, later dotted tokens in the text
+    still get their chance."""
+    try:
+        amt = Decimal(str(amount)) if amount is not None else None
+    except (InvalidOperation, ValueError):
+        amt = None
+    for m in _DOT_DATE_RE.finditer(text):
+        y_explicit, rel = m.group(1), m.group(2)
+        mo, day = int(m.group(3)), int(m.group(4))
+        if amt is not None and amt == Decimal(f"{mo}.{day}"):
+            continue
+        if y_explicit is not None:
+            d = _safe_date(int(y_explicit), mo, day)
+        elif rel is not None:
+            d = _safe_date(today.year + _YEAR_OFFSETS[rel], mo, day)
+        else:
+            d = _safe_date(today.year, mo, day)
+            if d is not None and d > today:
+                d = _shift_year(d, -1)
+        if d is not None:
+            return d
     return None
 
 
@@ -216,6 +253,9 @@ def _resolve_period_fields(text: str, today: date) -> dict:
         if 1 <= mo <= 12:
             y = today.year - 1 if "去年" in text or today.month <= mo else today.year
             return {"type": "monthly", "period": f"{y}{mo:02d}"}
+    d = _resolve_dotted_date(text, today)  # 「10.10的支出」单日；区间留给 LLM
+    if d and len(_DOT_DATE_RE.findall(text)) < 2:
+        return {"type": "custom", "start_date": d.isoformat(), "end_date": d.isoformat()}
     if "今年" in text:  # bare 今年 with no month anywhere
         return {"type": "annual", "period": str(today.year)}
     if "去年" in text:  # bare 去年 with no month anywhere
@@ -230,6 +270,8 @@ def _resolve_period_fields(text: str, today: date) -> dict:
 def _apply_date_rules(intent: str, text: str, data: dict, today: date) -> None:
     if intent == "record_transaction":
         d = _resolve_single_date(text, today)
+        if d is None:
+            d = _resolve_dotted_date(text, today, data.get("amount"))
         if d:
             data["date"] = d.isoformat()
     elif intent == "report_period":
@@ -377,7 +419,7 @@ _RECORD = """你是记账字段抽取模块。只抽取字段，不判断意图�
 - original_ref：退款时用户提到的原支出线索照抄（#12、亚马逊那笔、3月5号 100 块那单）；用户没提且对话历史有明确所指（如刚查过那笔）可从历史填；都没有留空
 - currency 仅在用户明确提到货币时填：块/元→CNY，港币/港纸→HKD，日元→JPY，美元→USD，欧元→EUR，英镑→GBP。绝不能从对话历史、账本货币或追问选项里推断——哪怕历史出现过货币，仅当前这条用户消息里出现才算
 - to_amount：跨币种转账且用户明示到账金额时填到账侧数字（如「恒生转招行 58564.45HKD->50000RMB」→ amount=58564.45、currency=HKD、to_amount=50000）；同币种转账或未明示留 null
-- date 是交易【实际发生日期】：相对表述（昨天/前天/上周二/8月3号）换算成绝对日期；今天或未提及填 null
+- date 是交易【实际发生日期】：相对表述（昨天/前天/上周二/8月3号）换算成绝对日期；点分/斜杠写法（10.10、10/10、2026.10.10）按月.日解析成绝对日期；但带货币单位（10.5元/块）或本身就是小数金额语义（打车10.5）的是金额不是日期；今天或未提及填 null
 - 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果
 输入可能是繁体中文或英文：日期按语义换算（last Tuesday/2 days ago→绝对日期；「上週二」同上周二）；名称类字段（category/account/title/merchant）照抄用户原文的语言与字形，不翻译不改繁简"""
 
@@ -413,7 +455,7 @@ _REPORT_PERIOD = """你是特定时段报表参数抽取模块。今天是 {toda
 规则：
 - monthly 单月：period=YYYYMM（「上个月」→上一个月；「9月账单」→最近过去的9月）
 - annual 整年：period=YYYY（「2025年的报告」「去年」）
-- custom 起止区间：必须填 start_date/end_date（YYYY-MM-DD）。「上周」→上周一到周日；「8月20日到9月5日」按今天换算年份；「近/最近N个月/N天/N周/半年」→custom 按今天倒推（如近三个月→两个月前的1号）；模糊词取合理近似（月底≈当月20日，月初≈当月10日）
+- custom 起止区间：必须填 start_date/end_date（YYYY-MM-DD）。「上周」→上周一到周日；「8月20日到9月5日」按今天换算年份；「10.10或10/10的支出」这类点分单日 → custom start=end=该日；「近/最近N个月/N天/N周/半年」→custom 按今天倒推（如近三个月→两个月前的1号）；模糊词取合理近似（月底≈当月20日，月初≈当月10日）
 - display_currency / target_ledger 规则同汇总报表：「用X币统计」→display_currency；「X账本」→target_ledger；两者可同时填
 - 若为对追问的回答：合并此前字段与本条新信息
 输入可能是繁体中文或英文：last month→上一个月、this August/August statement→最近过去的8月、in USD→display_currency=USD（「上個月」同上月）；账本名照抄原文"""
