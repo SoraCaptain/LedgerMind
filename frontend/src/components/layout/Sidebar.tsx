@@ -5,7 +5,7 @@ import {
   Wallet,
   BarChart3,
   BookOpen,
-  PiggyBank,
+  PiggyBank, CalendarClock,
   Tags,
   Bot,
 } from 'lucide-react';
@@ -20,6 +20,7 @@ const links: { to: string; labelKey: TfKey; icon: typeof Wallet; end?: boolean }
   { to: '/ledgers', labelKey: 'nav.ledgers', icon: BookOpen },
   { to: '/categories', labelKey: 'nav.categories', icon: Tags },
   { to: '/budgets', labelKey: 'nav.budgets', icon: PiggyBank },
+  { to: '/scheduled', labelKey: 'nav.scheduled', icon: CalendarClock },
   { to: '/chat', labelKey: 'nav.chat', icon: Bot },
 ];
 

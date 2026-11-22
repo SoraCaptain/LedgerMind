@@ -15,6 +15,7 @@ from app.models.account import Account, AccountType
 from app.models.budget import Budget
 from app.models.category import Category, CategoryType
 from app.models.ledger import Ledger
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.models.user import User
 
@@ -224,6 +225,7 @@ async def delete_ledger_node(state: LedgerGraphState) -> dict:
     try:
         tx_count = db.query(Transaction).filter(Transaction.ledger_id == tgt["id"]).count()
         budget_count = db.query(Budget).filter(Budget.ledger_id == tgt["id"]).count()
+        sched_count = db.query(ScheduledTxn).filter(ScheduledTxn.ledger_id == tgt["id"]).count()
     finally:
         db.close()
 
@@ -232,6 +234,7 @@ async def delete_ledger_node(state: LedgerGraphState) -> dict:
 
     if not confirmed:
         budget_note = tr(lang, "ledger.delete_budget_note", n=budget_count) if budget_count > 0 else ""
+        budget_note += tr(lang, "ledger.delete_sched_note", n=sched_count) if sched_count > 0 else ""
         return _delete_interrupt(
             tr(lang, "ledger.delete_confirm", name=tgt["name"], currency=tgt["currency"],
                budget_note=budget_note),
@@ -247,6 +250,8 @@ async def delete_ledger_node(state: LedgerGraphState) -> dict:
     out = {"reply": tr(lang, "ledger.deleted", name=r["name"], currency=r["currency"])}
     if r.get("budgets_deleted"):
         out["reply"] += tr(lang, "ledger.deleted_budgets_note", n=r["budgets_deleted"])
+    if r.get("scheduled_deleted"):
+        out["reply"] += tr(lang, "ledger.deleted_sched_note", n=r["scheduled_deleted"])
     if state.get("current_ledger_id") == r["ledger_id"]:
         out.update({"current_ledger_id": None, "current_ledger_name": None, "current_ledger_currency": None})
         out["reply"] += tr(lang, "ledger.was_active")

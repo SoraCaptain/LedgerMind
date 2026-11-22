@@ -53,6 +53,10 @@ class AgentSettings(BaseSettings):
     import_max_rows: int = 5000          # parse cap, beyond = truncated
     import_page_size: int = 10             # missing-detail page size in import reports
     import_chunk_trigger_rows: int = 500  # above → chunked walk (P6)
+
+    # Scheduled (recurring) txns — max occurrences recorded per rule per
+    # catch-up window (scheduler downtime); older missed ones are dropped
+    scheduled_catchup_max: int = Field(6, gt=0)
     merchant_fuzzy_threshold: float = 0.6
     # wall-clock timezone of imported bills / statements (source app's device
     # tz); ingest converts to naive UTC per the txn_date storage convention

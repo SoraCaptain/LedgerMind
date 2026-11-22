@@ -8,6 +8,7 @@ replaced, never merged).
 
 import json
 import re
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -19,7 +20,7 @@ from app.agent.local_models import get_text_llm
 # for these and classifier_node calls extract_slots().
 EXTRACTED_INTENTS = frozenset({
     "record_transaction", "query_transactions", "report_summary",
-    "report_period", "update_or_delete_transaction",
+    "report_period", "update_or_delete_transaction", "scheduled_txn",
 })
 
 _CN_WD = "一二三四五六日"  # Monday..Sunday; 天 alias mapped to 6 in _wd_idx
@@ -274,6 +275,31 @@ def _apply_date_rules(intent: str, text: str, data: dict, today: date) -> None:
             d = _resolve_dotted_date(text, today, data.get("amount"))
         if d:
             data["date"] = d.isoformat()
+    elif intent == "scheduled_txn":
+        m = re.search(r"每周([一二三四五六日天])", text)
+        if m:
+            # strictly after today — an anchor of today records one period out
+            delta = (_wd_idx(m.group(1)) - today.weekday()) % 7 or 7
+            data["start_date"] = (today + timedelta(days=delta)).isoformat()
+        else:
+            m = re.search(r"每(?:个)?月(?:的)?(\d{1,2})[号日]", text)
+            if m:
+                day = int(m.group(1))
+                if 1 <= day <= 31:
+                    # the anchor must carry day N itself: 「每月31号」 said in a
+                    # 30-day month anchors on the next month that HAS a 31st —
+                    # clamping to the current month would pin every future
+                    # occurrence to the wrong day (every N≤31 exists within 12)
+                    y, mth = today.year, today.month
+                    for _ in range(13):
+                        if monthrange(y, mth)[1] >= day:
+                            cand = date(y, mth, day)
+                            if cand > today:
+                                data["start_date"] = cand.isoformat()
+                                break
+                        mth += 1
+                        if mth > 12:
+                            y, mth = y + 1, 1
     elif intent == "report_period":
         data.update(_resolve_period_fields(text, today))
     elif intent == "report_summary":
@@ -471,12 +497,31 @@ _UPDATE_DELETE = """你是交易修改/删除参数抽取模块。今天是 {tod
 - 代购垫付认赔：「剩下的X他不会给了/这笔认赔(关了)/差的部分算我的/当坏账」且指代某笔代购垫付 → updates 填 {{"proxy_closed": true}}；「重开/不认赔/又还了钱」→ {{"proxy_closed": false}}（只能在代购垫付上设，tx_id 指向它）
 输入可能是繁体中文或英文：the 3rd one/transaction #12 同样解析为 tx_id（「第3筆」同第3笔）；updates 值照抄用户原文"""
 
+_SCHEDULED = """你是定时记账参数抽取模块。今天是 {today}。当前账本 {ledger_name} ({ledger_currency})。
+已知实体（分类/账户，供名称匹配参考）：
+{known_entities}
+对话历史：{history}
+{resume_context}
+严格输出 JSON：{{"action":"create|list|update|delete","schedule_id":null,"type":"expense|income|null","amount":null,"currency":"3位货币码|null","frequency":"daily|weekly|monthly|quarterly|yearly|null","account":"","ledger":"","category":"","title":"","start_date":"YYYY-MM-DD|null","updates":{{}}}}
+规则：
+- action：新建/设一个…自动记/定时记/每隔…记 → create；看看/罗列/列出/有哪些/查 → list；改/改成/调成 → update（updates 只含要改的字段）；删/取消/停掉/不要了 → delete
+- schedule_id：「#5」「定时5」「规则5」→ 5；上一条定时列表回复中的 #编号 同样解析；未指代则 null
+- frequency：每天/每日 → daily；每周 → weekly；每月（未提周期的默认）→ monthly；每季度/每季 → quarterly；每年/年度 → yearly
+- start_date：用户指定的记账日：「每月15号」→ 最近将来的15号绝对日期；「每周三」→ 最近将来的周三；只说周期没说日子 → null（默认锚今天）
+- type：工资/收入/进账类自动记 → income；未提默认 expense
+- ledger 仅在用户本条消息明确点名账本时填（如「记到X账本」）；绝不从当前账本或对话历史推断
+- currency 仅在用户明确提到货币时填（块/元→CNY 港币→HKD 日元→JPY 美元→USD 欧元→EUR 英镑→GBP），绝不从历史推断
+- update 的 updates 支持字段：amount/currency/frequency/account/ledger/category/title/start_date/type，只填用户点名的
+- 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果
+输入可能是繁体中文或英文：every month→monthly、weekly→weekly、set up a recurring rent payment→create；名称类字段照抄用户原文，不翻译不改繁简"""
+
 _PROMPTS = {
     "record_transaction": _RECORD,
     "query_transactions": _QUERY_TX,
     "report_summary": _REPORT_SUMMARY,
     "report_period": _REPORT_PERIOD,
     "update_or_delete_transaction": _UPDATE_DELETE,
+    "scheduled_txn": _SCHEDULED,
 }
 
 
@@ -494,7 +539,7 @@ async def extract_slots(intent: str, state: dict) -> dict:
     """Extract preliminary_data for a fat intent. Returns {} on any parse miss."""
     today = date.today()
     template = _PROMPTS[intent]
-    if intent == "record_transaction":
+    if intent in ("record_transaction", "scheduled_txn"):
         try:
             known = _build_entity_context(state.get("user_id"),
                                           state.get("current_ledger_id"),

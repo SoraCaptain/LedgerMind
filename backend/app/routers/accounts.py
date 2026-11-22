@@ -9,6 +9,7 @@ from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.account import Account
 from app.models.balance_adjustment import BalanceAdjustment
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.account import (
@@ -176,6 +177,15 @@ def delete_account(account_id: int, user: User = Depends(get_current_user), db: 
         raise HTTPException(
             status_code=409,
             detail=f"Account still has {tx_count} transaction(s); delete them first.",
+        )
+    sched_count = db.query(ScheduledTxn).filter(ScheduledTxn.account_id == account_id).count()
+    if sched_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Account is referenced by {sched_count} scheduled-recording "
+                "rule(s); delete or re-target those first."
+            ),
         )
     db.query(BalanceAdjustment).filter(
         BalanceAdjustment.account_id == account_id

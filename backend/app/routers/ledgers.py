@@ -8,6 +8,7 @@ from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.budget import Budget, BudgetAlert
 from app.models.ledger import Ledger
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.ledger import LedgerCreate, LedgerRead, LedgerSwitch, LedgerUpdate
@@ -163,6 +164,7 @@ def delete_ledger(
     # ledger, so they go with it (same transaction, atomic).
     db.query(BudgetAlert).filter(BudgetAlert.ledger_id == ledger_id).delete(synchronize_session=False)
     db.query(Budget).filter(Budget.ledger_id == ledger_id).delete(synchronize_session=False)
+    db.query(ScheduledTxn).filter(ScheduledTxn.ledger_id == ledger_id).delete(synchronize_session=False)
 
     # Unset user's active ledger if this was the active one
     user = db.get(User, ledger.owner_id)

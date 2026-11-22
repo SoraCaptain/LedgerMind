@@ -34,6 +34,7 @@ from app.agent.tools.ledgers_tools import list_ledgers_tool, switch_ledger_tool
 from app.agent.tools.transactions_tools import _get_session
 from app.models.account import Account, AccountType
 from app.models.balance_adjustment import BalanceAdjustment
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.services.account_currency import cascade_account_currency
 from app.services.exchange_rate import get_rate
@@ -430,6 +431,12 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
         ).count()
         if tx_count > 0:
             return {"reply": tr(lang, "del_acc.has_txns", name=acc.name, n=tx_count)}
+
+        sched_count = db.query(ScheduledTxn).filter(
+            ScheduledTxn.account_id == acc.id
+        ).count()
+        if sched_count > 0:
+            return {"reply": tr(lang, "del_acc.has_sched", name=acc.name, n=sched_count)}
 
         adj_count = db.query(BalanceAdjustment).filter(
             BalanceAdjustment.account_id == acc.id

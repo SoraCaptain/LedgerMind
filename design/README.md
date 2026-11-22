@@ -18,3 +18,4 @@
 | LEDGER_IMPORT_DESIGN.md | 外部账本导入对账（CSV/Excel，P0-P7） | 已实现（2026-10-12） |
 | LEDGER_IMPORT_PLAN.md | 外部账本导入对账执行记录（P0-P7 落地过程） | 已实现（2026-10-12 归档） |
 | STATEMENT_RECONCILE_DESIGN.md | 月结单 PDF 对账 | 已实现（2026-10-12 归档） |
+| SCHEDULED_TXN_DESIGN.md | 定时记账（规则 CRUD + 到期自动记账 + agent/前端） | 已实现（2026-11-22 归档） |

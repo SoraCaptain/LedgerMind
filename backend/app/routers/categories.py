@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import get_current_user
 from app.database import get_db
 from app.models.category import Category
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.category import CategoryCreate, CategoryRead, CategoryUpdate
@@ -107,12 +108,13 @@ def delete_category(category_id: int, user: User = Depends(get_current_user), db
     # Categories are user-scoped but referenced by transactions across all
     # ledgers — deleting one in use would hit the FK as a raw IntegrityError.
     use_count = db.query(Transaction).filter(Transaction.category_id == category_id).count()
-    if use_count:
+    sched_count = db.query(ScheduledTxn).filter(ScheduledTxn.category_id == category_id).count()
+    if use_count or sched_count:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                f"Category '{category.name}' is used by {use_count} transaction(s); "
-                "re-categorize or delete them first."
+                f"Category '{category.name}' is used by {use_count} transaction(s) "
+                f"and {sched_count} scheduled rule(s); re-categorize or delete them first."
             ),
         )
     db.delete(category)

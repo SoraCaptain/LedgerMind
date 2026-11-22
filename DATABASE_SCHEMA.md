@@ -1,6 +1,6 @@
 # LedgerMind 数据库表结构
 
-共 **11 张表**，模型定义位于 `backend/app/models/`。表由 `main.py` lifespan 自动创建（`Base.metadata.create_all()`），Alembic 仅用于迁移历史。
+共 **12 张表**，模型定义位于 `backend/app/models/`。表由 `main.py` lifespan 自动创建（`Base.metadata.create_all()`），Alembic 仅用于迁移历史。
 
 ## 1. `users` — 用户
 
@@ -164,6 +164,26 @@ transaction flows 计入可见余额，`accounts.balance` 不再被修改，删�
 习惯分组（`_fetch_groups`）+ 90 天分类汇总，输出经 classifier prompt 的「用户画像」块注入。
 刷新时机：`POST /agent/profile/refresh` 手动；`runtime.chat()` 检测到陈旧时后台 fire-and-forget。
 迁移：`c5d9e3f2a1b7`。
+
+## 12. `scheduled_txns` — 定时记账规则
+
+| 字段 | 类型 | 约束 / 默认值 | 说明 |
+|---|---|---|---|
+| id | Integer | PK, index | |
+| user_id | Integer | NOT NULL, FK → `users.id`, index | 规则属于用户 |
+| ledger_id | Integer | NOT NULL, FK → `ledgers.id`, index | 记入哪本账 |
+| account_id | Integer | NOT NULL, FK → `accounts.id`, index | 支出/收入账户 |
+| category_id | Integer | NULL, FK → `categories.id` | 可选分类 |
+| type | String(10) | NOT NULL, 默认 `expense` | expense / income |
+| title | String(120) | NULL | 记账时默认「定期支出/定期收入」 |
+| frequency | String(10) | NOT NULL, 默认 `monthly` | daily / weekly / monthly / quarterly / yearly |
+| amount | Numeric(18,4) | NOT NULL | > 0 |
+| currency | String(3) | NOT NULL | 规则货币（默认取账户货币，不强制相等） |
+| start_date | Date | NOT NULL | 周期锚点（用户指定的记账日） |
+| next_due | Date | NOT NULL, index | 服务端派生：锚点序列中严格晚于今天的首个出现日 |
+| created_at / updated_at | DateTime | 默认 now | |
+
+出现日恒从 `start_date` 重推导（月末锥到目标月长，不漂移：1/31 → 2/28 → 3/31）；`next_due` 只是筛选缓存。调度器（`services/scheduled_txn.run_due_schedules`，`main.py` lifespan 每 60s 单实例 loop）到期自动建交易（`txn_date = 出现日`，`notes = 定时自动记账 #<规则id>`），交易插入与 next_due 推进同 commit；宕机补记上限 `SCHEDULED_CATCHUP_MAX`（默认 6）。跨币种规则每次按出现日当天汇率折算。REST `/api/v1/scheduled` CRUD；agent 前门意图 `scheduled_txn`（nodes/scheduled.py）。生命周期：账本删除→规则连删；账户/分类被规则引用→删除被阻断（409）。迁移：`1bf02b9b3a28`。
 
 ## 关系图
 

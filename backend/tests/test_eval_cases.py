@@ -18,7 +18,7 @@ ALL_INTENTS = {
     "update_or_delete_transaction", "parse_receipt", "create_ledger",
     "adjust_balance", "update_account", "update_ledger", "delete_ledger",
     "query_ledger_currency", "query_accounts", "delete_account", "analysis",
-    "parse_statement",
+    "parse_statement", "scheduled_txn",
 }
 
 

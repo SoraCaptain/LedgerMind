@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.database import SessionLocal
 from app.models.account import Account, AccountType
 from app.models.balance_adjustment import BalanceAdjustment
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.services.account_balance import current_balance, record_balance_adjustment, transaction_flows
 
@@ -192,6 +193,15 @@ def delete_account_tool(account_id: int, user_id: int | None = None, config: Run
             return json.dumps({
                 "error": f"Account still has {tx_count} transaction(s); delete them first.",
                 "tx_count": tx_count,
+            })
+        sched_count = db.query(ScheduledTxn).filter(
+            ScheduledTxn.account_id == account_id
+        ).count()
+        if sched_count > 0:
+            return json.dumps({
+                "error": (f"Account is referenced by {sched_count} scheduled-recording "
+                          "rule(s); delete or re-target those first."),
+                "sched_count": sched_count,
             })
         adjustments_deleted = db.query(BalanceAdjustment).filter(
             BalanceAdjustment.account_id == account_id

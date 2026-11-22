@@ -8,7 +8,7 @@ import {
   Menu,
   BarChart3,
   BookOpen,
-  PiggyBank,
+  PiggyBank, CalendarClock,
   Tags,
   X,
 } from 'lucide-react';
@@ -28,6 +28,7 @@ const moreLinks: { to: string; labelKey: TfKey; icon: typeof Wallet }[] = [
   { to: '/ledgers', labelKey: 'nav.ledgers', icon: BookOpen },
   { to: '/categories', labelKey: 'nav.categories', icon: Tags },
   { to: '/budgets', labelKey: 'nav.budgets', icon: PiggyBank },
+  { to: '/scheduled', labelKey: 'nav.scheduled', icon: CalendarClock },
 ];
 
 export function BottomNav() {

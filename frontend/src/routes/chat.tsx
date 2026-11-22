@@ -193,6 +193,7 @@ const AGENT_DATA_QUERY_KEYS = [
   'categories',
   'ledgers',
   'budgets',
+  'scheduled',
   'report-monthly',
   'report-balances',
   'summary',

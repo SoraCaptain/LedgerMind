@@ -94,7 +94,7 @@ INTENT_PROMPT = """你是 LedgerMind 记账助手的意图路由模块。只从�
 用户画像：{profile_context}
 {attachment_note}
 意图清单：
-record_transaction：记一笔账（支出/收入/转账/补记，无论信息全不全）
+record_transaction：记一笔账（支出/收入/转账/补记，无论信息全不全；「自动/定时/周期记账」不属此意图，走 scheduled_txn）
 query_transactions：看交易明细列表、某分类/某账户包括哪些；「最高/最低/最大/最少/最贵的N笔/哪笔」要列举具体交易的也是本意图
 report_summary：当前时段汇总（今天/本周/本月/今年花了多少、收支如何）；「换成X币统计/看看」属此意图
 report_period：过去或特定时段的报告（上个月的报告/9月账单/2025年/某起止区间）；「9月账单」是本意图不是对账
@@ -102,6 +102,7 @@ analysis：需要对比/趋势/预测/找规律/组合计算的问题；单纯�
 update_or_delete_transaction：修改/删除某笔交易（退款/退货/冲正是【记】一笔新账不足修改——那走 record_transaction，即使用了 #序号 指代原交易；代购垫付的「剩下的他不会给了/认赔/当坏账/重开」是改那笔交易的字段，走本意图不是记新账）
 parse_receipt：用户发送了图片（小票/截图/拍照记账）
 parse_statement：用户发送月结单 PDF 或账单/账本导出文件（CSV/Excel，如微信账单、其他记账 app 导出），或明确要求对账/核对账单/核对月结单/导入账本
+scheduled_txn：定时/自动/周期记账规则的管理——新建（「每月15号自动记一笔3500的房租」「每周自动记50地铁」）、查看/罗列/有哪些、修改（改金额/改周期）、删除/取消（「停掉那个自动记账」）。触发词：定时/自动记/每隔/循环记账。它不是当场记一笔（record_transaction），也不是预算限额（budget）
 budget：预算相关（设置预算/预算建议规划/预算执行情况）
 manage：账户·账本·分类·货币·汇率·账户余额的管理操作——建立、修改、删除、查询、切换账本。「余额改成X/余额加X/调低/账户【余额】少了X」是调余额属此意图；「八达通充了200/花了X」是记账不是管理；「换成X币统计」是报表不是管理
 help：闲聊/无关/无法理解
@@ -273,8 +274,8 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
         pending_question
         and re.fullmatch(r"#\d+", (state.get("text") or "").strip() or "")
         and (
-            (state.get("hitl_data") or {}).get("user_choice") in ("refund_pick", "proxy_pick")
-            or (state.get("preliminary_data") or {}).get("user_choice") in ("refund_pick", "proxy_pick")
+            (state.get("hitl_data") or {}).get("user_choice") in ("refund_pick", "proxy_pick", "scheduled_pick")
+            or (state.get("preliminary_data") or {}).get("user_choice") in ("refund_pick", "proxy_pick", "scheduled_pick")
         )
     ):
         return {

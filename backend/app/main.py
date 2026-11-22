@@ -28,6 +28,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         logger.info("agent_runtime_initialized")
     except Exception as exc:
         logger.warning("agent_runtime_init_failed", error=str(exc))
+    _start_scheduled_loop()
     logger.info("ledgermind_ready")
     yield
     # Flush pending Langfuse spans and reap the client's background threads
@@ -35,7 +36,45 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     from app.agent.observability import shutdown_tracing
 
     await asyncio.to_thread(shutdown_tracing)
+    _stop_scheduled_loop()
     logger.info("ledgermind_shutdown")
+
+
+# Background loop firing due scheduled-txn rules. The module-level task
+# reference is REQUIRED — asyncio keeps only weak refs to tasks, an
+# unreferenced one can be garbage-collected mid-flight.
+_scheduled_task: asyncio.Task | None = None
+_SCHEDULED_TICK_SEC = 60
+
+
+def _start_scheduled_loop() -> None:
+    """Single-instance scheduler: one backend replica (docker-compose), no
+    row locking. Skipped on SQLite (tests) — the service functions are
+    exercised directly there."""
+    global _scheduled_task
+    if settings.DATABASE_URL.startswith("sqlite"):
+        return
+
+    async def _loop() -> None:
+        from app.services.scheduled_txn import run_due_schedules
+        while True:
+            try:
+                await asyncio.to_thread(run_due_schedules)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error("scheduled_tick_failed", error=str(exc))
+            await asyncio.sleep(_SCHEDULED_TICK_SEC)
+
+    _scheduled_task = asyncio.create_task(_loop())
+    logger.info("scheduled_loop_started", tick_sec=_SCHEDULED_TICK_SEC)
+
+
+def _stop_scheduled_loop() -> None:
+    global _scheduled_task
+    if _scheduled_task is not None:
+        _scheduled_task.cancel()
+        _scheduled_task = None
 
 
 def _create_tables() -> None:
@@ -50,6 +89,7 @@ def _create_tables() -> None:
     import app.models.currency  # noqa: F401
     import app.models.transaction  # noqa: F401
     import app.models.budget  # noqa: F401
+    import app.models.scheduled_txn  # noqa: F401
     import app.models.chat_message  # noqa: F401
     import app.models.user_profile  # noqa: F401
 
@@ -136,6 +176,7 @@ if _origins:
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 from app.routers import accounts, categories, transactions, reports, users, ledgers, budgets  # noqa: E402
+from app.routers import scheduled as scheduled_router  # noqa: E402
 from app.routers import attachments as attachments_router  # noqa: E402
 from app.routers.auth import router as auth_router  # noqa: E402
 from app.routers.currencies import router as currencies_router  # noqa: E402
@@ -160,6 +201,7 @@ app.include_router(users.router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(ledgers.router, prefix="/api/v1")
 app.include_router(budgets.router, prefix="/api/v1")
+app.include_router(scheduled_router.router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
 app.include_router(upload_router, prefix="/api/v1")
 app.include_router(attachments_router.router, prefix="/api/v1")

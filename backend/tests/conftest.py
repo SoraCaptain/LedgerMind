@@ -54,6 +54,7 @@ def create_tables():
     import app.models.transaction  # noqa: F401
     import app.models.txn_attachment  # noqa: F401
     import app.models.budget  # noqa: F401
+    import app.models.scheduled_txn  # noqa: F401
     import app.models.chat_message  # noqa: F401
     import app.models.user_profile  # noqa: F401
 

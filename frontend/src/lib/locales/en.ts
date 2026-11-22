@@ -29,6 +29,7 @@ const en: Record<keyof typeof zh, string> = {
   'nav.ledgers': 'Ledgers',
   'nav.categories': 'Categories',
   'nav.budgets': 'Budgets',
+  'nav.scheduled': 'Scheduled',
   'nav.chat': 'AI Chat',
 
   // ── top bar ──
@@ -262,6 +263,38 @@ const en: Record<keyof typeof zh, string> = {
   'budget.comingSoon': '📋 Budget management coming soon',
   'budget.blurb':
     'Set monthly budgets, track spending by category, and get alerts when you exceed your limits.',
+
+  // ── scheduled page ──
+  'sched.pageTitle': '⏰ Scheduled',
+  'sched.empty': 'No recurring rules yet. Add one and it records automatically when due.',
+  'sched.addTitle': '➕ Add Recurring Rule',
+  'sched.editTitle': 'Edit Recurring Rule',
+  'sched.nameLabel': 'Title (optional)',
+  'sched.namePh': 'e.g. Rent',
+  'sched.type': 'Type',
+  'sched.typeExpense': 'Expense',
+  'sched.typeIncome': 'Income',
+  'sched.amount': 'Amount',
+  'sched.currency': 'Currency',
+  'sched.frequency': 'Frequency',
+  'sched.freqDaily': 'Daily',
+  'sched.freqWeekly': 'Weekly',
+  'sched.freqMonthly': 'Monthly',
+  'sched.freqQuarterly': 'Quarterly',
+  'sched.freqYearly': 'Yearly',
+  'sched.account': 'Account',
+  'sched.ledger': 'Ledger',
+  'sched.category': 'Category (optional)',
+  'sched.noneCategory': 'No category',
+  'sched.startDate': 'Anchor date (record day)',
+  'sched.nextDue': 'Next record',
+  'sched.actions': 'Actions',
+  'sched.edit': 'Edit',
+  'sched.deleteAria': 'Delete',
+  'sched.delTitle': 'Delete Recurring Rule',
+  'sched.delMsg1': 'Delete #{id} ({title})? Already-recorded transactions are unaffected.',
+  'sched.untitled': '(untitled)',
+  'sched.pickAccount': 'Select account…',
 
   // ── AI chat ──
   'chat.title': 'AI Assistant',

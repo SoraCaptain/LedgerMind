@@ -413,3 +413,49 @@ class TestRouterExtractorSeam:
             "conversation_history": []})
         assert out["intent"] == "query_transactions"
         assert out["preliminary_data"]["limit"] == 10
+
+
+class TestScheduledAnchorRules:
+    """Deterministic 每月N号/每周X anchors — rule output overrides the LLM."""
+
+    def test_monthly_day_in_long_month(self):
+        from app.agent.graphs.extractors import _apply_date_rules
+        data = {}
+        # the 15th is still ahead this month → anchors this month
+        _apply_date_rules("scheduled_txn", "每月15号自动记3500房租", data, date(2026, 10, 8))
+        assert data["start_date"] == "2026-10-15"
+
+    def test_monthly_day_passed_goes_next_month(self):
+        from app.agent.graphs.extractors import _apply_date_rules
+        data = {}
+        _apply_date_rules("scheduled_txn", "每月7号自动记一笔", data, date(2026, 10, 8))
+        assert data["start_date"] == "2026-11-07"
+
+    def test_monthly_31_in_short_month_keeps_day_31(self):
+        # October has 30... 31 days; use November: anchor must be 12-31,
+        # NOT clamped to a wrong day inside a 30-day month
+        from app.agent.graphs.extractors import _apply_date_rules
+        data = {}
+        _apply_date_rules("scheduled_txn", "每月31号自动记一笔", data, date(2026, 11, 8))
+        assert data["start_date"] == "2026-12-31"
+
+    def test_monthly_30_in_february_march_anchor(self):
+        from app.agent.graphs.extractors import _apply_date_rules
+        data = {}
+        _apply_date_rules("scheduled_txn", "每个月30号交房租", data, date(2026, 2, 10))
+        assert data["start_date"] == "2026-03-30"
+
+    def test_weekly_day_strictly_after_today(self):
+        from app.agent.graphs.extractors import _apply_date_rules
+        data = {}
+        # TODAY (2026-10-08) IS a Thursday — anchor goes to next Thursday
+        _apply_date_rules("scheduled_txn", "每周四定时记50地铁", data, TODAY)
+        assert data["start_date"] == "2026-10-15"
+        data = {}
+        _apply_date_rules("scheduled_txn", "每周三定时记50地铁", data, TODAY)
+        assert data["start_date"] == "2026-10-14"
+
+    def test_no_day_mentioned_no_rule(self):
+        data = {}
+        sanitize_date_fields("scheduled_txn", "每月自动记3500房租", data)
+        assert "start_date" not in data

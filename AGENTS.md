@@ -21,7 +21,7 @@ app/agent/
 ├── runtime.py              # LedgerGraphRuntime (graph + memory + HITL)
 ├── graphs/
 │   ├── ledger_graph.py     # StateGraph: intent_classifier → router → handlers
-│   └── extractors.py       # 槽位抽取（5 肥意图）+ manage/budget 家族二级分发；date 规则确定性优先；classifier 前门仅 11 个意图
+│   └── extractors.py       # 槽位抽取（6 肥意图）+ manage/budget 家族二级分发；date 规则确定性优先；classifier 前门 12 个意图
 ├── tools/                  # Native @tool（analyst 只绑只读分析集；业务写路径走 handler 节点）
 │   ├── transactions_tools.py
 │   ├── ledgers_tools.py
@@ -37,6 +37,8 @@ Agent entry: `POST /api/v1/agent/chat` (also used by Signal webhook as primary p
 
 CSV/XLSX exports (WeChat bills, other apps' ledgers — tuantuan etc.) route to the import pipeline instead (`nodes/ledger_import.py`, design in `design/LEDGER_IMPORT_DESIGN.md`, implemented): `services/tabular_import.py` parses deterministically (wechat_pay profile; unknown schemas get ONE validated LLM column-role mapping, then direction tokens resolve dictionary-first via DIRECTION_WORDS — one LLM gap-fill call only for dictionary-unknown tokens, refused values keep parking in 未核对) into the same `NormalizedStatement`, then the node walks: per-label account mapping (card last-4 / aliases; merged ask `N=账户名|新建|跳过`, answers persist as `accounts.aliases`) → category mapping (same-name passthrough + one LLM proposal + confirm; persists `categories.aliases`) → source-ledger mapping (the source app's ledger column outranks currency; persists `ledgers.aliases`) → WeChat bills ALWAYS ask which ledger (user rule) → files over `IMPORT_CHUNK_TRIGGER_ROWS` (500) walk in calendar blocks (newest-first, month expressions like 只对5-7月 anywhere, actionless blocks auto-skip, 继续/停 navigation) → confirm-gated actions; cross-currency recording batches FX via frankfurter timeseries per (pair, month), failures park as 未核对 instead of converting wrong. Neutral rows (充值/提现/还款/零钱通) list but never auto-record; 红包提现 is real income into 零钱.
 
+**定时记账** (`design/SCHEDULED_TXN_DESIGN.md`): `scheduled_txns` 规则表（金额/周期 daily~yearly 默认 monthly/账户/账本/货币/锚点日），出现日恒从锚点重推导（月末锥制不漂移），`main.py` lifespan 每 60s 调 `services/scheduled_txn.run_due_schedules` 到期自动建交易（与 next_due 推进同 commit，单实例）；REST `/api/v1/scheduled` CRUD + 前端 `/scheduled` 页；agent 前门意图 `scheduled_txn`（`nodes/scheduled.py`：create 未点名账本时货币=账本货币直用，否则跨账本/切账本菜单，切账本轮复用 `switch_ledger` 标记但不改活动账本；list/update/delete 支持 #id）。
+
 ### HITL mechanism
 
 **Manual state-machine HITL** (langgraph 0.1.5 compatible — too old for builtin `interrupt()`/`Command(resume=...)`):
@@ -50,7 +52,7 @@ CSV/XLSX exports (WeChat bills, other apps' ledgers — tuantuan etc.) route to 
 
 ### 新增 agent 能力的落点判定（classifier 已瘦身，别再喂胖它）
 
-前门 `INTENT_PROMPT` 仅 11 个意图，趋于冻结。新需求按性质落层，**默认不改前门**：
+前门 `INTENT_PROMPT` 12 个意图，趋于冻结。新需求按性质落层，**默认不改前门**：
 
 | 需求性质 | 落点 |
 |---|---|
@@ -166,7 +168,7 @@ New models must be imported in **three places** for autodiscovery:
 - `backend/alembic/env.py`
 - `backend/tests/conftest.py` (`create_tables`)
 
-Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message`, `user_profile`, `txn_attachments` (12 tables — see DATABASE_SCHEMA.md).
+Current models: `user`, `ledger`, `account`, `category`, `currency`, `transaction`, `budget`, `budget_alert`, `balance_adjustment`, `chat_message`, `user_profile`, `txn_attachments`, `scheduled_txn` (13 tables — see DATABASE_SCHEMA.md).
 
 ## Key env vars
 
@@ -187,6 +189,7 @@ Current models: `user`, `ledger`, `account`, `category`, `currency`, `transactio
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | (empty) | Langfuse 项目密钥；两者齐全且开关打开才生效 |
 | `LANGFUSE_HOST` | (empty) | Langfuse server 地址；空 = https://cloud.langfuse.com |
 | `PENDING_INTERRUPT_TTL_MIN` | 10 | HITL pending state timeout |
+| `SCHEDULED_CATCHUP_MAX` | 6 | 定时记账每规则补记上限（调度宕机期错过的出现日，超出丢弃最旧；见 `services/scheduled_txn.py`） |
 | `USER_TIMEZONE` | Asia/Hong_Kong | 导入账单/结单源设备的墙钟时区；入库时转 naive UTC（非法值启动即报错） |
 | `FILE_RECOVER_WINDOW_H` | 24 | 裸 parse_statement（无附件）可重提最近上传账单文件的窗口期；确认后才继续 |
 | `RECONCILE_DATE_BUFFER_DAYS` | 2 | 对账匹配日期窗口（有交易日的条目） |

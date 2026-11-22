@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.models.budget import Budget, BudgetAlert
 from app.models.ledger import Ledger
+from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.models.user import User
 
@@ -103,6 +104,9 @@ def delete_ledger_tool(ledger_id: int, user_id: int, config: RunnableConfig | No
         budgets_deleted = db.query(Budget).filter(
             Budget.ledger_id == ledger_id
         ).delete(synchronize_session=False)
+        scheduled_deleted = db.query(ScheduledTxn).filter(
+            ScheduledTxn.ledger_id == ledger_id
+        ).delete(synchronize_session=False)
 
         user = db.get(User, user_id)
         was_active = bool(user and user.last_ledger_id == ledger_id)
@@ -117,6 +121,7 @@ def delete_ledger_tool(ledger_id: int, user_id: int, config: RunnableConfig | No
             "ok": True, "ledger_id": ledger_id, "name": name,
             "currency": currency, "was_active": was_active,
             "budgets_deleted": budgets_deleted, "alerts_deleted": alerts_deleted,
+            "scheduled_deleted": scheduled_deleted,
         })
     except Exception as e:
         db.rollback()
