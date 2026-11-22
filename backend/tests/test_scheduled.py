@@ -6,6 +6,7 @@ import pytest
 
 from sqlalchemy.orm import sessionmaker
 
+from app.models.account import Account
 from app.models.scheduled_txn import ScheduledTxn
 from app.models.transaction import Transaction
 from app.services import scheduled_txn as svc
@@ -265,6 +266,192 @@ class TestScheduler:
         assert rule.next_due == date(2026, 1, 10)  # unchanged — retry next tick
 
 
+# ── transfers ──────────────────────────────────────────────────────────────
+
+def _make_transfer(client, from_id, to_id, **over):
+    payload = {
+        "amount": 5000, "currency": "CNY", "frequency": "monthly",
+        "account_id": from_id, "ledger_id": 1, "type": "transfer",
+        "to_account_id": to_id, "title": "房贷自动转账",
+        "start_date": "2026-07-15",
+    }
+    payload.update(over)
+    resp = client.post("/api/v1/scheduled/", json=payload)
+    return resp
+
+
+class TestScheduledTransferREST:
+    def test_same_currency_transfer(self, client):
+        a1 = _make_account(client, "转出CNY")
+        a2 = _make_account(client, "转入CNY")
+        r = _make_transfer(client, a1["id"], a2["id"])
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["to_currency"] is None and body["to_amount"] is None
+        assert body["to_account_name"] == "转入CNY"
+
+    def test_same_currency_rejects_to_amount(self, client):
+        a1 = _make_account(client, "转出CNY2")
+        a2 = _make_account(client, "转入CNY2")
+        r = _make_transfer(client, a1["id"], a2["id"], to_amount=100)
+        assert r.status_code == 422
+        assert "meaningless" in r.json()["detail"]
+
+    def test_cross_currency_requires_and_stores_to_amount(self, client):
+        a1 = _make_account(client, "转出CNY3")
+        a2 = _make_account(client, "转入HKD3", currency="HKD")
+        r = _make_transfer(client, a1["id"], a2["id"])
+        assert r.status_code == 422  # missing to_amount
+        assert "to_amount" in r.json()["detail"]
+        r = _make_transfer(client, a1["id"], a2["id"], to_amount=5500)
+        assert r.status_code == 201, r.text
+        assert r.json()["to_currency"] == "HKD"
+        assert float(r.json()["to_amount"]) == 5500.0
+
+    def test_transfer_currency_must_equal_from_account(self, client):
+        a1 = _make_account(client, "转出CNY4")
+        a2 = _make_account(client, "转入CNY4")
+        r = _make_transfer(client, a1["id"], a2["id"], currency="HKD")
+        assert r.status_code == 422
+        assert "转出账户货币" in r.json()["detail"]
+
+    def test_same_account_rejected(self, client):
+        a1 = _make_account(client, "自转账户")
+        r = _make_transfer(client, a1["id"], a1["id"])
+        assert r.status_code == 422
+
+    def test_non_transfer_rejects_transfer_fields(self, client):
+        a1 = _make_account(client, "普转A")
+        a2 = _make_account(client, "普转B")
+        r = client.post("/api/v1/scheduled/", json={
+            "amount": 5, "currency": "CNY", "account_id": a1["id"],
+            "ledger_id": 1, "to_account_id": a2["id"]})
+        assert r.status_code == 422
+
+    def test_put_transfer_currency_rejected(self, client):
+        a1 = _make_account(client, "转出CNY5")
+        a2 = _make_account(client, "转入CNY5")
+        rule = _make_transfer(client, a1["id"], a2["id"]).json()
+        r = client.put(f"/api/v1/scheduled/{rule['id']}", json={"currency": "HKD"})
+        assert r.status_code == 422
+        assert "account_id" in r.json()["detail"]
+
+    def test_put_flip_transfer_to_expense_clears_fields(self, client):
+        a1 = _make_account(client, "转出CNY6")
+        a2 = _make_account(client, "转入CNY6")
+        rule = _make_transfer(client, a1["id"], a2["id"]).json()
+        r = client.put(f"/api/v1/scheduled/{rule['id']}", json={"type": "expense"})
+        assert r.status_code == 200, r.text
+        assert r.json()["to_account_id"] is None and r.json()["to_amount"] is None
+
+    def test_put_flip_expense_to_transfer_requires_to_account(self, client):
+        a1 = _make_account(client, "转出CNY7")
+        rule = _make_rule(client, a1["id"])
+        r = client.put(f"/api/v1/scheduled/{rule['id']}", json={"type": "transfer"})
+        assert r.status_code == 422
+
+
+class TestScheduledTransferFire:
+    def _transfer_rule(self, db, from_acc, to_acc, **over):
+        fields = dict(
+            user_id=1, ledger_id=1, account_id=from_acc["id"],
+            to_account_id=to_acc["id"], category_id=None, type="transfer",
+            title="自动转账", frequency="monthly", amount=5000,
+            currency=from_acc["default_currency"], start_date=date(2026, 2, 10),
+            next_due=date(2026, 2, 10),
+        )
+        fields.update(over)
+        rule = ScheduledTxn(**fields)
+        db.add(rule)
+        db.flush()
+        return rule
+
+    def test_same_currency_fire(self, client, db, monkeypatch):
+        monkeypatch.setattr(svc, "SessionLocal", _join_fixture_session(db))
+        a1 = _make_account(client, "fCNY")
+        a2 = _make_account(client, "tCNY")
+        rule = self._transfer_rule(db, a1, a2)
+        assert svc.run_due_schedules(now=datetime(2026, 2, 15)) == 1
+        tx = db.query(Transaction).one()
+        assert tx.type == "transfer"
+        assert tx.to_account_id == a2["id"]
+        assert tx.to_amount is None and tx.to_currency is None
+        assert tx.title == "自动转账"
+
+    def test_cross_currency_fire_fixed_amount(self, client, db, monkeypatch):
+        monkeypatch.setattr(svc, "SessionLocal", _join_fixture_session(db))
+        a1 = _make_account(client, "fCNY2")
+        a2 = _make_account(client, "tHKD2", currency="HKD")
+        rule = self._transfer_rule(db, a1, a2, to_amount=5500, to_currency="HKD")
+        assert svc.run_due_schedules(now=datetime(2026, 2, 15)) == 1
+        tx = db.query(Transaction).one()
+        assert float(tx.to_amount) == 5500.0
+        assert tx.to_currency == "HKD"
+        db.refresh(rule)
+        assert rule.next_due == date(2026, 3, 10)
+
+    def test_drift_structural_skip_sets_last_error(self, client, db, monkeypatch):
+        monkeypatch.setattr(svc, "SessionLocal", _join_fixture_session(db))
+        a1 = _make_account(client, "fCNY3")
+        a2 = _make_account(client, "tCNY3")
+        rule = self._transfer_rule(db, a1, a2)
+        # to-account becomes an HKD account after the rule was created
+        db.query(Account).filter(Account.id == a2["id"]).update(
+            {"default_currency": "HKD"})
+        db.flush()
+        assert svc.run_due_schedules(now=datetime(2026, 2, 15)) == 0
+        assert db.query(Transaction).count() == 0
+        db.refresh(rule)
+        assert rule.next_due == date(2026, 3, 10)  # advanced past the skip
+        assert rule.last_error and "drifted" in rule.last_error
+
+    def test_from_side_drift_structural_skip(self, client, db, monkeypatch):
+        monkeypatch.setattr(svc, "SessionLocal", _join_fixture_session(db))
+        a1 = _make_account(client, "fCNY5")
+        a2 = _make_account(client, "tCNY5")
+        rule = self._transfer_rule(db, a1, a2)
+        db.query(Account).filter(Account.id == a1["id"]).update(
+            {"default_currency": "HKD"})
+        db.flush()
+        assert svc.run_due_schedules(now=datetime(2026, 2, 15)) == 0
+        assert db.query(Transaction).count() == 0
+        db.refresh(rule)
+        assert rule.last_error and "from-account currency" in rule.last_error
+
+    def test_fixed_amount_snapshot_drift_structural_skip(self, client, db, monkeypatch):
+        monkeypatch.setattr(svc, "SessionLocal", _join_fixture_session(db))
+        a1 = _make_account(client, "fCNY6")
+        a2 = _make_account(client, "tHKD6", currency="HKD")
+        rule = self._transfer_rule(db, a1, a2, to_amount=5500, to_currency="HKD")
+        db.query(Account).filter(Account.id == a2["id"]).update(
+            {"default_currency": "USD"})
+        db.flush()
+        assert svc.run_due_schedules(now=datetime(2026, 2, 15)) == 0
+        assert db.query(Transaction).count() == 0
+        db.refresh(rule)
+        assert rule.last_error and "quoted in HKD" in rule.last_error
+
+    def test_recovery_clears_last_error(self, client, db, monkeypatch):
+        monkeypatch.setattr(svc, "SessionLocal", _join_fixture_session(db))
+        a1 = _make_account(client, "fCNY4")
+        a2 = _make_account(client, "tCNY4")
+        rule = self._transfer_rule(db, a1, a2)
+        db.query(Account).filter(Account.id == a2["id"]).update(
+            {"default_currency": "HKD"})
+        db.flush()
+        svc.run_due_schedules(now=datetime(2026, 2, 15))
+        db.refresh(rule)
+        assert rule.last_error
+        # user fixes the account back — next fire records and clears
+        db.query(Account).filter(Account.id == a2["id"]).update(
+            {"default_currency": "CNY"})
+        db.flush()
+        assert svc.run_due_schedules(now=datetime(2026, 4, 1)) == 1
+        db.refresh(rule)
+        assert rule.last_error is None
+        assert db.query(Transaction).count() == 1
+
+
 # ── reference lifecycle (dangling-FK guards) ──────────────────────────────
 
 class TestLifecycle:
@@ -285,6 +472,14 @@ class TestLifecycle:
         r = client.delete(f"/api/v1/accounts/{acc['id']}")
         assert r.status_code == 409
         assert "scheduled" in r.json()["detail"]
+
+    def test_account_delete_blocked_by_to_account(self, client):
+        a1 = _make_account(client, "转出被引")
+        a2 = _make_account(client, "转入被引")
+        r = _make_transfer(client, a1["id"], a2["id"])
+        assert r.status_code == 201
+        resp = client.delete(f"/api/v1/accounts/{a2['id']}")
+        assert resp.status_code == 409
 
     def test_category_delete_blocked_by_rule(self, client):
         r = client.post("/api/v1/categories/", json={"name": "房租", "type": "expense"})

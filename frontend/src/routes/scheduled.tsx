@@ -8,7 +8,7 @@ import { useT, type TfKey } from '../lib/i18n';
 
 type Rule = {
   id: number;
-  type: 'expense' | 'income';
+  type: 'expense' | 'income' | 'transfer';
   title: string | null;
   frequency: string;
   amount: number | string;
@@ -18,13 +18,17 @@ type Rule = {
   account_id: number;
   ledger_id: number;
   category_id: number | null;
+  to_account_id?: number | null;
+  to_amount?: number | string | null;
   account_name?: string | null;
   ledger_name?: string | null;
   category_name?: string | null;
+  to_account_name?: string | null;
+  last_error?: string | null;
 };
 
 type Form = {
-  type: 'expense' | 'income';
+  type: 'expense' | 'income' | 'transfer';
   title: string;
   amount: string;
   currency: string;
@@ -33,6 +37,8 @@ type Form = {
   ledger_id: string;
   category_id: string;
   start_date: string;
+  to_account_id: string;
+  to_amount: string;
 };
 
 const FREQ_KEYS: Record<string, TfKey> = {
@@ -61,6 +67,8 @@ function blankForm(ledgers: any[], activeLedgerId: number | null | undefined): F
     ledger_id: active ? String(active.id) : ledgers?.[0] ? String(ledgers[0].id) : '',
     category_id: '',
     start_date: todayStr(),
+    to_account_id: '',
+    to_amount: '',
   };
 }
 
@@ -75,6 +83,8 @@ function ruleToForm(r: Rule): Form {
     ledger_id: String(r.ledger_id),
     category_id: r.category_id ? String(r.category_id) : '',
     start_date: r.start_date,
+    to_account_id: r.to_account_id ? String(r.to_account_id) : '',
+    to_amount: r.to_amount != null ? String(r.to_amount) : '',
   };
 }
 
@@ -89,6 +99,8 @@ function formPayload(f: Form) {
     ledger_id: Number(f.ledger_id),
     category_id: f.category_id ? Number(f.category_id) : null,
     start_date: f.start_date,
+    to_account_id: f.type === 'transfer' && f.to_account_id ? Number(f.to_account_id) : null,
+    to_amount: f.type === 'transfer' && f.to_amount !== '' ? Number(f.to_amount) : null,
   };
 }
 
@@ -117,14 +129,14 @@ function RuleFields({
       <label className="flex flex-col gap-1 text-xs text-gray-400">
         {tr('sched.type')}
         <div className="flex rounded overflow-hidden border border-border text-sm">
-          {(['expense', 'income'] as const).map((t) => (
+          {(['expense', 'income', 'transfer'] as const).map((t) => (
             <button
               key={t}
               type="button"
-              className={`flex-1 px-3 py-2 md:py-1.5 ${form.type === t ? 'bg-blue-600 text-white' : 'bg-surface text-gray-300'}`}
-              onClick={() => setForm((f) => ({ ...f, type: t, category_id: '' }))}
+              className={`flex-1 px-2 py-2 md:py-1.5 ${form.type === t ? 'bg-blue-600 text-white' : 'bg-surface text-gray-300'}`}
+              onClick={() => setForm((f) => ({ ...f, type: t, category_id: '', to_account_id: '', to_amount: '' }))}
             >
-              {t === 'expense' ? tr('sched.typeExpense') : tr('sched.typeIncome')}
+              {t === 'expense' ? tr('sched.typeExpense') : t === 'income' ? tr('sched.typeIncome') : tr('sched.typeTransfer')}
             </button>
           ))}
         </div>
@@ -196,6 +208,33 @@ function RuleFields({
         <input className={inputCls} placeholder={tr('sched.namePh')} value={form.title}
           onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} />
       </label>
+      {form.type === 'transfer' && (() => {
+        // cross-currency ⇒ the fixed received amount is required; the
+        // backend enforces it, the form surfaces the field only then
+        const toAcc = accounts.find((a: any) => String(a.id) === form.to_account_id);
+        const cross = !!toAcc && toAcc.default_currency !== form.currency;
+        return (
+          <>
+            <label className="flex flex-col gap-1 text-xs text-gray-400">
+              {tr('sched.toAccountLabel')}
+              <select className={inputCls} value={form.to_account_id}
+                onChange={(e) => setForm((f) => ({ ...f, to_account_id: e.target.value, to_amount: '' }))}>
+                <option value="">{tr('sched.pickAccount')}</option>
+                {accounts.filter((a: any) => String(a.id) !== form.account_id).map((a: any) => (
+                  <option key={a.id} value={a.id}>{a.name} ({a.default_currency})</option>
+                ))}
+              </select>
+            </label>
+            {cross && (
+              <label className="flex flex-col gap-1 text-xs text-gray-400">
+                {tr('sched.toAmountLabel')} ({toAcc.default_currency})
+                <input className={inputCls} type="number" min="0" step="0.01" inputMode="decimal"
+                  value={form.to_amount} onChange={(e) => setForm((f) => ({ ...f, to_amount: e.target.value }))} />
+              </label>
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }
@@ -221,7 +260,7 @@ export function Scheduled() {
 
   const freqLabel = (f: string) => tr(FREQ_KEYS[f] ?? 'sched.freqMonthly');
   const amountText = (r: Rule) =>
-    `${Number(r.amount).toLocaleString()} ${r.currency} · ${r.type === 'income' ? tr('sched.typeIncome') : tr('sched.typeExpense')}`;
+    `${Number(r.amount).toLocaleString()} ${r.currency} · ${r.type === 'income' ? tr('sched.typeIncome') : r.type === 'transfer' ? tr('sched.typeTransfer') : tr('sched.typeExpense')}`;
 
   const create = useMutation({
     mutationFn: (f: Form) => api.post('/scheduled/', formPayload(f)),
@@ -254,8 +293,15 @@ export function Scheduled() {
     onError: (e) => setDelError(parseApiError(e)),
   });
 
-  const canSubmit = (f: Form) =>
-    f.amount !== '' && Number(f.amount) > 0 && f.account_id && f.ledger_id && f.start_date;
+  const canSubmit = (f: Form) => {
+    if (f.amount === '' || Number(f.amount) <= 0 || !f.account_id || !f.ledger_id || !f.start_date)
+      return false;
+    if (f.type !== 'transfer') return true;
+    if (!f.to_account_id || f.to_account_id === f.account_id) return false;
+    const toAcc = (accounts ?? []).find((a: any) => String(a.id) === f.to_account_id);
+    if (toAcc && toAcc.default_currency !== f.currency) return f.to_amount !== '' && Number(f.to_amount) > 0;
+    return true;
+  };
 
   const startEdit = (r: Rule) => {
     setEditing(r);
@@ -292,7 +338,7 @@ export function Scheduled() {
                 <td className="px-3 py-2">{r.title || <span className="text-gray-500">{tr('sched.untitled')}</span>}</td>
                 <td className="px-3 py-2">{freqLabel(r.frequency)}</td>
                 <td className="px-3 py-2 tabular-nums">{amountText(r)}</td>
-                <td className="px-3 py-2">{r.account_name}</td>
+                <td className="px-3 py-2">{r.to_account_id ? `${r.account_name} → ${r.to_account_name}` : r.account_name}{r.last_error ? <span className="ml-1 text-amber-400" title={r.last_error}>⚠️</span> : ''}</td>
                 <td className="px-3 py-2">{r.ledger_name}</td>
                 <td className="px-3 py-2 tabular-nums">{r.next_due}</td>
                 <td className="px-3 py-2 flex gap-2">
@@ -317,9 +363,9 @@ export function Scheduled() {
             <div className="min-w-0">
               <p className="font-medium text-gray-200 truncate">{r.title || tr('sched.untitled')}</p>
               <p className="text-xs text-gray-500">
-                {freqLabel(r.frequency)} · {amountText(r)} · {r.account_name} → {r.ledger_name}
+                {freqLabel(r.frequency)} · {amountText(r)} · {r.to_account_id ? `${r.account_name} → ${r.to_account_name}` : r.account_name} · {r.ledger_name}
               </p>
-              <p className="text-xs text-gray-500">{tr('sched.nextDue')}: {r.next_due}</p>
+              <p className="text-xs text-gray-500">{tr('sched.nextDue')}: {r.next_due}{r.last_error ? ` · ⚠️ ${tr('sched.skipWarning')}` : ''}</p>
             </div>
             <div className="flex items-center gap-1 flex-shrink-0">
               <button className="p-2 text-blue-400" aria-label={tr('sched.edit')} onClick={() => startEdit(r)}>

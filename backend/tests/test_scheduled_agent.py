@@ -48,21 +48,23 @@ def seed():
         user = db.get(User, 1)
         acc = Account(user_id=1, name="Sched招商", type="bank", default_currency="CNY")
         hkd_acc = Account(user_id=1, name="SchedHSBC", type="bank", default_currency="HKD")
-        db.add_all([acc, hkd_acc])
+        cash_acc = Account(user_id=1, name="Sched现金", type="cash", default_currency="CNY")
+        db.add_all([acc, hkd_acc, cash_acc])
         db.flush()
         led = Ledger(owner_id=1, name=LEDGER_HKD, currency="HKD")
         db.add(led)
         db.flush()
         user.last_ledger_id = 1
         db.commit()
-        ids = {"acc": acc.id, "hkd_acc": hkd_acc.id, "hkd_ledger": led.id}
+        ids = {"acc": acc.id, "hkd_acc": hkd_acc.id, "cash_acc": cash_acc.id,
+               "hkd_ledger": led.id}
     finally:
         db.close()
     yield ids
     db = SessionLocal()
     try:
         db.query(ScheduledTxn).delete()
-        for name in ("Sched招商", "SchedHSBC"):
+        for name in ("Sched招商", "SchedHSBC", "Sched现金"):
             row = db.query(Account).filter(Account.name == name).first()
             if row:
                 db.delete(row)
@@ -266,6 +268,78 @@ class TestCreate:
         assert "已创建" in r["reply"]
 
 
+class TestTransferCreate:
+    async def test_transfer_direct_same_currency(self, seed):
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": 5000,
+            "account": "Sched招商", "to_account": "Sched现金", "title": "房贷",
+        }, text="每月15号自动从Sched招商转5000到Sched现金"))
+        assert "已创建" in r["reply"]
+        assert "Sched招商 → Sched现金" in r["reply"]
+        rule = _rules()[0]
+        assert rule.type == "transfer"
+        assert rule.to_account_id == seed["cash_acc"]
+        assert rule.currency == "CNY"        # pinned to the from-account
+        assert rule.to_amount is None and rule.to_currency is None
+        assert rule.ledger_id == 1           # active ledger, no menu
+
+    async def test_transfer_cross_currency_asks_to_amount(self, seed):
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": 5000,
+            "account": "Sched招商", "to_account": "SchedHSBC",
+        }, text="每月自动从Sched招商转5000到SchedHSBC"))
+        assert "CNY → HKD" in r["pending_interrupt_reason"]
+        r2 = await scheduled_txn_node(_state(
+            {**r["preliminary_data"], "to_amount": 5500}, text="5500",
+            asked_count=1, answers_pending=True,
+            pending_question=r["pending_interrupt_reason"],
+            hitl_data=r["preliminary_data"]))
+        assert "已创建" in r2["reply"]
+        rule = _rules()[0]
+        assert float(rule.to_amount) == 5500.0
+        assert rule.to_currency == "HKD"     # validation snapshot
+
+    async def test_transfer_missing_to_account_asks(self, seed):
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": 5000,
+            "account": "Sched招商",
+        }, text="每月自动转5000，从Sched招商出"))
+        assert "转入" in r["pending_interrupt_reason"]
+
+    async def test_transfer_wrong_stated_currency_rejected(self, seed):
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": 5000,
+            "account": "Sched招商", "to_account": "Sched现金", "currency": "HKD",
+        }, text="每月自动从Sched招商转5000港币到Sched现金"))
+        assert "重发" in r["reply"] and not _rules()
+
+    async def test_transfer_same_account_rejected(self, seed):
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": 5000,
+            "account": "Sched招商", "to_account": "Sched招商",
+        }, text="每月自动从Sched招商转5000到Sched招商"))
+        assert "同一个账户" in r["reply"] and not _rules()
+
+    async def test_transfer_leaked_to_account_stripped(self, seed):
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": None,
+            "account": "Sched招商", "to_account": "Sched现金",
+        }, text="定时转个账，从Sched招商出"))
+        # Sched现金 never appeared in the user's words → stripped from park
+        assert r["preliminary_data"].get("to_account") is None
+
+    async def test_transfer_does_not_open_ledger_menu(self, seed):
+        # from-account is HKD, active ledger CNY — transfers never ask
+        r = await scheduled_txn_node(_state({
+            "action": "create", "type": "transfer", "amount": 900,
+            "account": "SchedHSBC", "to_account": "Sched招商", "to_amount": 850,
+        }, text="每月自动从SchedHSBC转900到Sched招商，到账850"))
+        assert "已创建" in r["reply"]
+        rule = _rules()[0]
+        assert rule.currency == "HKD" and rule.to_currency == "CNY"
+        assert rule.ledger_id == 1   # cross-ledger recorded, no menu round
+
+
 class TestListUpdateDelete:
     def _make_rule(self, seed, **over):
         db = SessionLocal()
@@ -324,6 +398,83 @@ class TestListUpdateDelete:
             assert rule.ledger_id == 1                 # leak skipped
         finally:
             db.close()
+
+    async def test_update_transfer_to_account(self, seed):
+        rid = self._make_rule(seed, type="transfer",
+                              to_account_id=seed["cash_acc"])
+        await scheduled_txn_node(_state(
+            {"action": "update", "schedule_id": rid,
+             "updates": {"to_account": "SchedHSBC", "to_amount": 800}},
+            text=f"转入账户改成SchedHSBC，到账800"))
+        db = SessionLocal()
+        try:
+            rule = db.get(ScheduledTxn, rid)
+            assert rule.to_account_id == seed["hkd_acc"]
+            assert float(rule.to_amount) == 800.0
+            assert rule.to_currency == "HKD"  # re-snapshotted
+        finally:
+            db.close()
+
+    async def test_transfer_edit_keeps_snapshot_under_drift(self, seed):
+        """An unrelated edit on a drifted cross-currency rule must NOT
+        re-snapshot to_currency onto the fixed amount (silent relabel) —
+        the drift surfaces as a structural skip at fire time instead."""
+        rid = self._make_rule(seed, type="transfer",
+                              to_account_id=seed["hkd_acc"],
+                              to_amount=5500, to_currency="HKD")
+        db = SessionLocal()
+        try:
+            # destination drifts HKD → USD (a THIRD currency) after the rule
+            # was created — the effective state stays "cross-currency with
+            # to_amount", so the edit succeeds
+            db.query(Account).filter(Account.id == seed["hkd_acc"]).update(
+                {"default_currency": "USD"})
+            db.commit()
+        finally:
+            db.close()
+        r = await scheduled_txn_node(_state(
+            {"action": "update", "schedule_id": rid,
+             "updates": {"amount": 6000}},
+            text="金额改成6000"))
+        assert "已更新" in r["reply"]
+        db = SessionLocal()
+        try:
+            rule = db.get(ScheduledTxn, rid)
+            assert float(rule.amount) == 6000.0
+            # the fixed amount stays quoted in HKD — NOT re-snapshotted to
+            # the drifted USD; fire will surface the drift as a skip
+            assert rule.to_currency == "HKD"
+            assert float(rule.to_amount) == 5500.0
+        finally:
+            db.close()
+
+    async def test_update_transfer_rejects_currency_change(self, seed):
+        rid = self._make_rule(seed, type="transfer",
+                              to_account_id=seed["cash_acc"])
+        r = await scheduled_txn_node(_state(
+            {"action": "update", "schedule_id": rid,
+             "updates": {"currency": "USD"}},
+            text="货币改成美元"))
+        assert "跟随转出账户" in r["reply"]
+        db = SessionLocal()
+        try:
+            assert db.get(ScheduledTxn, rid).currency == "CNY"
+        finally:
+            db.close()
+
+    async def test_list_shows_transfer_sides_and_skip(self, seed):
+        rid = self._make_rule(seed, type="transfer", title="房贷",
+                              to_account_id=seed["cash_acc"])
+        r = await scheduled_txn_node(_state({"action": "list"}, text="看看定时记账"))
+        assert "Sched招商 → Sched现金" in r["reply"]
+        db = SessionLocal()
+        try:
+            db.get(ScheduledTxn, rid).last_error = "to-account currency drifted to HKD"
+            db.commit()
+        finally:
+            db.close()
+        r = await scheduled_txn_node(_state({"action": "list"}, text="看看定时记账"))
+        assert "已跳过" in r["reply"]
 
     async def test_update_evidenced_ledger_applies(self, seed):
         rid = self._make_rule(seed)

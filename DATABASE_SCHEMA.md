@@ -181,9 +181,13 @@ transaction flows 计入可见余额，`accounts.balance` 不再被修改，删�
 | currency | String(3) | NOT NULL | 规则货币（默认取账户货币，不强制相等） |
 | start_date | Date | NOT NULL | 周期锚点（用户指定的记账日） |
 | next_due | Date | NOT NULL, index | 服务端派生：锚点序列中严格晚于今天的首个出现日 |
+| to_account_id | Integer | NULL, FK → `accounts.id` | 仅 transfer（CheckConstraint 钉形状：transfer ⇔ 非空；非 transfer 行不得带任何转账字段） |
+| to_amount | Numeric(18,4) | NULL | 跨币种转账的固定到账金额（跨币种必填——定时转账绝不按汇率自动折算；同币种必空） |
+| to_currency | String(3) | NULL | to_amount 的币种校验快照（记账时从转入账户现值派生交易值，漂移即结构性跳过） |
+| last_error | String(200) | NULL | 最近一次结构性跳过的原因；成功记账或编辑后清空；`/scheduled` 页与 agent list 披露 |
 | created_at / updated_at | DateTime | 默认 now | |
 
-出现日恒从 `start_date` 重推导（月末锥到目标月长，不漂移：1/31 → 2/28 → 3/31）；`next_due` 只是筛选缓存。调度器（`services/scheduled_txn.run_due_schedules`，`main.py` lifespan 每 60s 单实例 loop）到期自动建交易（`txn_date = 出现日`，`notes = 定时自动记账 #<规则id>`），交易插入与 next_due 推进同 commit；宕机补记上限 `SCHEDULED_CATCHUP_MAX`（默认 6）。跨币种规则每次按出现日当天汇率折算。REST `/api/v1/scheduled` CRUD；agent 前门意图 `scheduled_txn`（nodes/scheduled.py）。生命周期：账本删除→规则连删；账户/分类被规则引用→删除被阻断（409）。迁移：`1bf02b9b3a28`。
+出现日恒从 `start_date` 重推导（月末锥到目标月长，不漂移：1/31 → 2/28 → 3/31）；`next_due` 只是筛选缓存。调度器（`services/scheduled_txn.run_due_schedules`，`main.py` lifespan 每 60s 单实例 loop）到期自动建交易（`txn_date = 出现日`，`notes = 定时自动记账 #<规则id>`），交易插入与 next_due 推进同 commit；宕机补记上限 `SCHEDULED_CATCHUP_MAX`（默认 6）。跨币种规则每次按出现日当天汇率折算。REST `/api/v1/scheduled` CRUD；agent 前门意图 `scheduled_txn`（nodes/scheduled.py，转账货币钉转出账户、跨币种固定 to_amount、账户货币漂移结构性跳过+last_error）。生命周期：账本删除→规则连删；账户/分类被规则引用→删除被阻断（409，账户检查含 `account_id | to_account_id`）。迁移：`1bf02b9b3a28` 建表、`d8c4a2f6b9e1` 转账列。
 
 ## 关系图
 

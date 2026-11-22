@@ -11,11 +11,12 @@
 
 ## 非目标
 
-- 转账类定时规则（to_account）——只支持 expense/income。
 - 暂停/启用开关——删除即停。
 - 自动记账后的推送通知（Signal/前端提醒）。
 - 多实例部署的调度互斥（当前单副本部署；单 asyncio 任务调度，见「自动执行」）。
 - 定时规则的汇率手动锁定——跨账本规则每次记账按记账日当天汇率折算（≈ 披露语义同普通记账）。
+
+（v1 曾把「转账类定时规则」列为非目标；应用户需求于 2026-11-22 补齐，见「转账规则」节。）
 
 ## 数据模型 — `scheduled_txns`（新表）
 
@@ -90,9 +91,9 @@ Schema：`app/schemas/scheduled.py`（Create/Update/Read）。
 ### 新建流程（create）
 
 1. 缺 amount / 缺 account → HITL 追问（账户追问带频次 Top-3 选项，复用 `top_account_options` 模式）；缺 frequency → 默认 monthly 不问。
-2. 货币：用户明说（`_currency_stated` 同款证据判定）→ 用之；否则默认 **目标账本货币**（与普通记账一致；曾按账户货币默认，实测「花呗(HKD 账户)+人民币账本」场景反直觉，按用户反馈改回账本货币——货币不同时靠菜单披露）。
+2. 货币：用户明说（`_currency_stated` 同款证据判定）→ 用之；否则默认 **目标账本货币**（transfer 例外——货币钉转出账户，见「转账规则」节）（与普通记账一致；曾按账户货币默认，实测「花呗(HKD 账户)+人民币账本」场景反直觉，按用户反馈改回账本货币——货币不同时靠菜单披露）。
 3. 实体/上下文槽位证据门（`_name_stated`/`_slot_evidenced`/`_trusted`）：extractor 会把 prompt 上下文（当前账本名/已知实体）泄漏进 ledger/account/category/currency/frequency/start_date 槽位——未被用户本条消息文字支撑且非本流程前轮 parked 的槽位一律忽略（中断挂起时对 parked 副本做同样剥离——raw extractor 输出里的泄漏不得经 parked 等值旁路洗白成「用户说过」）（实测：「定时记账 icloud 64 花呗」中泄漏的账本名曾绕过跨账本菜单）。update 路径同款守卫：泄漏槽位不得静默改写既有规则的目标账户/账本。
-4. 账本（用户口径）：用户点名账本（证据门通过）→ `_resolve_ledger` 解析后直接用（跨币种合法）。未点名：
+4. 账本（用户口径；transfer 不走此菜单，见「转账规则」节）：用户点名账本（证据门通过）→ `_resolve_ledger` 解析后直接用（跨币种合法）。未点名：
    - 未说货币（=账本货币）→ 永不触发菜单，直接用当前账本；
    - **明说**货币 ≠ 目标账本货币 → HITL 菜单（与普通记账 mismatch 同款交互）：① 跨账本：记入当前账本，每次按记账日汇率折算 ② 切换账本（列出用户账本，货币匹配者优先）。① → 继续；② → 第二轮选账本：pending 存 `user_choice="switch_ledger"` 标记（**复用 classifier 的确定性恢复钩子**，防账本名答案被自由分类器劫持成 switch_ledger 意图丢 pending——已记录的生产回归路径），节点用 `_find_ledger` 解析答案；**不调用 `_switch_active_ledger`**——选中的账本只成为该规则的账本，不改用户活动账本（标记复用、行为不复用，有意为之）。
 5. 创建即生效，回复摘要含 **账户+货币回显** + 下次记账日（`#编号` 便于改/删）。无二次确认（同 record_transaction 语义）。
@@ -123,3 +124,41 @@ Schema：`app/schemas/scheduled.py`（Create/Update/Read）。
 ## 文档同步
 
 - `DATABASE_SCHEMA.md` 加表；`AGENTS.md`（周期语义一句 + agent 落点）；完成后设计稿归档 `design/SCHEDULED_TXN_DESIGN.md`。
+
+## 转账规则（2026-11-22 增补，用户需求：两账户间自动转账；两轮挑战评审 F1–F13/G1–G7 已并入）
+
+> 本节已实现（2026-11-22 落地，迁移 id 与实际 revision 一致）。
+
+### 模型增量（迁移 `d8c4a2f6b9e1`：ALTER 加列 + 两个 CheckConstraint）
+
+- `to_account_id` FK accounts.id **NULL**；`to_amount` Numeric(18,4) NULL；`to_currency` String(3) NULL（**校验快照**，不作记账值——见下）
+- type 扩为 expense | income | transfer；DB 约束钉死形状：`type='transfer' ⇔ to_account_id 非空`；`to_amount 非空 ⇒ type='transfer' 且 to_currency 非空`；`type<>'transfer' ⇒ to_account_id/to_amount/to_currency 全空`（比交易表更严：非 transfer 行不允许带任何转账字段）
+- `last_error` varchar(200) NULL：结构性跳过的可见性出口——跳过时写入原因，成功记账或编辑规则时清空；`/scheduled` 列表与 agent list 行披露「⚠️ 已跳过：<原因>」（调度器无推送渠道，规则卡死不能只靠日志）
+
+### 货币与金额语义（F2/F3/F4 钉死）
+
+- **transfer 的货币钉转出账户**，与 expense 路径分流：未明说货币 → **转出账户货币**（不是账本货币）；明说货币 ≠ 转出账户货币 → 拒绝重发（REST 422 / agent 文案同手工转账），**不弹跨账本菜单**——手工转账本无此菜单（mismatch 流对 transfer defer），「跟普通记录交易一样」在此即无菜单、跨账本折算走 live rate + ≈ 披露
+- **跨币种规则 to_amount 必填**（建/改规则时校验）：定时转账本质是固定金额流，与手工转账「跨币种两侧必填、绝不自动按汇率折算」精神一致；同币种 to_amount 无意义 → 拒绝（镜像 REST「to_amount is meaningless」422）
+- **to_currency 是建规则时的校验快照**：记账时从转入账户**现值**派生交易的 to_currency（服务端派生，不信任存量）；fire 时转入账户当前货币 ≠ 快照（改币漂移）→ 结构性跳过。**to_amount NULL（同币种）规则的有效锚 = rule.currency**：转入账户改币后现值 ≠ rule.currency 同样结构性跳过——否则同币种规则会静默漂成跨币种自动折算，违背固定金额流立论。**PUT 改 to_account 后快照按新转入账户现值重写**（不重写则首个 fire 必误跳）。分歧记录：评审建议完全不存快照（F4），被否——固定 to_amount 的币种含义必须有锚，否则账户改币后金额被静默重新标注；快照只做校验不做记账值，漂移走跳过+last_error，不产生脏数据
+- 「非目标：不锁汇率」与固定 to_amount 不冲突：锁的是到账**金额**不是汇率，转出侧 base 折算仍按记账日汇率
+
+### 记账侧（`_record_occurrence` transfer 分支）
+
+- fire 时复校：转出账户当前货币 == rule.currency，否则结构性跳过（跳过=不记账+推进 next_due+写 last_error；重试无意义，区别于汇率的瞬态重试）
+- to_currency = 转入账户当前货币；带 to_amount 时要求其 == 快照（漂移跳过）；同币种 to_amount/to_currency 均空
+- title 默认「定期转账」；base 折算沿 `_compute_base(on_date=due)`；交易插入与 next_due 推进同 commit 不变。**fire 校验三条**（任一不符即结构性跳过）：①转出账户现值货币 == rule.currency；②to_amount 非空 → 转入账户现值货币 == to_currency 快照；③to_amount 空 → 转入账户现值货币 == rule.currency
+
+### REST / Agent / 前端增量
+
+- REST Create/Update：`to_account_id`（transfer 必填、ownership 404、≠ account_id 同账户 422）、`to_amount`（跨币种必填/同币种拒绝）；PUT 组合重校验（F9 钉死）：transfer 规则**拒绝单独改 currency**（货币随账户——文案指引改账户）；改 account → 重校验货币==新账户货币；改 to_account → 重校验同账户/跨币种/to_amount；expense→transfer 须同次带 to_account_id；transfer→expense 同次清 to_account_id/to_amount/to_currency
+- Agent（**前门 INTENT_PROMPT 零改动**——scheduled_txn 意图已覆盖「自动/定时记账」，转账是其内槽位；eval 对抗对验证；若前门误路由，按 AGENTS 落点表升级：先 extractor 措辞/前门行加排除注记，真正新对话类别才动 INTENT_PROMPT）：`_SCHEDULED` shape 扩 `to_account` 槽位 + type 枚举 + transfer 触发词（自动转/定时转/每月转X到Y）；**transfer 在 expense 默认化之前接管**（否则静默降级，F6）；`_TYPE_HINT_RE` 加 `转账|转入|转到|转给|transfer`；`_GATED_FIELDS`/`_UPDATABLE`/`_apply_updates` 加 to_account（实体名证据门 + parked 剥离自动随 `_GATED_FIELDS` 生效，五处接入 F8）；**`_apply_updates` 的 type 枚举放宽为三值**（现仅 expense|income，不放宽则 agent 无法改成转账），type 翻转镜像 REST：expense→transfer 须同轮带 to_account、transfer→expense 同轮清转账字段；**create 回复摘要转账回显双侧**（账户 → 转入账户）；缺转入账户 → HITL 复用 `txn.ask_to_account`；同账户拒绝复用 `txn.same_account`；list 行转账显示 `账户 → 转入账户` + last_error 披露
+- 前端：类型三态（支出/收入/转账）；转账时显示转入账户下拉 + 到账金额（跨币种必填、同币种隐藏）；选账户货币自动跟随账户的既有行为恰是转账钉货币语义（复用）；列表转账行 A → B、last_error 警示行
+- 账户删除阻断三处扩 `account_id | to_account_id`（对齐交易口径）
+
+### 测试与守门（F13）
+
+- REST 422 族：货币≠转出账户、同币种带 to_amount、跨币种缺 to_amount、非 transfer 带转账字段、同账户、外来 to_account 404、PUT 组合改（含拒绝单独改 currency）
+- fire 侧：同币种（两侧空）、跨币种固定额（to_currency 派生+快照校验）、**三个方向**的货币漂移结构性跳过+last_error+推进（转出侧漂移 / 固定额转入侧漂移 / 同币种规则转入侧漂成跨币种）、恢复后 last_error 清空
+- agent：transfer 直建、缺转入账户追问、明说错货币拒绝、泄漏 to_account 槽剥离、update 改转入账户证据门、list 行
+- 账户删除经 to_account 阻断（REST+agent）；i18n parity；`npm run build`
+- eval：新增 `sched-transfer`（「每月1号自动从汇丰转5000到支付宝」→ scheduled_txn，type=transfer/to_account=支付宝）与既有 `rec-transfer` 成对抗对；`--compare` 无回退才合入

@@ -433,7 +433,7 @@ async def delete_account_node(state: LedgerGraphState) -> dict:
             return {"reply": tr(lang, "del_acc.has_txns", name=acc.name, n=tx_count)}
 
         sched_count = db.query(ScheduledTxn).filter(
-            ScheduledTxn.account_id == acc.id
+            (ScheduledTxn.account_id == acc.id) | (ScheduledTxn.to_account_id == acc.id)
         ).count()
         if sched_count > 0:
             return {"reply": tr(lang, "del_acc.has_sched", name=acc.name, n=sched_count)}

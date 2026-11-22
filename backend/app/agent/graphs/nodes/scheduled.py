@@ -37,6 +37,7 @@ from app.agent.graphs.utils import merge_resume_fields
 from app.agent.i18n import LIST_SEP, fold_script, lang_of, tr
 from app.agent.state import LedgerGraphState
 from app.agent.tools.transactions_tools import _get_session
+from app.models.account import Account
 from app.models.scheduled_txn import ScheduledTxn
 from app.services.scheduled_txn import (
     FREQUENCIES,
@@ -49,7 +50,7 @@ from app.services.suggestions import top_account_options
 # into updates — see _update). title is excluded from the fold: at the root
 # it means WHICH rule ("把房租那条…"), only updates.title means rename.
 _UPDATABLE = ("type", "amount", "currency", "frequency", "account",
-              "ledger", "category", "start_date")
+              "ledger", "category", "start_date", "to_account", "to_amount")
 
 # evidence checkers — a slot the user's own words don't back is a context
 # leak, not intent (values are copied verbatim from the message per the
@@ -58,12 +59,16 @@ _FREQ_EVIDENCE_RE = re.compile(
     r"每天|每日|每周|每月|每季度|每季|每年|每隔|daily|weekly|monthly|quarterly|yearly", re.I)
 _DATE_HINT_RE = re.compile(
     r"\d{1,2}\s*[号日]|星期|周[一二三四五六日天]|\d{4}-\d{2}-\d{2}|\d{1,2}月")
-_TYPE_HINT_RE = re.compile(r"收入|进账|工资|薪水|支出|开销|花费|income|salary|expense")
+_TYPE_HINT_RE = re.compile(
+    r"收入|进账|工资|薪水|支出|开销|花费"
+    r"|转账|转入|转到|转给|转出|转.?账|自动转|汇到|汇款"
+    r"|转[0-9一二三四五六七八九十百千万.]"
+    r"|income|salary|expense|transfer")
 # slots whose values the extractor can leak from its prompt context (entity
 # names, the active ledger, enum members) — everything else (amount, title,
 # user_choice markers) has no leak vector
 _GATED_FIELDS = ("type", "currency", "frequency", "account",
-                 "ledger", "category", "start_date")
+                 "ledger", "category", "start_date", "to_account")
 
 
 def _name_stated(raw: str, text: str) -> bool:
@@ -77,7 +82,7 @@ def _slot_evidenced(field: str, value, text: str) -> bool:
     """Evidence gate per field kind (entity names / currency / frequency /
     date / type). Literal numerics (amount) and free title need no gate —
     the prompt context carries no values to leak."""
-    if field in ("account", "ledger", "category"):
+    if field in ("account", "to_account", "ledger", "category"):
         return _name_stated(str(value), text)
     if field == "currency":
         return _currency_stated(str(value).upper(), text)
@@ -150,7 +155,8 @@ def _freq_label(lang: str, freq: str) -> str:
     return tr(lang, f"sched.freq_{freq}")
 
 
-def _rule_line(lang: str, r: ScheduledTxn, account_name: str, ledger_name: str) -> str:
+def _rule_line(lang: str, r: ScheduledTxn, account_name: str, ledger_name: str,
+               to_account_name: str | None = None) -> str:
     day_note = ""
     if r.frequency in ("monthly", "quarterly"):
         day_note = tr(lang, "sched.day_of_month", n=r.start_date.day)
@@ -158,13 +164,18 @@ def _rule_line(lang: str, r: ScheduledTxn, account_name: str, ledger_name: str) 
         day_note = tr(lang, "sched.day_of_week",
                       wd="一二三四五六日"[r.start_date.weekday()])
     title = f" {r.title}" if r.title else ""
-    return tr(lang, "sched.list_line", rid=r.id, freq=_freq_label(lang, r.frequency),
+    if r.type == "transfer" and to_account_name:
+        account_name = f"{account_name} → {to_account_name}"
+    line = tr(lang, "sched.list_line", rid=r.id, freq=_freq_label(lang, r.frequency),
               day_note=day_note, amount=f"{float(r.amount):g}", currency=r.currency,
               title=title, account=account_name, ledger=ledger_name,
               next_due=str(r.next_due), rtype=tr(lang, f"sched.type_{r.type}"))
+    if r.last_error:
+        line += tr(lang, "sched.skip_note", error=r.last_error)
+    return line
 
 
-def _rules_with_names(db, user_id: int) -> list[tuple[ScheduledTxn, str, str]]:
+def _rules_with_names(db, user_id: int) -> list[tuple[ScheduledTxn, str, str, str | None]]:
     rules = (
         db.query(ScheduledTxn)
         .filter(ScheduledTxn.user_id == user_id)
@@ -175,7 +186,9 @@ def _rules_with_names(db, user_id: int) -> list[tuple[ScheduledTxn, str, str]]:
     for r in rules:
         acc = getattr(r, "account", None)
         led = getattr(r, "ledger", None)
-        out.append((r, acc.name if acc else "?", led.name if led else "?"))
+        to_acc = getattr(r, "to_account", None)
+        out.append((r, acc.name if acc else "?", led.name if led else "?",
+                    to_acc.name if to_acc else None))
     return out
 
 
@@ -236,7 +249,7 @@ def _resolve_target(state: LedgerGraphState, data: dict, lang: str) -> tuple[int
         title = (data.get("title") or "").strip()
         rules = _rules_with_names(db, user_id)
         if title:
-            hits = [r for r, _a, _l in rules if r.title == title]
+            hits = [r for r, _a, _l, _t in rules if r.title == title]
             if len(hits) == 1:
                 return hits[0].id, None
         if len(rules) == 1:
@@ -244,13 +257,13 @@ def _resolve_target(state: LedgerGraphState, data: dict, lang: str) -> tuple[int
         if not rules:
             return None, {"reply": tr(lang, "sched.list_empty")}
         lines = "\n".join(
-            _rule_line(lang, r, a, l) for r, a, l in rules[:8]
+            _rule_line(lang, r, a, l, t) for r, a, l, t in rules[:8]
         )
         return None, {
             "pending_interrupt_reason": tr(lang, "sched.ask_which", lines=lines),
             "interrupt_payload": {"options": [
                 {"label": f"#{r.id} {r.title or ''} {float(r.amount):g} {r.currency}",
-                 "value": f"#{r.id}"} for r, _a, _l in rules[:8]
+                 "value": f"#{r.id}"} for r, _a, _l, _t in rules[:8]
             ]},
             "intent": "scheduled_txn",
             "preliminary_data": _strip_unevidenced(
@@ -281,7 +294,7 @@ def _list_rules(state: LedgerGraphState, lang: str) -> dict:
         rules = _rules_with_names(db, state.get("user_id"))
         if not rules:
             return {"reply": tr(lang, "sched.list_empty")}
-        lines = [_rule_line(lang, r, a, l) for r, a, l in rules]
+        lines = [_rule_line(lang, r, a, l, t) for r, a, l, t in rules]
         return {"reply": tr(lang, "sched.list_header", n=len(lines)) + "\n" + "\n".join(lines)}
     finally:
         db.close()
@@ -329,6 +342,16 @@ def _create_rule(state: LedgerGraphState, data: dict, lang: str) -> dict:
                 "preliminary_data": _strip_unevidenced(data, user_text, state.get("hitl_data")),
             }
 
+        # type first — transfer changes every default below (currency pins
+        # to the from-account, no cross-ledger menu, to-account required)
+        tx_type = _trusted(data, parked, "type", user_text)
+        if tx_type not in ("expense", "income", "transfer"):
+            tx_type = "expense"
+
+        if tx_type == "transfer":
+            return _create_transfer_tail(state, data, lang, user_text, parked,
+                                         amount, account)
+
         # ── ledger pick — named only when evidenced (the extractor copies
         # the active ledger's name from its prompt context uninvited); else
         # the active ledger, same default as a manual record ──
@@ -372,12 +395,8 @@ def _create_rule(state: LedgerGraphState, data: dict, lang: str) -> dict:
                 return {"reply": tr(lang, "txn.no_ledger")}
         ledger_currency = (ledger.get("currency") or "").upper()
 
-        # type / frequency / anchor get the same leak treatment: evidenced
-        # in the user's words or parked from an earlier turn, else default
-        tx_type = _trusted(data, parked, "type", user_text)
-        if tx_type not in ("expense", "income"):
-            tx_type = "expense"
-
+        # frequency / anchor get the same leak treatment: evidenced in the
+        # user's words or parked from an earlier turn, else default
         category_id = None
         cat_note = ""
         cat_name = (data.get("category") or "").strip()
@@ -425,6 +444,133 @@ def _create_rule(state: LedgerGraphState, data: dict, lang: str) -> dict:
             start=str(start), next_due=str(rule.next_due),
         )
         reply += cross + cat_note
+        return {"reply": reply}
+    finally:
+        db.close()
+
+
+def _create_transfer_tail(state: LedgerGraphState, data: dict, lang: str,
+                          user_text: str, parked: dict, amount: Decimal, account) -> dict:
+    """Transfer rule creation: currency pins to the FROM-account, the
+    cross-currency received amount is a required fixed value (a recurring
+    transfer never auto-converts), and the cross-ledger menu never fires —
+    a manual transfer has none either."""
+    user_id = state.get("user_id")
+    db = _get_session()
+    try:
+        # destination account — same evidence/parked gate as the from-account
+        to_name = (data.get("to_account") or "").strip()
+        to_account = None
+        if to_name and _name_stated(to_name, user_text):
+            to_account, reason = _resolve_account(db, to_name, user_id)
+            if to_account is None:
+                return {"reply": _account_clarify_text(db, to_name, user_id, reason, role="转入", lang=lang)}
+        elif to_name and parked.get("to_account"):
+            to_account, _r = _resolve_account(db, parked["to_account"], user_id)
+        if to_account is None:
+            options = []
+            try:
+                options = top_account_options(db, user_id, data.get("category"))
+            except Exception:
+                pass
+            return {
+                "pending_interrupt_reason": tr(lang, "txn.ask_to_account"),
+                "interrupt_payload": {"options": options},
+                "intent": "scheduled_txn",
+                "preliminary_data": _strip_unevidenced(data, user_text, parked),
+            }
+        if to_account.id == account.id:
+            return {"reply": tr(lang, "txn.same_account")}
+
+        # currency: pinned to the from-account; a stated different one is a
+        # refusal (same message as the manual transfer flow)
+        from_cur = (account.default_currency or "").upper()
+        raw_currency = (data.get("currency") or "").strip()
+        parked_cur = str(parked.get("currency") or "").strip()
+        if raw_currency and (
+            _currency_stated(raw_currency.upper(), user_text)
+            or raw_currency == parked_cur
+        ) and raw_currency.upper() != from_cur:
+            return {"reply": tr(lang, "sched.transfer_currency_reject",
+                                account=account.name, from_cur=from_cur,
+                                cur=raw_currency.upper(), to_account=to_account.name)}
+        currency = from_cur
+
+        # ledger: named-or-active only — transfers never open the menu
+        ledger = None
+        named = (data.get("ledger") or "").strip()
+        if named and _name_stated(named, user_text):
+            ledger, _reason = _resolve_ledger(_user_ledgers(user_id), named, "")
+            if ledger is None:
+                return {"reply": tr(lang, "sched.ledger_not_found", name=named)}
+        if ledger is None:
+            if not state.get("current_ledger_id"):
+                return {"reply": tr(lang, "txn.no_ledger")}
+            ledger = _current_ledger_dict(state)
+        ledger_currency = (ledger.get("currency") or "").upper()
+
+        # to_amount: required iff the destination's currency differs
+        dest_cur = (to_account.default_currency or "").upper()
+        to_amount = _parse_amount(data.get("to_amount"))
+        if dest_cur == currency:
+            if to_amount is not None:
+                return {"reply": tr(lang, "sched.to_amount_meaningless",
+                                    currency=dest_cur)}
+            to_currency = None
+        else:
+            if to_amount is None:
+                return {
+                    "pending_interrupt_reason": tr(
+                        lang, "sched.ask_to_amount",
+                        currency=currency, to_currency=dest_cur),
+                    "intent": "scheduled_txn",
+                    "preliminary_data": _strip_unevidenced(data, user_text, parked),
+                }
+            to_currency = dest_cur
+
+        frequency = _trusted(data, parked, "frequency", user_text)
+        if frequency not in FREQUENCIES:
+            frequency = "monthly"
+        start = _parse_date(_trusted(data, parked, "start_date", user_text)) or local_today()
+        try:
+            next_due = compute_next_due(start, frequency, local_today())
+        except ValueError:
+            return {"reply": tr(lang, "sched.anchor_too_old")}
+
+        rule = ScheduledTxn(
+            user_id=user_id,
+            ledger_id=ledger["id"],
+            account_id=account.id,
+            category_id=None,
+            type="transfer",
+            title=(data.get("title") or "").strip() or None,
+            frequency=frequency,
+            amount=amount,
+            currency=currency,
+            start_date=start,
+            next_due=next_due,
+            to_account_id=to_account.id,
+            to_amount=to_amount,
+            to_currency=to_currency,
+        )
+        db.add(rule)
+        db.commit()
+        db.refresh(rule)
+
+        cross = "" if currency == ledger_currency else tr(
+            lang, "sched.cross_note", currency=currency, ledger=ledger["name"],
+            ledger_currency=ledger_currency)
+        sides = tr(lang, "sched.transfer_sides", amount=f"{float(amount):g}",
+                   currency=currency,
+                   to_amount=(f"{float(to_amount):g} {to_currency}" if to_amount is not None else ""))
+        reply = tr(
+            lang, "sched.created", rid=rule.id, rtype=tr(lang, "sched.type_transfer"),
+            amount=f"{float(amount):g}", currency=currency,
+            account=f"{account.name} → {to_account.name}",
+            ledger=ledger["name"], freq=_freq_label(lang, frequency),
+            start=str(start), next_due=str(rule.next_due),
+        )
+        reply += sides + cross
         return {"reply": reply}
     finally:
         db.close()
@@ -545,7 +691,7 @@ def _apply_updates(state: LedgerGraphState, db, rule: ScheduledTxn, updates: dic
                                         options=LIST_SEP[lang].join(FREQUENCIES))}
             rule.frequency = value
         elif field == "type":
-            if value not in ("expense", "income"):
+            if value not in ("expense", "income", "transfer"):
                 return "", {"reply": tr(lang, "sched.bad_type", value=value)}
             rule.type = value
         elif field == "title":
@@ -560,6 +706,22 @@ def _apply_updates(state: LedgerGraphState, db, rule: ScheduledTxn, updates: dic
             if account is None:
                 return "", {"reply": _account_clarify_text(db, str(value), user_id, reason, lang=lang)}
             rule.account_id = account.id
+        elif field == "to_account":
+            if value in (None, ""):
+                rule.to_account_id = None
+            else:
+                to_account, reason = _resolve_account(db, str(value), user_id)
+                if to_account is None:
+                    return "", {"reply": _account_clarify_text(db, str(value), user_id, reason, role="转入", lang=lang)}
+                rule.to_account_id = to_account.id
+        elif field == "to_amount":
+            if value in (None, ""):
+                rule.to_amount = None
+            else:
+                to_amt = _parse_amount(value)
+                if to_amt is None:
+                    return "", {"reply": tr(lang, "sched.bad_amount", value=value)}
+                rule.to_amount = to_amt
         elif field == "ledger":
             ledger, _r = _resolve_ledger(_user_ledgers(user_id), str(value), "")
             if ledger is None:
@@ -574,12 +736,45 @@ def _apply_updates(state: LedgerGraphState, db, rule: ScheduledTxn, updates: dic
                     return "", {"reply": tr(lang, "sched.cat_miss", name=value)}
                 rule.category_id = cat.id
         # unknown fields are ignored — extractor noise, not user intent
+    # transfer shape revalidation on the effective state (mirror of REST)
+    if rule.type == "transfer":
+        if "currency" in applied:
+            return "", {"reply": tr(lang, "sched.transfer_currency_follows_account")}
+        if rule.to_account_id is None:
+            return "", {"reply": tr(lang, "sched.to_account_required")}
+        if rule.to_account_id == rule.account_id:
+            return "", {"reply": tr(lang, "txn.same_account")}
+        acc = db.query(Account).filter(Account.id == rule.account_id).first()
+        to_acc = db.query(Account).filter(Account.id == rule.to_account_id).first()
+        from_cur = (acc.default_currency if acc else "") or ""
+        dest_cur = (to_acc.default_currency if to_acc else "") or ""
+        if from_cur.upper() != rule.currency.upper():
+            return "", {"reply": tr(lang, "sched.transfer_currency_reject",
+                                    account=acc.name if acc else "?", from_cur=from_cur.upper(),
+                                    cur=rule.currency, to_account=to_acc.name if to_acc else "?")}
+        if dest_cur.upper() != from_cur.upper():
+            if rule.to_amount is None:
+                return "", {"reply": tr(lang, "sched.to_amount_required")}
+            # re-snapshot ONLY on a destination change — an unrelated edit on
+            # a drifted rule must not silently relabel the fixed amount's
+            # currency (the drift surfaces as a structural skip at fire time)
+            if "to_account" in applied:
+                rule.to_currency = dest_cur.upper()
+        else:
+            if rule.to_amount is not None:
+                return "", {"reply": tr(lang, "sched.to_amount_meaningless", currency=dest_cur.upper())}
+            rule.to_currency = None
+    else:
+        rule.to_account_id = None
+        rule.to_amount = None
+        rule.to_currency = None
     recompute = {"frequency", "start_date"} & set(applied)
     if recompute:
         try:
             rule.next_due = compute_next_due(rule.start_date, rule.frequency, local_today())
         except ValueError:
             return "", {"reply": tr(lang, "sched.anchor_too_old")}
+    rule.last_error = None  # any successful edit clears the skip notice
     return tr(lang, "sched.update_summary",
               amount=f"{float(rule.amount):g}", currency=rule.currency,
               freq=_freq_label(lang, rule.frequency), start=str(rule.start_date),

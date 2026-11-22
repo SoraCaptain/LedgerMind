@@ -195,7 +195,8 @@ def delete_account_tool(account_id: int, user_id: int | None = None, config: Run
                 "tx_count": tx_count,
             })
         sched_count = db.query(ScheduledTxn).filter(
-            ScheduledTxn.account_id == account_id
+            (ScheduledTxn.account_id == account_id)
+            | (ScheduledTxn.to_account_id == account_id)
         ).count()
         if sched_count > 0:
             return json.dumps({

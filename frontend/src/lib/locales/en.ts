@@ -295,6 +295,10 @@ const en: Record<keyof typeof zh, string> = {
   'sched.delMsg1': 'Delete #{id} ({title})? Already-recorded transactions are unaffected.',
   'sched.untitled': '(untitled)',
   'sched.pickAccount': 'Select account…',
+  'sched.typeTransfer': 'Transfer',
+  'sched.toAccountLabel': 'To account',
+  'sched.toAmountLabel': 'Received amount (fixed)',
+  'sched.skipWarning': 'Last occurrence skipped',
 
   // ── AI chat ──
   'chat.title': 'AI Assistant',

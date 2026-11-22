@@ -502,16 +502,17 @@ _SCHEDULED = """你是定时记账参数抽取模块。今天是 {today}。当�
 {known_entities}
 对话历史：{history}
 {resume_context}
-严格输出 JSON：{{"action":"create|list|update|delete","schedule_id":null,"type":"expense|income|null","amount":null,"currency":"3位货币码|null","frequency":"daily|weekly|monthly|quarterly|yearly|null","account":"","ledger":"","category":"","title":"","start_date":"YYYY-MM-DD|null","updates":{{}}}}
+严格输出 JSON：{{"action":"create|list|update|delete","schedule_id":null,"type":"expense|income|transfer|null","amount":null,"currency":"3位货币码|null","frequency":"daily|weekly|monthly|quarterly|yearly|null","account":"","to_account":"仅转账填：转入账户名","to_amount":null,"ledger":"","category":"","title":"","start_date":"YYYY-MM-DD|null","updates":{{}}}}
 规则：
-- action：新建/设一个…自动记/定时记/每隔…记 → create；看看/罗列/列出/有哪些/查 → list；改/改成/调成 → update（updates 只含要改的字段）；删/取消/停掉/不要了 → delete
+- action：新建/设一个…自动记/定时记/每隔…记/定时转/每月自动转X到Y → create；看看/罗列/列出/有哪些/查 → list；改/改成/调成 → update（updates 只含要改的字段）；删/取消/停掉/不要了 → delete
 - schedule_id：「#5」「定时5」「规则5」→ 5；上一条定时列表回复中的 #编号 同样解析；未指代则 null
 - frequency：每天/每日 → daily；每周 → weekly；每月（未提周期的默认）→ monthly；每季度/每季 → quarterly；每年/年度 → yearly
 - start_date：用户指定的记账日：「每月15号」→ 最近将来的15号绝对日期；「每周三」→ 最近将来的周三；只说周期没说日子 → null（默认锚今天）
-- type：工资/收入/进账类自动记 → income；未提默认 expense
+- type：工资/收入/进账类自动记 → income；转账/定期转/自动转出到另一账户 → transfer；未提默认 expense
+- to_account：转账时用户说的转入/目的地账户名照抄（「每月自动转5000到支付宝」→ account=转出侧、to_account=支付宝）；to_amount：跨币种转账用户明说的到账金额；都不是转账就留空
 - ledger 仅在用户本条消息明确点名账本时填（如「记到X账本」）；绝不从当前账本或对话历史推断
 - currency 仅在用户明确提到货币时填（块/元→CNY 港币→HKD 日元→JPY 美元→USD 欧元→EUR 英镑→GBP），绝不从历史推断
-- update 的 updates 支持字段：amount/currency/frequency/account/ledger/category/title/start_date/type，只填用户点名的
+- update 的 updates 支持字段：amount/currency/frequency/account/to_account/to_amount/ledger/category/title/start_date/type，只填用户点名的
 - 若为对追问的回答（见 resume 说明）：合并此前字段与本条新信息，输出完整结果
 输入可能是繁体中文或英文：every month→monthly、weekly→weekly、set up a recurring rent payment→create；名称类字段照抄用户原文，不翻译不改繁简"""
 

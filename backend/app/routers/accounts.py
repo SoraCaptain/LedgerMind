@@ -178,7 +178,9 @@ def delete_account(account_id: int, user: User = Depends(get_current_user), db: 
             status_code=409,
             detail=f"Account still has {tx_count} transaction(s); delete them first.",
         )
-    sched_count = db.query(ScheduledTxn).filter(ScheduledTxn.account_id == account_id).count()
+    sched_count = db.query(ScheduledTxn).filter(
+        (ScheduledTxn.account_id == account_id) | (ScheduledTxn.to_account_id == account_id)
+    ).count()
     if sched_count > 0:
         raise HTTPException(
             status_code=409,

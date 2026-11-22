@@ -291,6 +291,10 @@ const zh = {
   'sched.delMsg1': '确认删除 #{id}（{title}）吗？已自动记过的交易不受影响。',
   'sched.untitled': '（无标题）',
   'sched.pickAccount': '选择账户…',
+  'sched.typeTransfer': '转账',
+  'sched.toAccountLabel': '转入账户',
+  'sched.toAmountLabel': '到账金额（固定）',
+  'sched.skipWarning': '上次到期已跳过',
 
   // ── AI 对话 ──
   'chat.title': 'AI 助手',
