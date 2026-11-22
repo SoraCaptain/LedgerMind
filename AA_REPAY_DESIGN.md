@@ -1,6 +1,6 @@
 # AA 还款记账设计（AA repay → refund 口径）
 
-> 状态：**设计稿（未实现）**。正本在仓库根目录，实现完成后归档 `design/`。
+> 状态：**Slice 1 已实现**（分支 design/aa-repay：extractor AA 路由 + 支出侧 hint + eval 三例；测试 1286 过，eval 两连 116/116 intent 零回退）；Slice 2/3 未实现。全部完成后归档 `design/`。
 > 结构 mirror `design/REFUND_DESIGN.md` / `design/PROXY_DESIGN.md`（refund 是本设计的宿主，proxy 是 lump 拆分的同构先例）。
 > 对话拍板记录见 §9。
 

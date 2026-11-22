@@ -4,6 +4,7 @@ The record intent's HITL sub-flows (currency mismatch, transfer sides,
 refund resolve/confirm) live in txn_flows.py and are driven from here."""
 
 import json
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -75,6 +76,11 @@ def _dup_warning(tx: Transaction, uid, lang: str = "zh") -> str:
     return ""
 
 
+# AA/拼单 wording in the payer's own expense message ("AA吃饭我付了300") —
+# "aa" as a standalone latin token (letter/digit on neither side), or 拼单
+_AA_RE = re.compile(r"(?<![a-z0-9])aa(?![a-z0-9])|拼单", re.IGNORECASE)
+
+
 def _account_options(state: LedgerGraphState, data: dict) -> list[dict]:
     """Top-N account quick options for the missing-account clarify; ranked by
     the user's usage (category-scoped). Failure degrades to no options —
@@ -117,6 +123,10 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         and _pinned_type in ("refund", "proxy_in")
     ):
         data["type"] = _pinned_type
+    # AA/拼单 expense: latch once and ride preliminary_data through the ask
+    # rounds — the hint must not depend on the LAST round's wording
+    if (data.get("type") or "expense") == "expense" and _AA_RE.search(state.get("text") or ""):
+        data["aa_split"] = True
     ledger_currency = state.get("current_ledger_currency", "")
 
     # ── Missing field check ──
@@ -480,6 +490,8 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
         else:
             cat_label = cat.name if cat else tr(lang, "txn.uncategorized")
             reply = tr(lang, "txn.recorded", type=tx_type, category=cat_label, amount=amt, currency=cur)
+            if tx_type == "expense" and data.get("aa_split"):
+                reply += tr(lang, "txn.aa_pay_hint")
         if data.get("ledger_id") and data.get("ledger_id") != state.get("current_ledger_id"):
             switched = next((l for l in _user_ledgers(state.get("user_id")) if l["id"] == data["ledger_id"]), None)
             if switched:

@@ -1016,3 +1016,129 @@ class TestAgentRefund:
 
 
 # ── agent record flow (runtime.chat: resolution → HITL confirm → record) ────
+
+class TestAgentAAPayHint:
+    """AA/拼单 wording on the payer's own expense: the record reply carries
+    the netting hint, and the flag survives the account ask round (the AA
+    words lived in the FIRST message, the record lands on a later round)."""
+
+    def _seed_account(self, name):
+        from app.database import SessionLocal
+        s = SessionLocal()
+        try:
+            acc = Account(user_id=TEST_USER_ID, name=name, type="cash", default_currency="CNY")
+            s.add(acc)
+            s.commit()
+            return acc.id
+        finally:
+            s.close()
+
+    def _cleanup(self, acc_id):
+        from app.database import SessionLocal
+        s = SessionLocal()
+        try:
+            s.query(Transaction).filter(Transaction.account_id == acc_id).delete(
+                synchronize_session=False)
+            s.query(Account).filter(Account.id == acc_id).delete(synchronize_session=False)
+            s.commit()
+        finally:
+            s.close()
+
+    async def _runtime(self):
+        from app.agent.runtime import agent_runtime
+        if agent_runtime.app is None:
+            await agent_runtime.initialize()
+        agent_runtime.memory_managers.pop(f"user:{TEST_USER_ID}", None)
+        agent_runtime._pending.pop(str(TEST_USER_ID), None)
+        return agent_runtime
+
+    def _patch(self, monkeypatch, data: dict):
+        payload = json.dumps({
+            "intent": "record_transaction", "confidence": 0.95,
+            "data": data, "detected_currency": None, "currency_mismatch": False,
+        })
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(payload),
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(data)),
+        )
+
+    async def test_aa_expense_reply_carries_hint(self, monkeypatch):
+        acc_id = self._seed_account("AAHintAcc")
+        rt = await self._runtime()
+        try:
+            self._patch(monkeypatch, {
+                "type": "expense", "amount": 300, "currency": "CNY",
+                "title": "AA聚餐", "account": "AAHintAcc", "category": "",
+            })
+            r1 = await rt.chat(text="AA吃饭我付了300", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("✅ 已记录 expense"), r1["reply"]
+            assert "AA还我" in r1["reply"], r1["reply"]
+
+            # negative control: no AA wording → same record path, no hint
+            self._patch(monkeypatch, {
+                "type": "expense", "amount": 30, "currency": "CNY",
+                "title": "午餐", "account": "AAHintAcc", "category": "",
+            })
+            r2 = await rt.chat(text="午饭花了30", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 expense"), r2["reply"]
+            assert "AA还我" not in r2["reply"], r2["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                rows = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id).order_by(Transaction.id).all()
+                assert [t.type for t in rows] == ["expense", "expense"]
+                assert [float(t.original_amount) for t in rows] == [300.0, 30.0]
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_hint_survives_account_ask_round(self, monkeypatch):
+        acc_id = self._seed_account("AAHintAcc2")
+        rt = await self._runtime()
+        round1 = {
+            "type": "expense", "amount": 300, "currency": "CNY",
+            "title": "AA聚餐", "account": "", "category": "",
+        }
+        round2 = {
+            "type": "expense", "amount": 300, "currency": "CNY",
+            "title": "AA聚餐", "account": "AAHintAcc2", "category": "",
+        }
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _HostileGateLLM(
+                [json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                             "data": round1})],
+                gate_payload='{"answers": true, "intent": "record_transaction", "data": {}}',
+            ),
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(round2)),
+        )
+        try:
+            r1 = await rt.chat(text="AA吃饭我付了300", user_id=TEST_USER_ID)
+            assert "用哪个账户" in r1["reply"], r1["reply"]
+
+            r2 = await rt.chat(text="AAHintAcc2", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 expense"), r2["reply"]
+            assert "AA还我" in r2["reply"], r2["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                row = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id).one()
+                assert row.type == "expense" and float(row.original_amount) == 300.0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
