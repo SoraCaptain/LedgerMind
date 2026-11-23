@@ -10,6 +10,7 @@ from app.agent.graphs.extractors import (
     _resolve_single_date,
     extract_slots,
     period_is_vague,
+    resolve_ref_date,
     sanitize_budget_period,
     sanitize_date_fields,
 )
@@ -40,6 +41,17 @@ class TestSingleDateRules:
 
     def test_month_day_past(self):
         assert _resolve_single_date("8月3号买机票", TODAY) == date(2026, 8, 3)
+
+    def test_month_day_bare_suffix(self):
+        # 号/日 optional: 「8月15那笔」is a day on both the record and the ref path
+        assert _resolve_single_date("8月15午饭", TODAY) == date(2026, 8, 15)
+        assert _resolve_single_date("12月25聚餐", TODAY) == date(2025, 12, 25)
+        assert _resolve_single_date("2024年8月15那笔", TODAY) == date(2024, 8, 15)
+        # a money unit / another digit after the day is an amount, not a date
+        assert _resolve_single_date("8月15块那笔", TODAY) is None
+        assert _resolve_single_date("8月15刀那笔", TODAY) is None
+        assert _resolve_single_date("8月1500那笔", TODAY) is None
+        assert _resolve_single_date("8月15元", TODAY) is None
 
     def test_month_day_future_wraps_to_last_year(self):
         assert _resolve_single_date("12月25号聚餐", TODAY) == date(2025, 12, 25)
@@ -99,6 +111,7 @@ class TestDottedDates:
         assert _resolve_dotted_date("10.10元买水", TODAY) is None
         assert _resolve_dotted_date("打了9.9折", TODAY) is None
         assert _resolve_dotted_date("花了¥10.5", TODAY) is None
+        assert _resolve_dotted_date("10.10刀的午餐", TODAY) is None
 
     def test_invalid_day_falls_through(self):
         assert _resolve_dotted_date("4.31记一笔", TODAY) is None
@@ -129,6 +142,47 @@ class TestDottedDates:
     def test_period_dotted_range_left_to_llm(self):
         # two dotted tokens = a range — the rule must not collapse it to the first day
         assert _resolve_period_fields("10.10-10.20的支出", TODAY) == {}
+
+
+class TestRefDate:
+    """original_ref 日期信号（AA_REPAY_DESIGN §3.5）：the day named in a
+    refund's reference — ISO + the single-date rules + dotted/slash."""
+
+    def test_month_day_with_amount_noise(self):
+        assert resolve_ref_date("8月15号100块那笔", TODAY) == date(2026, 8, 15)
+        assert resolve_ref_date("8月15那笔", TODAY) == date(2026, 8, 15)
+        assert resolve_ref_date("8月15块那笔", TODAY) is None  # money, not a day
+        # a bare future 12月25号 already happened → last year's (record-rule logic)
+        assert resolve_ref_date("12月25号那笔", TODAY) == date(2025, 12, 25)
+
+    def test_iso(self):
+        assert resolve_ref_date("2024-08-15 那笔", TODAY) == date(2024, 8, 15)
+        assert resolve_ref_date("2024-8-5那笔", TODAY) == date(2024, 8, 5)
+        # an impossible day is no signal — neither a crash nor a wrong day
+        assert resolve_ref_date("2026-13-45那笔", TODAY) is None
+
+    def test_relative_days(self):
+        assert resolve_ref_date("昨天那笔", TODAY) == date(2026, 10, 7)
+        assert resolve_ref_date("前天午饭", TODAY) == date(2026, 10, 6)
+
+    def test_dotted_and_slash(self):
+        assert resolve_ref_date("8.15那笔", TODAY) == date(2026, 8, 15)
+        assert resolve_ref_date("8/15 那笔", TODAY) == date(2026, 8, 15)
+        assert resolve_ref_date("去年9.20那单", TODAY) == date(2025, 9, 20)
+
+    def test_short_hyphen_is_not_a_date(self):
+        # 「10-10」 reads as a range / arithmetic; only the full ISO form uses
+        # hyphens (a 7-11 merchant must never become July 11)
+        assert resolve_ref_date("10-10那笔", TODAY) is None
+        assert resolve_ref_date("7-11便利店那笔", TODAY) is None
+
+    def test_amount_token_is_money(self):
+        assert resolve_ref_date("8.15那笔", TODAY, amount=8.15) is None
+        assert resolve_ref_date("100.5那笔", TODAY) is None
+
+    def test_no_date(self):
+        assert resolve_ref_date("亚马逊那笔", TODAY) is None
+        assert resolve_ref_date("", TODAY) is None
 
 
 class TestPeriodRules:

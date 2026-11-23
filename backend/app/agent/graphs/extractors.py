@@ -67,7 +67,12 @@ def _resolve_single_date(text: str, today: date) -> date | None:
     m = re.search(r"本月(\d{1,2})[日号]", text)
     if m:
         return _safe_date(today.year, today.month, int(m.group(1)))
-    m = re.search(r"(?:(大前|[前去今明后])年|(\d{4})\s*年)?\s*(\d{1,2})月(\d{1,2})[日号]", text)
+    # 号/日 optional — 「8月15那笔」is a day too; a money unit (incl. slang 刀) or
+    # another digit right after the day (8月15刀 / 8月1500) is an amount, never a date
+    m = re.search(
+        r"(?:(大前|[前去今明后])年|(\d{4})\s*年)?\s*(\d{1,2})月(\d{1,2})(?:[日号])?(?![\d元件块毛蚊折倍刀])",
+        text,
+    )
     if m:
         rel, explicit_y, mo, day = m.groups()
         if explicit_y is not None:
@@ -92,7 +97,7 @@ def _resolve_single_date(text: str, today: date) -> date | None:
 # or a currency prefix is a decimal amount, not a date.
 _DOT_DATE_RE = re.compile(
     r"(?<![\d.¥$￥€£])(?:(20\d{2})\s*(?:年\s*|[./])|(大前|[前去今明后])年\s*)?"
-    r"(\d{1,2})\s*[./]\s*(\d{1,2})(?!\d)(?![元件块毛蚊折倍])")
+    r"(\d{1,2})\s*[./]\s*(\d{1,2})(?!\d)(?![元件块毛蚊折倍刀])")
 _YEAR_OFFSETS = {"大前": -3, "前": -2, "去": -1, "今": 0, "明": 1, "后": 2}
 
 
@@ -324,6 +329,28 @@ def sanitize_date_fields(intent: str, text: str, data: dict) -> None:
     """Deterministic rules applied to slots from ANY source — a router that
     leaked fat-intent slots, or extractor output. A matching rule always wins."""
     _apply_date_rules(intent, text, data, date.today())
+
+
+# ISO day inside an original_ref (AA_REPAY_DESIGN §3.5): hyphens are date separators only in this
+# full year-led form — a bare「10-10」reads as a range/arithmetic, and 7-11 is a merchant
+_REF_ISO_DATE_RE = re.compile(r"(?<![\d.-])(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
+
+
+def resolve_ref_date(text: str, today: date, amount=None) -> date | None:
+    """Absolute day named in a refund's original_ref (「8月15号100块那笔」):
+    ISO first, then the record date rule's single-date forms (月日 / the
+    今天·昨天·前天 family) and the dotted/slash forms — same year logic as
+    the record rule (a bare future 8月15号 is last year's; an expense has
+    already happened). ``amount`` is the refund's own amount: a dotted token
+    equal to it is money, not a date. None = no date signal; the candidate
+    search then runs undated."""
+    m = _REF_ISO_DATE_RE.search(text or "")
+    if m:
+        return _safe_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return (
+        _resolve_single_date(text or "", today)
+        or _resolve_dotted_date(text or "", today, amount)
+    )
 
 
 def sanitize_budget_period(text: str, data: dict) -> None:

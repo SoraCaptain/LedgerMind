@@ -19,3 +19,4 @@
 | LEDGER_IMPORT_PLAN.md | 外部账本导入对账执行记录（P0-P7 落地过程） | 已实现（2026-10-12 归档） |
 | STATEMENT_RECONCILE_DESIGN.md | 月结单 PDF 对账 | 已实现（2026-10-12 归档） |
 | SCHEDULED_TXN_DESIGN.md | 定时记账（规则 CRUD + 到期自动记账 + agent/前端） | 已实现（2026-11-22 归档） |
+| AA_REPAY_DESIGN.md | AA 还款（refund 冲减口径：路由 + lump 拆分 + 超领追问 + original_ref 日期信号） | 已实现（2026-11-23 归档） |

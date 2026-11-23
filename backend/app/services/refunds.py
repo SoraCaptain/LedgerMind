@@ -10,7 +10,7 @@ refunded in April lowers March's totals, not April's). The agent record
 path catches HTTPException and surfaces ``detail`` as the chat reply.
 """
 import difflib
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -251,52 +251,41 @@ def refunds_by_original_window(
 # merchant-name similarity floor for candidate scoring (typo tolerance)
 MERCHANT_FUZZY_THRESHOLD = 0.6
 
+# ±days around a day named in the original_ref (AA_REPAY_DESIGN §3.5) — the
+# first scoring pass's window; NOT the reconcile knob (a different contract)
+REF_DATE_WINDOW_DAYS = 2
 
-def search_refund_candidates(
-    db: Session,
-    user_id: int,
-    ledger_id: int,
-    original_ref: str,
-    refund_amount: Decimal,
-    refund_currency: str | None = None,
-    limit: int = 3,
-) -> list[Transaction]:
-    """Deterministic original-expense candidates for an agent refund — no
-    LLM. Payer expenses in the ledger scored by merchant fuzzy / title
-    substring / amount closeness, recency as tiebreaker. Amount closeness
-    compares in the refund's OWN currency against original_amount when the
-    candidate shares it (a 340.97 HKD refund must find a 351.99 HKD original
-    whose base is 1400 TWD — raw base vs amount would miss it); any other
-    stated currency converts to the ledger base at the live rate (≈) and
-    compares base_amount — cross-currency originals must stay visible (a
-    278.54 HKD refund against a 1140.96 TWD original scored 0 before; rate
-    unavailable → no amount signal, never a wrong one). With no stated
-    currency the refund is ledger-denominated and base amounts compare
-    directly. No hard amount pre-filter — cross-currency bases make it
-    wrong, and the write path enforces the real cap anyway. Zero-hit
-    callers fall back to the HITL ask (a #id answer bypasses this search
-    entirely)."""
-    ref = (original_ref or "").strip().lower()
-    refund_amt = float(refund_amount)
-    ledger = db.get(Ledger, ledger_id)
-    ledger_cur = ((ledger.currency if ledger else None) or "").upper()
-    refund_base = refund_amt   # unstated currency = ledger-denominated
-    if refund_currency and refund_currency.upper() != ledger_cur:
-        # a foreign-stated refund needs the ledger base for comparison; an
-        # unknown ledger currency leaves no comparable denomination
-        rate = get_rate(refund_currency, ledger_cur) if ledger_cur else None
-        refund_base = refund_amt * rate if rate is not None else None
-    rows = (
-        db.query(Transaction)
-        .filter(
-            Transaction.user_id == user_id,
-            Transaction.ledger_id == ledger_id,
-            Transaction.type == TransactionType.expense,
-        )
-        .order_by(Transaction.txn_date.desc(), Transaction.id.desc())
-        .limit(500)
-        .all()
+
+def _refund_date_window(ref_date: date) -> tuple[datetime, datetime]:
+    """[d−2 00:00, d+3 00:00) over naive-UTC txn_date — both edge days
+    inclusive; the ±2-day slack plus the search's zero-hit fallback absorb a
+    wall-clock day bleeding a few hours across the UTC day boundary."""
+    day = datetime(ref_date.year, ref_date.month, ref_date.day)
+    return (
+        day - timedelta(days=REF_DATE_WINDOW_DAYS),
+        day + timedelta(days=REF_DATE_WINDOW_DAYS + 1),
     )
+
+
+def _refund_expense_rows(
+    db: Session, user_id: int, ledger_id: int, window: tuple[datetime, datetime] | None,
+) -> list[Transaction]:
+    """The ledger's payer expenses, newest first, capped at 500 — narrowed
+    to ``window`` when given."""
+    q = db.query(Transaction).filter(
+        Transaction.user_id == user_id,
+        Transaction.ledger_id == ledger_id,
+        Transaction.type == TransactionType.expense,
+    )
+    if window is not None:
+        q = q.filter(Transaction.txn_date >= window[0], Transaction.txn_date < window[1])
+    return q.order_by(Transaction.txn_date.desc(), Transaction.id.desc()).limit(500).all()
+
+
+def _score_refund_rows(
+    rows: list[Transaction], ref: str, refund_amt: float,
+    refund_currency: str | None, refund_base: float | None,
+) -> list[tuple[float, int, Transaction]]:
     scored: list[tuple[float, int, Transaction]] = []
     for t in rows:
         merchant = (t.merchant or "").strip().lower()
@@ -328,4 +317,61 @@ def search_refund_candidates(
         if score > 0:
             scored.append((score, t.id, t))
     scored.sort(key=lambda s: (-s[0], -s[1]))
+    return scored
+
+
+def search_refund_candidates(
+    db: Session,
+    user_id: int,
+    ledger_id: int,
+    original_ref: str,
+    refund_amount: Decimal,
+    refund_currency: str | None = None,
+    limit: int = 3,
+    *,
+    ref_date: date | None = None,
+) -> list[Transaction]:
+    """Deterministic original-expense candidates for an agent refund — no
+    LLM. Payer expenses in the ledger scored by merchant fuzzy / title
+    substring / amount closeness, recency as tiebreaker. Amount closeness
+    compares in the refund's OWN currency against original_amount when the
+    candidate shares it (a 340.97 HKD refund must find a 351.99 HKD original
+    whose base is 1400 TWD — raw base vs amount would miss it); any other
+    stated currency converts to the ledger base at the live rate (≈) and
+    compares base_amount — cross-currency originals must stay visible (a
+    278.54 HKD refund against a 1140.96 TWD original scored 0 before; rate
+    unavailable → no amount signal, never a wrong one). With no stated
+    currency the refund is ledger-denominated and base amounts compare
+    directly. No hard amount pre-filter — cross-currency bases make it
+    wrong, and the write path enforces the real cap anyway. Zero-hit
+    callers fall back to the HITL ask (a #id answer bypasses this search
+    entirely).
+
+    ``ref_date`` (AA_REPAY_DESIGN §3.5): a day parsed from the ref narrows
+    the FIRST pass to ±REF_DATE_WINDOW_DAYS before scoring — the scoring
+    itself is unchanged (a date alone never picks an expense) and the dated
+    pass reaches past the recency cap (a「2024年8月15号」original is findable
+    under 500 newer rows). Zero SCORED hits there — a window with rows but
+    no amount/text signal counts the same as an empty one — falls back to
+    the undated search below; never a silent dead end."""
+    ref = (original_ref or "").strip().lower()
+    refund_amt = float(refund_amount)
+    ledger = db.get(Ledger, ledger_id)
+    ledger_cur = ((ledger.currency if ledger else None) or "").upper()
+    refund_base = refund_amt   # unstated currency = ledger-denominated
+    if refund_currency and refund_currency.upper() != ledger_cur:
+        # a foreign-stated refund needs the ledger base for comparison; an
+        # unknown ledger currency leaves no comparable denomination
+        rate = get_rate(refund_currency, ledger_cur) if ledger_cur else None
+        refund_base = refund_amt * rate if rate is not None else None
+
+    def _score(window: tuple[datetime, datetime] | None) -> list[tuple[float, int, Transaction]]:
+        return _score_refund_rows(
+            _refund_expense_rows(db, user_id, ledger_id, window),
+            ref, refund_amt, refund_currency, refund_base,
+        )
+
+    scored = _score(_refund_date_window(ref_date)) if ref_date is not None else []
+    if not scored:
+        scored = _score(None)
     return [t for _, _, t in scored[:limit]]

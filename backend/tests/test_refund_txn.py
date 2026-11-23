@@ -2,7 +2,7 @@
 flow (resolution → HITL confirm → linked record).
 """
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -1068,6 +1068,87 @@ class TestAgentRefund:
         hits2 = search_refund_candidates(db, TEST_USER_ID, 1, "", Decimal("1400"))
         assert hits2 and float(hits2[0].base_amount) == 1400.0
 
+    # ── original_ref date signal (AA_REPAY_DESIGN §3.5) ──
+
+    def test_ref_date_window_picks_the_dated_original(self, db, client):
+        """A day in the ref narrows the candidates BEFORE scoring: two
+        same-amount expenses, the OLDER one is the one named — undated, the
+        recency tiebreak would offer the newer one."""
+        from app.services.refunds import search_refund_candidates
+
+        acc = _account_via_api(client, "RefDateAcc")
+        _expense_via_api(client, acc["id"], amount=105, title="午饭", txn_date="2026-08-15")
+        _expense_via_api(client, acc["id"], amount=105, title="晚饭", txn_date="2026-10-20")
+
+        hits = search_refund_candidates(
+            db, TEST_USER_ID, 1, "8月15号那笔", Decimal("100"), "CNY",
+            ref_date=date(2026, 8, 15),
+        )
+        assert [t.title for t in hits] == ["午饭"]
+
+        # no date signal → unchanged: equal scores, recency wins
+        undated = search_refund_candidates(
+            db, TEST_USER_ID, 1, "8月15号那笔", Decimal("100"), "CNY")
+        assert undated[0].title == "晚饭"
+
+    def test_ref_date_window_zero_score_falls_back_to_full_search(self, db, client):
+        """A window with rows but no score (the dated row's amount is off,
+        no text signal) is the same "no hit": the undated pass runs and the
+        real original surfaces — never a silent dead end."""
+        from app.services.refunds import search_refund_candidates
+
+        acc = _account_via_api(client, "RefDateAcc2")
+        _expense_via_api(client, acc["id"], amount=30, title="地铁", txn_date="2026-08-15")
+        _expense_via_api(client, acc["id"], amount=105, title="晚饭", txn_date="2026-08-02")
+
+        hits = search_refund_candidates(
+            db, TEST_USER_ID, 1, "8月15号那笔", Decimal("100"), "CNY",
+            ref_date=date(2026, 8, 15),
+        )
+        assert [t.title for t in hits] == ["晚饭"]
+
+    def test_ref_date_window_is_inclusive_pm2_days(self, db, client):
+        """Both edge days (d−2, d+2) are inside the window; d+3 is not — and
+        a non-empty dated pass never falls back to the undated one."""
+        from app.services.refunds import search_refund_candidates
+
+        acc = _account_via_api(client, "RefDateAcc3")
+        for title, day in (("d-2", "2026-08-13"), ("d+2", "2026-08-17"), ("d+3", "2026-08-18")):
+            _expense_via_api(client, acc["id"], amount=105, title=title, txn_date=day)
+
+        hits = search_refund_candidates(
+            db, TEST_USER_ID, 1, "", Decimal("100"), "CNY", limit=5,
+            ref_date=date(2026, 8, 15),
+        )
+        assert sorted(t.title for t in hits) == ["d+2", "d-2"]
+
+    def test_ref_date_window_reaches_past_the_recency_cap(self, db, client):
+        """The dated pass filters in SQL BEFORE the 500-row cap: an original
+        with 501 newer expenses in front of it is invisible to the undated
+        search (amount signal only, no text) yet found by its day."""
+        from app.services.refunds import search_refund_candidates
+
+        acc = _account_via_api(client, "RefDateAcc4")
+        old = _expense_via_api(client, acc["id"], amount=105, title="老午饭", txn_date="2024-08-15")
+        base = datetime(2024, 9, 1)
+        db.add_all([
+            Transaction(
+                type="expense", ledger_id=1, user_id=TEST_USER_ID, account_id=acc["id"],
+                original_amount=1, currency="CNY", base_amount=1, base_currency="CNY",
+                title="噪音", txn_date=base + timedelta(days=i),
+            )
+            for i in range(501)
+        ])
+        db.flush()
+
+        undated = search_refund_candidates(db, TEST_USER_ID, 1, "", Decimal("100"), "CNY")
+        assert all(t.id != old["id"] for t in undated)
+        dated = search_refund_candidates(
+            db, TEST_USER_ID, 1, "2024年8月15那笔", Decimal("100"), "CNY",
+            ref_date=date(2024, 8, 15),
+        )
+        assert [t.id for t in dated] == [old["id"]]
+
 
 # ── agent record flow (runtime.chat: resolution → HITL confirm → record) ────
 
@@ -1883,6 +1964,87 @@ class TestAgentAASplit:
                 assert float(income.base_amount) == 70.0  # 100 HKD × 0.7 live
             finally:
                 s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+
+class TestAgentRefDateSignal:
+    """AA_REPAY §3.5 through the record flow: a dated original_ref reaches
+    the confirm round directly (no pick menu) even when a newer same-amount
+    expense would win the undated tiebreak, and a window with no scored row
+    falls back to the undated search instead of dead-ending in the ask.
+    Seeds/patches ride on the AA split class's helpers."""
+
+    _seed = TestAgentAASplit._seed
+    _cleanup = TestAgentAASplit._cleanup
+    _patch = TestAgentAASplit._patch
+    _runtime = TestAgentAASplit._runtime
+
+    async def test_dated_ref_unique_hit_skips_the_pick_round(self, monkeypatch):
+        """Bare「8月15」(no 号/日) names the day on the ref path."""
+        acc_id, (old, new) = self._seed("AgentRefDate", [
+            (105, "午饭", "", datetime(2026, 8, 15)),
+            (105, "晚饭", "", datetime(2026, 10, 20)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 100, "currency": "CNY",
+            "original_ref": "8月15那笔", "account": "AgentRefDate", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="8月15那笔他AA还了我100", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("退款冲减这笔支出？"), r1["reply"]
+            assert f"#{old} 2026-08-15 午饭" in r1["reply"]
+            assert f"#{new}" not in r1["reply"]
+            assert "净支出 5" in r1["reply"]
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_window_without_scored_row_falls_back(self, monkeypatch):
+        """The named day holds only an unrelated 30 — zero score inside the
+        window; the 105 on the 2nd is found by the undated pass, so the
+        user still lands on a confirm round rather than the no-match ask."""
+        acc_id, (noise, target) = self._seed("AgentRefDateBack", [
+            (30, "地铁", "", datetime(2026, 8, 15)),
+            (105, "晚饭", "", datetime(2026, 8, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 100, "currency": "CNY",
+            "original_ref": "8月15号那笔", "account": "AgentRefDateBack", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="8月15号那笔他AA还了我100", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("退款冲减这笔支出？"), r1["reply"]
+            assert f"#{target}" in r1["reply"]
+            assert f"#{noise}" not in r1["reply"]
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_lump_target_answer_naming_two_days_stays_undated(self, monkeypatch):
+        """The lump target-set rounds take no date window:「8月15和8月20的晚饭」
+        naming two days must still surface BOTH dinners for the plan — a
+        first-date-only window would leave one hit and a single confirm."""
+        acc_id, (d1, d2) = self._seed("AgentRefDateLump", [
+            (150, "晚饭", "", datetime(2026, 8, 15)),
+            (150, "晚饭", "", datetime(2026, 8, 20)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 300, "currency": "CNY",
+            "original_ref": "", "account": "AgentRefDateLump", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="那几笔晚饭的钱300一起还我了", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r1["reply"], r1["reply"]
+
+            r2 = await rt.chat(text="8月15和8月20的晚饭", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("一次性冲减 300 CNY"), r2["reply"]
+            assert f"#{d1} 2026-08-15" in r2["reply"] and f"#{d2} 2026-08-20" in r2["reply"]
+            assert r2["options"][0]["value"] == "确认"
         finally:
             rt._pending.pop(str(TEST_USER_ID), None)
             self._cleanup(acc_id)

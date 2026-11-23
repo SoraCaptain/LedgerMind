@@ -1,7 +1,7 @@
 # AA 还款记账设计（AA repay → refund 口径）
 
-> 状态：**Slice 1 + Slice 2 已实现**（Slice 1：extractor AA 路由 + 支出侧 hint + eval 三例，eval 两连 116/116 intent 零回退；Slice 2：`plan_refund_split` + lump 流三触发源 + 目标集解析/计划 interrupt/一事务 N 腿逐腿快照 + 超领追问（单笔跨币 net<0 检测补齐、① marker 回主 execute、income 行同事务）+ 多 #id 零 LLM 旁路 + i18n 键，后端 1332 例全绿）；Slice 3 未实现。全部完成后归档 `design/`。
-> 结构 mirror `design/REFUND_DESIGN.md` / `design/PROXY_DESIGN.md`（refund 是本设计的宿主，proxy 是 lump 拆分的同构先例）。
+> 状态：**已实现（三片全部落地，2026-11-23 归档 `design/`）**。Slice 1：extractor AA 路由 + 支出侧 hint + eval 三例，eval 两连 116/116 intent 零回退；Slice 2：`plan_refund_split` + lump 流三触发源 + 目标集解析/计划 interrupt/一事务 N 腿逐腿快照 + 超领追问（单笔跨币 net<0 检测补齐、① marker 回主 execute、income 行同事务）+ 多 #id 零 LLM 旁路 + i18n 键；Slice 3：`search_refund_candidates` 日期窗口（±2 天）+ 零命中回退 + `resolve_ref_date` 解析器，后端 1347 例全绿。
+> 结构 mirror 同目录 `REFUND_DESIGN.md` / `PROXY_DESIGN.md`（refund 是本设计的宿主，proxy 是 lump 拆分的同构先例）。
 > 对话拍板记录见 §9。
 
 ## 1. 需求与目标口径
@@ -96,6 +96,8 @@
 - 窗口内**打分零候选** → 回退无日期全量搜索（「零候选」指打分后无命中，非窗口零行——纯日期 ref 无商户/金额信号时窗口有行但零分，同样回退；绝不静默死路）；
 - 作用域仅 refunds.py 的搜索；`search_proxy_candidates` 同款跟进是后续项（non-goal）。
 
+**实现落地（Slice 3）**：解析器 `graphs/extractors.py::resolve_ref_date(text, today, amount)`——ISO `YYYY-MM-DD` 专属正则（连字符仅此全年份形态，`10-10` 不当日期，`7-11` 商户不会变成 7月11日）→ 复用记账 date 规则 `_resolve_single_date`（月日 / 今天·昨天·前天·大前天 / N天前 / 上周X 同一套；比设计文本多出 今天·大前天·N天前·上周X——窗口只是预过滤，零分照旧回退，无害）→ `_resolve_dotted_date`（`8.15` / `8/15` / 去年9.20；与退款金额相等的点分 token 是钱不是日期）。月日规则的 号/日 后缀改为可选（设计文本 `M月D[号日]` 的原意）：`8月15那笔` 是一天，后面紧跟钱单位（含俗称 刀）或数字（`8月15块` / `8月15刀` / `8月1500`）则是金额——此改动落在共享的 `_resolve_single_date`，记账消息里的裸 `8月15` 同样确定性落日期；`刀` 同步补进点分规则的单位护栏。窗口在 `services/refunds.py`：模块常量 `REF_DATE_WINDOW_DAYS = 2`，`search_refund_candidates(..., ref_date=)` 先对 `txn_date ∈ [d−2 00:00, d+3 00:00)`（naive UTC，两端日含）的行打分——**打分规则不变（日期本身不选支出，纯日期 ref 窗口有行零分同样回退）**，空结果再跑无日期全量（与此前行为完全一致）；日期 pass 在 SQL 层过滤，可越过 500 行近因上限找到 `2024年8月15号` 的老支出。三个调用点统一走 `txn_flows.py::_search_refund_hits`：单笔解析（`_refund_prepare`）带日期；**lump 目标集两轮（追问选项 / 描述答案）不带日期**——一天描述不了「哪几笔」，`8月15和8月20的晚饭` 取首日期窗口会藏掉另一笔、退化成单笔确认；`today = date.today()`（与其余 date 规则一致）。
+
 ### 3.6 统计 / REST / 前端 —— 零改动
 
 净额、restatement、维度对消、汇率继承、净额化范围全部沿用 REFUND_DESIGN §5（契约不重述）；余额 flows §6 同。refund 行的一等公民待遇（TypeBadge、↩ #N 链接、REST CRUD、daySummary 跳过）对 AA 腿天然成立。超领 income 行是普通 income，无新呈现。
@@ -137,6 +139,7 @@
   done-when：40/400 还 220 → 计划 40+180 一次确认落 2 行、summary 净 220；还 500 → 追问确认落 2 refund + 1 income(60)；跨币种超领同样触发追问、income 行按到账币种 live-rate 折算；取消路径零写入；「#12 #15」形状答案确定性回流；REST 超退仍 422。
 - **Slice 3（日期信号）**：`search_refund_candidates` 窗口过滤 + 回退。
   done-when：「8月15号100块那笔」日期+金额唯一命中直达确认轮；窗口零命中回退全量不卡死。
+  （已实现；由 `tests/test_extractors.py::TestRefDate` 7 例 + `TestSingleDateRules::test_month_day_bare_suffix` + `TestAgentRefund::test_ref_date_window_*` 4 例（含越过 500 行上限）+ `TestAgentRefDateSignal` 3 例（含 lump 两日期不走窗口）守住。）
 
 测试布局：`tests/test_refund_txn.py` 追加段（TestRefundSplitPlanner / TestAgentAASplit，mirror TestAgentRefund 的自建 session 种子模式）+ eval 三例。实现 caution：lump 各轮 preliminary_data 容器与 `merge_resume_fields` 的空容器跳过规则对齐（proxy 评审修过的坑）。
 

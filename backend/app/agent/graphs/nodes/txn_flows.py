@@ -7,11 +7,12 @@ node-return dict (an interrupt or abort) or None when the caller may
 proceed."""
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from fastapi import HTTPException
 
+from app.agent.graphs.extractors import resolve_ref_date
 from app.agent.graphs.utils import _parse_txn_date
 from app.agent.i18n import fold_script, lang_of, tr
 from app.agent.state import LedgerGraphState
@@ -550,6 +551,26 @@ def _refund_option(tx: Transaction) -> dict:
     return {"label": " · ".join(label), "value": f"#{tx.id}"}
 
 
+def _search_refund_hits(
+    db, state: LedgerGraphState, data: dict, text: str, *, dated: bool = True,
+) -> list[Transaction]:
+    """Candidate search behind every refund round: the single-pair resolve
+    (dated) and the lump target-set ask + its description answer
+    (``dated=False`` — one day cannot describe 哪几笔, and a first-date-only
+    window would hide the other targets). A day named in the ref
+    (「8月15号100块那笔」) narrows the first pass to ±2 days — AA_REPAY §3.5;
+    an undated or misdated ref stays on the undated path via the search's
+    zero-hit fallback."""
+    return search_refund_candidates(
+        db, state.get("user_id"),
+        data.get("ledger_id") or state.get("current_ledger_id"),
+        (text or "").strip(),
+        Decimal(str(data.get("amount") or 0)),
+        (data.get("currency") or "").upper() or None,
+        ref_date=resolve_ref_date(text or "", date.today(), data.get("amount")) if dated else None,
+    )
+
+
 def _refund_over_math(db, original: Transaction, amt: float, refund_cur: str):
     """(leg, over, remaining_base, approx) in the ARRIVAL rail when the
     arrival outruns the un-refunded cap, else None. Dimension rule =
@@ -756,12 +777,8 @@ def _refund_settle_targets_ask(
     candidate search's top-3 (plus `extra`, the single-flow surplus round's
     current candidate on the ③ path); a typed "#12 #15" list beats them."""
     lang = lang_of(state)
-    hits = search_refund_candidates(
-        db, state.get("user_id"),
-        data.get("ledger_id") or state.get("current_ledger_id"),
-        (data.get("original_ref") or "").strip(),
-        Decimal(str(data.get("amount") or 0)),
-        (data.get("currency") or "").upper() or None,
+    hits = _search_refund_hits(
+        db, state, data, (data.get("original_ref") or "").strip(), dated=False,
     )
     seen: set[int] = set()
     options = []
@@ -958,11 +975,7 @@ def _refund_settle_targets_answer(
     if len(ids) == 1:
         data["original_ref"] = f"#{ids[0]}"
         return None  # caller falls through to the single-#id confirm path
-    hits = search_refund_candidates(
-        db, state.get("user_id"), ledger.id, text,
-        Decimal(str(data.get("amount") or 0)),
-        (data.get("currency") or "").upper() or None,
-    )
+    hits = _search_refund_hits(db, state, data, text, dated=False)
     if len(hits) >= 2:
         data["refund_settle_ids"] = [h.id for h in hits]
         return _refund_settlement_flow(state, data, db, lang, ledger)
@@ -1198,10 +1211,7 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
                 return {"reply": tr(lang, "refund.not_recorded", error=exc.detail)}
             return _refund_confirm_interrupt(db, data, original, lang)
 
-        candidates = search_refund_candidates(
-            db, user_id, ledger_id, ref, Decimal(str(data.get("amount") or 0)),
-            (data.get("currency") or "").upper() or None,
-        )
+        candidates = _search_refund_hits(db, state, data, ref)
         if not candidates:
             if (state.get("asked_count") or 0) >= 2:
                 return {
