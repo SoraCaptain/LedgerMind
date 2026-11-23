@@ -795,7 +795,11 @@ class TestAgentRefund:
             rt._pending.pop(str(TEST_USER_ID), None)
             self._cleanup(acc_id)
 
-    async def test_over_refund_refused_at_confirm(self, monkeypatch):
+    async def test_single_over_refund_surplus_ask_records_capped_plus_income(self, monkeypatch):
+        """AA_REPAY §3.4: a single over-refunding confirm round becomes the
+        surplus ask (① income / ② wrong amount / ③ covers several) — the
+        pre-Slice-2 path warned and let the execute's 422 bounce the record.
+        ① books the capped leg + ONE real income row for the excess."""
         acc_id, tx_id = self._seed_expense("AgentRefundO", amount=100.0)
         rt = await self._runtime()
         self._patch(monkeypatch, {
@@ -804,10 +808,60 @@ class TestAgentRefund:
         })
         try:
             r1 = await rt.chat(text=f"#{tx_id} 退款150", user_id=TEST_USER_ID)
-            assert r1["reply"].startswith("退款冲减这笔支出？")
-            r2 = await rt.chat(text="确认", user_id=TEST_USER_ID)
-            assert "超退" in r2["reply"]
-            assert "没有记录" in r2["reply"]
+            assert r1["reply"].startswith("退款冲减这笔支出？"), r1["reply"]
+            assert "净支出 -50" in r1["reply"]
+            assert "多出 50 CNY" in r1["reply"]
+            assert [o["value"] for o in r1["options"]] == ["1", "2", "3"]
+
+            r2 = await rt.chat(text="1", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 1 笔冲减"), r2["reply"]
+            assert f"冲减 100 CNY" in r2["reply"]
+            assert "已记为一笔收入" in r2["reply"] and "50 CNY" in r2["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                refund = s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == tx_id).one()
+                assert float(refund.original_amount) == 100.0  # capped
+                income = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "income").one()
+                assert float(income.original_amount) == 50.0
+                assert income.category_id is None
+                assert income.title == "AA 多还款"
+                assert income.txn_date == refund.txn_date
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_single_over_refund_wrong_amount_reasks(self, monkeypatch):
+        """Surplus ②: fall back to the standard ask_amount round — the lump
+        context stays parked, the corrected amount records the plain refund."""
+        acc_id, tx_id = self._seed_expense("AgentRefundO2", amount=100.0)
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 150, "currency": "CNY",
+            "original_ref": f"#{tx_id}", "account": "", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text=f"#{tx_id} 退款150", user_id=TEST_USER_ID)
+            assert "多出 50 CNY" in r1["reply"]
+            r2 = await rt.chat(text="2", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("这笔的金额是多少"), r2["reply"]
+
+            # corrected amount → plain single confirm → record
+            self._patch(monkeypatch, {
+                "type": "refund", "amount": 80, "currency": "CNY",
+                "original_ref": f"#{tx_id}", "account": "", "category": "",
+            })
+            r3 = await rt.chat(text="80", user_id=TEST_USER_ID)
+            assert r3["reply"].startswith("退款冲减这笔支出？"), r3["reply"]
+            assert "净支出 20" in r3["reply"]
+            r4 = await rt.chat(text="确认", user_id=TEST_USER_ID)
+            assert r4["reply"].startswith("✅ 已记录退款 80")
         finally:
             rt._pending.pop(str(TEST_USER_ID), None)
             self._cleanup(acc_id)
@@ -1137,6 +1191,696 @@ class TestAgentAAPayHint:
                 row = s.query(Transaction).filter(
                     Transaction.account_id == acc_id).one()
                 assert row.type == "expense" and float(row.original_amount) == 300.0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+
+# ── AA lump split planner (deterministic, no LLM — AA_REPAY §3.3) ────────────
+
+
+class TestRefundSplitPlanner:
+    """plan_refund_split: exact-match first → FIFO, full legs in the original
+    currency, partial leg on the collection rail, NO surplus carrier."""
+
+    def _seed(self, db, name, rows):
+        """rows: [(amount, currency, base, rate, title, date)] on one account."""
+        acc = Account(user_id=TEST_USER_ID, name=name, type="cash", default_currency="CNY")
+        db.add(acc)
+        db.flush()
+        out = []
+        for amount, currency, base, rate, title, dt in rows:
+            tx = Transaction(
+                type="expense", ledger_id=1, user_id=TEST_USER_ID,
+                account_id=acc.id, original_amount=amount, currency=currency,
+                exchange_rate=rate, base_amount=base, base_currency="CNY",
+                title=title, txn_date=dt,
+            )
+            db.add(tx)
+            db.flush()
+            out.append(tx)
+        return acc, out
+
+    def test_fifo_partial_tail(self, db):
+        from app.services.refunds import plan_refund_split
+        _acc, (a1, a2) = self._seed(db, "AASplitPlan1", [
+            (40, "CNY", 40, None, "咖啡", datetime(2026, 3, 1)),
+            (400, "CNY", 400, None, "晚饭", datetime(2026, 3, 2)),
+        ])
+        plan = plan_refund_split(db, [a2, a1], Decimal("220"), "CNY", "CNY")
+        assert [(p.original.id, p.amount, p.currency) for p in plan] == [
+            (a1.id, Decimal("40"), "CNY"),
+            (a2.id, Decimal("180"), "CNY"),  # partial tail on the collection rail
+        ]
+        assert plan[1].remaining_base - plan[1].amount_base == Decimal("220")
+
+    def test_exact_match_wins_over_fifo(self, db):
+        from app.services.refunds import plan_refund_split
+        _acc, (a1, a2) = self._seed(db, "AASplitPlan2", [
+            (40, "CNY", 40, None, "咖啡", datetime(2026, 3, 1)),
+            (400, "CNY", 400, None, "晚饭", datetime(2026, 3, 2)),
+        ])
+        plan = plan_refund_split(db, [a1, a2], Decimal("400"), "CNY", "CNY")
+        assert len(plan) == 1
+        assert plan[0].original.id == a2.id
+        assert plan[0].amount == Decimal("400")
+
+    def test_over_cap_never_carries_surplus(self, db):
+        from app.services.refunds import plan_refund_split
+        _acc, (a1, a2) = self._seed(db, "AASplitPlan3", [
+            (40, "CNY", 40, None, "咖啡", datetime(2026, 3, 1)),
+            (400, "CNY", 400, None, "晚饭", datetime(2026, 3, 2)),
+        ])
+        plan = plan_refund_split(db, [a1, a2], Decimal("500"), "CNY", "CNY")
+        # both fully offset, Σ = 440 — the 60 leftover belongs to the CALLER's
+        # §3.4 surplus ask, unlike the proxy planner's carrier leg
+        assert [(p.original.id, p.amount) for p in plan] == [
+            (a1.id, Decimal("40")), (a2.id, Decimal("400")),
+        ]
+        assert sum(p.amount_base for p in plan) == Decimal("440")
+
+    def test_prior_refunds_plan_over_remaining(self, db):
+        from app.services.refunds import plan_refund_split
+        acc, (a1, a2) = self._seed(db, "AASplitPlan4", [
+            (100, "CNY", 100, None, "咖啡", datetime(2026, 3, 1)),
+            (80, "CNY", 80, None, "晚饭", datetime(2026, 3, 2)),
+        ])
+        db.add(Transaction(
+            type="refund", ledger_id=1, user_id=TEST_USER_ID, account_id=acc.id,
+            refunded_txn_id=a1.id, original_amount=40, currency="CNY",
+            base_amount=40, base_currency="CNY", txn_date=datetime(2026, 3, 3),
+        ))
+        db.flush()
+        plan = plan_refund_split(db, [a1, a2], Decimal("100"), "CNY", "CNY")
+        assert [(p.original.id, p.amount) for p in plan] == [
+            (a1.id, Decimal("60")),   # remaining 60, not the face 100
+            (a2.id, Decimal("40")),
+        ]
+
+    def test_cross_currency_full_and_partial_legs(self, db):
+        """Full legs ride the ORIGINAL's currency (rate-inherited); the final
+        partial leg rides the collection rail in ledger base."""
+        from app.services.refunds import plan_refund_split
+        _acc, (cny_tx, usd_tx) = self._seed(db, "AASplitPlan5", [
+            (100, "CNY", 100, None, "咖啡", datetime(2026, 3, 1)),
+            (100, "USD", 700, 7.0, "球鞋", datetime(2026, 3, 2)),
+        ])
+        plan = plan_refund_split(db, [usd_tx, cny_tx], Decimal("800"), "CNY", "CNY")
+        assert [(p.original.id, p.amount, p.currency, p.amount_base) for p in plan] == [
+            (cny_tx.id, Decimal("100"), "CNY", Decimal("100")),
+            (usd_tx.id, Decimal("100"), "USD", Decimal("700")),  # 700/7 in the USD rail
+        ]
+        # partial: 750 CNY → 100 CNY full + 650 CNY on the collection rail
+        plan2 = plan_refund_split(db, [usd_tx, cny_tx], Decimal("750"), "CNY", "CNY")
+        assert plan2[1].currency == "CNY"
+        assert plan2[1].amount_base == Decimal("650")
+
+    def test_foreign_total_priced_via_live_rate(self, db, monkeypatch):
+        """A total stated in a foreign currency is priced into the ledger
+        base at the live rate before FIFO; the partial leg converts back to
+        the collection rail."""
+        from app.services import refunds as refunds_svc
+        from app.services.refunds import plan_refund_split
+        r = Decimal("0.5")  # HKD→CNY
+        monkeypatch.setattr(
+            refunds_svc, "get_rate",
+            lambda f, t: r if (f, t) == ("HKD", "CNY") else Decimal(1) / r,
+        )
+        _acc, (a1,) = self._seed(db, "AASplitPlanFX", [
+            (80, "CNY", 80, None, "咖啡", datetime(2026, 3, 1)),
+        ])
+        # 100 HKD = 50 CNY < the 80 cap → partial: 25 HKD on the HKD rail
+        plan = plan_refund_split(db, [a1], Decimal("100"), "HKD", "CNY")
+        assert plan[0].currency == "HKD"
+        assert plan[0].amount == Decimal("25")
+        assert plan[0].amount_base == Decimal("50")
+        # 200 HKD = 100 CNY > the 80 cap → full leg + leftover to the caller
+        plan2 = plan_refund_split(db, [a1], Decimal("200"), "HKD", "CNY")
+        assert sum(p.amount_base for p in plan2) == Decimal("80")
+        # no rate → no plan (the single flow proceeds)
+        monkeypatch.setattr(refunds_svc, "get_rate", lambda f, t: None)
+        assert plan_refund_split(db, [a1], Decimal("100"), "HKD", "CNY") is None
+
+    def test_fully_refunded_target_skipped(self, db):
+        from app.services.refunds import plan_refund_split
+        acc, (a1, a2) = self._seed(db, "AASplitPlan6", [
+            (100, "CNY", 100, None, "咖啡", datetime(2026, 3, 1)),
+            (80, "CNY", 80, None, "晚饭", datetime(2026, 3, 2)),
+        ])
+        db.add(Transaction(
+            type="refund", ledger_id=1, user_id=TEST_USER_ID, account_id=acc.id,
+            refunded_txn_id=a1.id, original_amount=100, currency="CNY",
+            base_amount=100, base_currency="CNY", txn_date=datetime(2026, 3, 3),
+        ))
+        db.flush()
+        plan = plan_refund_split(db, [a1, a2], Decimal("80"), "CNY", "CNY")
+        assert [(p.original.id, p.amount) for p in plan] == [(a2.id, Decimal("80"))]
+
+
+# ── AA lump split agent flow (runtime.chat: trigger → targets → plan → bulk) ─
+
+
+class TestAgentAASplit:
+    """The §3.3/§3.4 agent rounds: lump words / multi-#id triggers, the
+    target-set ask, the plan round (surplus merged), and the one-transaction
+    bulk execute with per-leg snapshots + the surplus income row."""
+
+    def _seed(self, name, rows):
+        """rows: [(amount, title, merchant, date)] on ONE committed account."""
+        from app.database import SessionLocal
+        s = SessionLocal()
+        try:
+            acc = Account(user_id=TEST_USER_ID, name=name, type="cash", default_currency="CNY")
+            s.add(acc)
+            s.flush()
+            cat = s.query(Category).filter_by(user_id=TEST_USER_ID, name="餐饮").first()
+            if cat is None:
+                cat = Category(user_id=TEST_USER_ID, name="餐饮", type="expense")
+                s.add(cat)
+                s.flush()
+            ids = []
+            for amount, title, merchant, dt in rows:
+                tx = Transaction(
+                    type="expense", ledger_id=1, user_id=TEST_USER_ID,
+                    account_id=acc.id, category_id=cat.id,
+                    original_amount=amount, currency="CNY",
+                    base_amount=amount, base_currency="CNY",
+                    title=title, merchant=merchant, txn_date=dt,
+                )
+                s.add(tx)
+                s.flush()
+                ids.append(tx.id)
+            s.commit()
+            return acc.id, ids
+        finally:
+            s.close()
+
+    def _cleanup(self, acc_id):
+        from app.database import SessionLocal
+        s = SessionLocal()
+        try:
+            s.query(Transaction).filter(
+                (Transaction.account_id == acc_id)
+                | (Transaction.refunded_txn_id.in_(
+                    s.query(Transaction.id).filter(Transaction.account_id == acc_id)
+                ))
+            ).delete(synchronize_session=False)
+            s.query(Account).filter(Account.id == acc_id).delete(synchronize_session=False)
+            s.commit()
+        finally:
+            s.close()
+
+    def _patch(self, monkeypatch, data: dict):
+        payload = json.dumps({
+            "intent": "record_transaction", "confidence": 0.95,
+            "data": data, "detected_currency": None, "currency_mismatch": False,
+        })
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(payload),
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(data)),
+        )
+
+    async def _runtime(self):
+        from app.agent.runtime import agent_runtime
+        if agent_runtime.app is None:
+            await agent_runtime.initialize()
+        agent_runtime.memory_managers.pop(f"user:{TEST_USER_ID}", None)
+        agent_runtime._pending.pop(str(TEST_USER_ID), None)
+        return agent_runtime
+
+    async def test_lump_words_target_list_plan_confirm_records_two_legs(
+            self, monkeypatch, client):
+        acc_id, (t1, t2) = self._seed("AgentAASplit", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 220, "currency": "CNY",
+            "original_ref": "", "account": "AgentAASplit", "category": "",
+            "title": "AA还款",
+        })
+        try:
+            r1 = await rt.chat(text="那两笔AA的钱220一起还我了", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r1["reply"], r1["reply"]
+
+            r2 = await rt.chat(text=f"#{t1} #{t2}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("一次性冲减 220 CNY"), r2["reply"]
+            assert f"· #{t1} 2026-03-01 咖啡：冲减 40 CNY，净支出 0 CNY" in r2["reply"]
+            assert f"· #{t2} 2026-03-02 晚饭：冲减 180 CNY，净支出 220 CNY" in r2["reply"]
+            assert r2["options"][0]["value"] == "确认"
+
+            r3 = await rt.chat(text="确认", user_id=TEST_USER_ID)
+            assert r3["reply"].startswith("✅ 已记录 2 笔冲减"), r3["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                legs = s.query(Transaction).filter(
+                    Transaction.type == "refund",
+                    Transaction.account_id == acc_id).order_by(
+                    Transaction.refunded_txn_id).all()
+                assert [(l.refunded_txn_id, float(l.original_amount)) for l in legs] == [
+                    (t1, 40.0), (t2, 180.0)]
+                # per-leg snapshot from each leg's OWN original — the message
+                # title「AA还款」never overrides it
+                assert [l.title for l in legs] == ["咖啡", "晚饭"]
+                assert all(l.category.name == "餐饮" for l in legs)
+            finally:
+                s.close()
+            # restatement: March nets 440 − 220 = 220 (my own share)
+            r = client.get(
+                "/api/v1/reports/summary?from_date=2026-03-01&to_date=2026-03-31").json()
+            assert float(r["groups"][0]["total_expense"]) == 220.0
+            assert float(r["groups"][0]["total_income"]) == 0.0
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_explicit_multi_id_ref_plans_directly(self, monkeypatch):
+        """≥2 #ids in the original_ref IS the target set — no targets ask."""
+        acc_id, (t1, t2) = self._seed("AgentAASplitIds", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 440, "currency": "CNY",
+            "original_ref": f"#{t1} #{t2}", "account": "AgentAASplitIds",
+            "category": "",
+        })
+        try:
+            r1 = await rt.chat(
+                text=f"AA的钱440一起还我了 #{t1} #{t2}", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("一次性冲减 440 CNY"), r1["reply"]
+            assert "净支出 220" not in r1["reply"]  # exact 40+400, both net 0
+            r2 = await rt.chat(text="确认", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 2 笔冲减")
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_lump_surplus_merged_round_books_income_row(self, monkeypatch):
+        """500 > 40+400: the plan round merges the §3.4 ask (options ①②) —
+        ① books 2 capped legs + ONE real income row for the 60 excess."""
+        acc_id, (t1, t2) = self._seed("AgentAASurplus", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 500, "currency": "CNY",
+            "original_ref": "", "account": "AgentAASurplus", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="那两笔AA的钱500一起还我了", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r1["reply"]
+            r2 = await rt.chat(text=f"#{t1} #{t2}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("一次性冲减 500 CNY"), r2["reply"]
+            assert "多出 60 CNY" in r2["reply"]
+            assert [o["value"] for o in r2["options"]] == ["1", "2"]
+
+            r3 = await rt.chat(text="1", user_id=TEST_USER_ID)
+            assert r3["reply"].startswith("✅ 已记录 2 笔冲减"), r3["reply"]
+            assert "多还的 60 CNY 已记为一笔收入" in r3["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                legs = s.query(Transaction).filter(
+                    Transaction.type == "refund",
+                    Transaction.account_id == acc_id).all()
+                assert sorted(float(l.original_amount) for l in legs) == [40.0, 400.0]
+                income = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "income").one()
+                assert float(income.original_amount) == 60.0
+                assert income.category_id is None
+                assert income.title == "AA 多还款"
+                assert income.txn_date == legs[0].txn_date
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_lump_surplus_wrong_amount_replans_with_parked_ids(self, monkeypatch):
+        """② clears the amount but KEEPS the parked target ids + named rail —
+        the corrected amount re-plans directly, no re-ask of the targets."""
+        acc_id, (t1, t2) = self._seed("AgentAASurplus2", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 500, "currency": "CNY",
+            "original_ref": "", "account": "AgentAASurplus2", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="那两笔AA的钱500一起还我了", user_id=TEST_USER_ID)
+            r2 = await rt.chat(text=f"#{t1} #{t2}", user_id=TEST_USER_ID)
+            assert "多出 60 CNY" in r2["reply"]
+
+            r3 = await rt.chat(text="2", user_id=TEST_USER_ID)
+            assert r3["reply"].startswith("这笔的金额是多少"), r3["reply"]
+
+            self._patch(monkeypatch, {
+                "type": "refund", "amount": 440, "currency": "CNY",
+                "original_ref": "", "account": "AgentAASurplus2", "category": "",
+            })
+            r4 = await rt.chat(text="440", user_id=TEST_USER_ID)
+            assert r4["reply"].startswith("一次性冲减 440 CNY"), r4["reply"]
+            assert "多出" not in r4["reply"]
+
+            r5 = await rt.chat(text="确认", user_id=TEST_USER_ID)
+            assert r5["reply"].startswith("✅ 已记录 2 笔冲减"), r5["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                legs = s.query(Transaction).filter(
+                    Transaction.type == "refund",
+                    Transaction.account_id == acc_id).all()
+                assert sorted(float(l.original_amount) for l in legs) == [40.0, 400.0]
+                assert s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "income").count() == 0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_lump_cancel_aborts_zero_writes(self, monkeypatch):
+        acc_id, (t1, t2) = self._seed("AgentAASplitX", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 220, "currency": "CNY",
+            "original_ref": f"#{t1} #{t2}", "account": "AgentAASplitX",
+            "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="那两笔AA的钱220一起还我了", user_id=TEST_USER_ID)
+            assert r1["reply"].startswith("一次性冲减 220 CNY")
+            r2 = await rt.chat(text="取消", user_id=TEST_USER_ID)
+            assert r2["reply"] == "已取消，这笔退款没有记录。"
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                assert s.query(Transaction).filter(
+                    Transaction.type == "refund",
+                    Transaction.account_id == acc_id).count() == 0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_multi_id_answer_survives_hostile_gate(self, monkeypatch):
+        """「#12 #15」answers the targets ask: the deterministic multi-id
+        bypass must beat a hostile gate (answers=false) + router
+        (update_or_delete) — the gate is a coin flip on multi ids."""
+        acc_id, (t1, t2) = self._seed("AgentAASplitH", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        record_data = {
+            "type": "refund", "amount": 220, "currency": "CNY",
+            "original_ref": "", "account": "AgentAASplitH", "category": "",
+        }
+        hostile_update = json.dumps({
+            "intent": "update_or_delete_transaction", "confidence": 0.9,
+            "data": {"action": "update", "tx_id": t1, "updates": {}},
+        })
+        monkeypatch.setattr(
+            "app.agent.graphs.classifier.get_text_llm",
+            lambda temperature=0.0: _HostileGateLLM([
+                json.dumps({"intent": "record_transaction", "confidence": 0.95,
+                            "data": record_data}),
+                hostile_update,   # would only fire WITHOUT the bypass
+            ]),
+        )
+        monkeypatch.setattr(
+            "app.agent.graphs.extractors.get_text_llm",
+            lambda temperature=0.0: _FakeLLM(json.dumps(record_data)),
+        )
+        try:
+            r1 = await rt.chat(text="那两笔AA的钱220一起还我了", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r1["reply"]
+            r2 = await rt.chat(text=f"#{t1} #{t2}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("一次性冲减 220 CNY"), r2["reply"]
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_cross_currency_surplus_ask_and_income_arrival_rail(
+            self, monkeypatch):
+        """USD original (700 CNY base), 800 CNY arrival: the cross branch
+        detects net<0 (the detection §3.2 added), asks in the ARRIVAL rail,
+        and ① books the capped 700 CNY leg + a 100 CNY income row."""
+        acc_id, (t1,) = self._seed("AgentAASplitFX", [
+            (100, "球鞋", "StockX", datetime(2026, 3, 5)),
+        ])
+        # reprice the seed into USD@7 (base 700, ledger CNY)
+        from app.database import SessionLocal
+        s = SessionLocal()
+        try:
+            tx = s.get(Transaction, t1)
+            tx.original_amount = 100
+            tx.currency = "USD"
+            tx.exchange_rate = 7.0
+            tx.base_amount = 700
+            s.commit()
+        finally:
+            s.close()
+        monkeypatch.setattr(
+            "app.agent.graphs.nodes.txn_flows.get_rate",
+            lambda cur, base, on_date=None: 0.14,  # preview: 800 CNY ≈ 112 USD
+        )
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 800, "currency": "CNY",
+            "original_ref": f"#{t1}", "account": "AgentAASplitFX", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text=f"#{t1} AA还了我800块", user_id=TEST_USER_ID)
+            assert "净支出 ≈ -12 USD" in r1["reply"], r1["reply"]
+            assert "多出 100 CNY" in r1["reply"], r1["reply"]
+
+            r2 = await rt.chat(text="1", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 1 笔冲减"), r2["reply"]
+            assert "多还的 100 CNY 已记为一笔收入" in r2["reply"]
+
+            s = SessionLocal()
+            try:
+                refund = s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == t1).one()
+                assert refund.currency == "CNY"
+                assert float(refund.original_amount) == 700.0
+                assert float(refund.base_amount) == 700.0  # cap-derived base
+                income = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "income").one()
+                assert float(income.original_amount) == 100.0
+                assert income.currency == "CNY"
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_lump_account_ask_round_then_plan(self, monkeypatch):
+        """Unstated rail on a lump: the flow asks the receiving account
+        (mirror proxy.settle_ask_account) and the answer round re-plans."""
+        acc_id, (t1, t2) = self._seed("AgentAASplitAcc", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        try:
+            self._patch(monkeypatch, {
+                "type": "refund", "amount": 220, "currency": "CNY",
+                "original_ref": "", "account": "", "category": "",
+            })
+            r1 = await rt.chat(text="那两笔AA的钱220一起还我了", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r1["reply"]
+            r2 = await rt.chat(text=f"#{t1} #{t2}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("几笔一起冲减，还款到了哪个账户"), r2["reply"]
+
+            self._patch(monkeypatch, {
+                "type": "refund", "amount": 220, "currency": "CNY",
+                "original_ref": "", "account": "AgentAASplitAcc", "category": "",
+            })
+            r3 = await rt.chat(text="AgentAASplitAcc", user_id=TEST_USER_ID)
+            assert r3["reply"].startswith("一次性冲减 220 CNY"), r3["reply"]
+            r4 = await rt.chat(text="确认", user_id=TEST_USER_ID)
+            assert r4["reply"].startswith("✅ 已记录 2 笔冲减"), r4["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                legs = s.query(Transaction).filter(
+                    Transaction.type == "refund",
+                    Transaction.account_id == acc_id).all()
+                assert len(legs) == 2
+                assert all(l.account_id == acc_id for l in legs)
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_single_surplus_multi_opt_turns_into_lump(self, monkeypatch):
+        """Surplus ③: the arrival actually covers several expenses — the
+        current candidate rides into the targets ask and the user's #id list
+        re-plans as a lump (edge #3's sibling on the single flow)."""
+        acc_id, (t1, t2) = self._seed("AgentAASplit3", [
+            (100, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (50, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 150, "currency": "CNY",
+            "original_ref": f"#{t1}", "account": "AgentAASplit3", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text=f"#{t1} AA还了我150", user_id=TEST_USER_ID)
+            assert "多出 50 CNY" in r1["reply"], r1["reply"]
+            assert [o["value"] for o in r1["options"]] == ["1", "2", "3"]
+
+            r2 = await rt.chat(text="3", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r2["reply"], r2["reply"]
+            # the current candidate stays pickable in the options
+            assert f"#{t1}" in [o["value"] for o in r2["options"]]
+
+            r3 = await rt.chat(text=f"#{t1} #{t2}", user_id=TEST_USER_ID)
+            assert r3["reply"].startswith("一次性冲减 150 CNY"), r3["reply"]
+            assert "多出" not in r3["reply"]  # 100 + 50 exact fit
+
+            r4 = await rt.chat(text="确认", user_id=TEST_USER_ID)
+            assert r4["reply"].startswith("✅ 已记录 2 笔冲减"), r4["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                legs = s.query(Transaction).filter(
+                    Transaction.type == "refund",
+                    Transaction.account_id == acc_id).all()
+                assert sorted(float(l.original_amount) for l in legs) == [50.0, 100.0]
+                assert s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "income").count() == 0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_duplicate_ids_collapse_to_single_target(self, monkeypatch):
+        """A double-pasted "#12 #12" is ONE target, not two legs — without
+        dedup the planner would FIFO-allocate the same remaining twice and
+        the per-leg cap check (committed-rows-only) would let both through,
+        breaking Σrefund ≤ original."""
+        acc_id, (t1, t2) = self._seed("AgentAASplitDup", [
+            (40, "咖啡", "Starbucks", datetime(2026, 3, 1)),
+            (400, "晚饭", "海底捞", datetime(2026, 3, 2)),
+        ])
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 220, "currency": "CNY",
+            "original_ref": "", "account": "AgentAASplitDup", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text="那两笔AA的钱220一起还我了", user_id=TEST_USER_ID)
+            assert "冲减哪几笔支出" in r1["reply"]
+
+            # duplicate id → unique count 1 → the SINGLE confirm round, no plan
+            r2 = await rt.chat(text=f"#{t1} #{t1}", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("退款冲减这笔支出？"), r2["reply"]
+            assert f"冲减后净支出 -180 CNY" in r2["reply"]  # 40 cap, 220 arrival
+            r3 = await rt.chat(text="取消", user_id=TEST_USER_ID)
+            assert "已取消" in r3["reply"]
+
+            from app.database import SessionLocal
+            s = SessionLocal()
+            try:
+                assert s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == t1).count() == 0
+            finally:
+                s.close()
+        finally:
+            rt._pending.pop(str(TEST_USER_ID), None)
+            self._cleanup(acc_id)
+
+    async def test_foreign_arrival_surplus_no_rate_menu_records_live(
+            self, monkeypatch):
+        """Arrival ≠ ledger ≠ original: ① records directly at the live rate —
+        the rate menu must NOT fire for a cap-derived plan (its ① answer
+        would hijack the surplus ①, and no manual rate can reprice a
+        cap-derived leg without busting the cap it came from)."""
+        acc_id, (t1,) = self._seed("AgentAASplitFX2", [
+            (100, "球鞋", "StockX", datetime(2026, 3, 5)),
+        ])
+        from app.database import SessionLocal
+        s = SessionLocal()
+        try:
+            tx = s.get(Transaction, t1)
+            tx.original_amount = 100
+            tx.currency = "USD"
+            tx.exchange_rate = 7.0
+            tx.base_amount = 700  # ledger CNY
+            s.commit()
+        finally:
+            s.close()
+        # HKD→USD 0.1 (preview), HKD→CNY 0.7 (cap math + execute rails)
+        monkeypatch.setattr(
+            "app.agent.graphs.nodes.txn_flows.get_rate",
+            lambda cur, base, on_date=None: {("HKD", "USD"): 0.1}.get((cur, base), 0.7),
+        )
+        monkeypatch.setattr(
+            "app.agent.tools.transactions_tools.get_rate",
+            lambda cur, base, on_date=None: 0.7,
+        )
+        rt = await self._runtime()
+        self._patch(monkeypatch, {
+            "type": "refund", "amount": 1100, "currency": "HKD",
+            "original_ref": f"#{t1}", "account": "AgentAASplitFX2", "category": "",
+        })
+        try:
+            r1 = await rt.chat(text=f"#{t1} AA还了我1100港币", user_id=TEST_USER_ID)
+            assert "净支出 ≈ -10 USD" in r1["reply"], r1["reply"]  # 1100 HKD ≈ 110 USD
+            assert "多出 ≈ 100 HKD" in r1["reply"], r1["reply"]
+
+            # ① books straight through — no ①保留HKD rate-menu round in between
+            r2 = await rt.chat(text="1", user_id=TEST_USER_ID)
+            assert r2["reply"].startswith("✅ 已记录 1 笔冲减"), r2["reply"]
+            assert "① 保留 HKD" not in r2["reply"]
+            assert "汇率" not in r2["reply"]
+            assert "多还的 100 HKD 已记为一笔收入" in r2["reply"]
+
+            s = SessionLocal()
+            try:
+                refund = s.query(Transaction).filter(
+                    Transaction.refunded_txn_id == t1).one()
+                assert refund.currency == "HKD"
+                assert float(refund.original_amount) == 1000.0  # 700 CNY cap / 0.7
+                assert float(refund.base_amount) == 700.0
+                income = s.query(Transaction).filter(
+                    Transaction.account_id == acc_id,
+                    Transaction.type == "income").one()
+                assert float(income.original_amount) == 100.0
+                assert float(income.base_amount) == 70.0  # 100 HKD × 0.7 live
             finally:
                 s.close()
         finally:

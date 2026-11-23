@@ -1,9 +1,10 @@
 """HITL sub-state-machines of the record intent — currency mismatch,
-cross-currency transfer sides, refund resolve/confirm, proxy repayment
-resolve/confirm/lump-settlement — plus the ledger-switch and
-currency-evidence helpers they share. The handler nodes
-(transactions.py) drive these flows; each flow returns a node-return dict
-(an interrupt or abort) or None when the caller may proceed."""
+cross-currency transfer sides, refund resolve/confirm + AA lump split +
+over-repayment surplus, proxy repayment resolve/confirm/lump-settlement —
+plus the ledger-switch and currency-evidence helpers they share. The
+handler nodes (transactions.py) drive these flows; each flow returns a
+node-return dict (an interrupt or abort) or None when the caller may
+proceed."""
 
 import re
 from datetime import datetime
@@ -28,6 +29,9 @@ from app.services.proxy import (
     unsettled_advances,
 )
 from app.services.refunds import (
+    AA_SURPLUS_TITLE,
+    check_refund_cap,
+    plan_refund_split,
     refund_legs,
     resolve_refund_original,
     search_refund_candidates,
@@ -531,6 +535,12 @@ def _transfer_sides_flow(
 _REFUND_YES = {"y", "yes", "是", "对", "对的", "确认", "好", "ok", "嗯", "冲减"}
 _REFUND_NO = {"n", "no", "不", "不是", "取消", "算了", "错的"}
 
+# whole-message shape words meaning "one transfer covering several" — shared
+# by the AA refund lump split and the proxy lump settlement; only consulted
+# inside a live refund/proxy_in flow, never on a fresh expense
+_SETTLE_WORDS_RE = re.compile(
+    r"几笔|那几笔|(?:[一两二三四五六七八九\d]+\s*笔)|一起|一次性|全都|都转|全部")
+
 
 def _refund_option(tx: Transaction) -> dict:
     label = [f"#{tx.id}", tx.txn_date.strftime("%m-%d")]
@@ -540,11 +550,44 @@ def _refund_option(tx: Transaction) -> dict:
     return {"label": " · ".join(label), "value": f"#{tx.id}"}
 
 
+def _refund_over_math(db, original: Transaction, amt: float, refund_cur: str):
+    """(leg, over, remaining_base, approx) in the ARRIVAL rail when the
+    arrival outruns the un-refunded cap, else None. Dimension rule =
+    check_refund_cap: every leg (history + this one) in the original's
+    currency → compare in that currency; anything cross-currency → the
+    ledger base at the live rate (rate unavailable → no detection; the
+    execute's cap check still stands)."""
+    sum_orig, sum_base, all_same = refund_legs(db, original)
+    orig_cur = (original.currency or "").upper()
+    if all_same and refund_cur == orig_cur:
+        remaining = float(original.original_amount) - float(sum_orig)
+        if amt <= remaining:
+            return None
+        return (remaining, amt - remaining,
+                float(original.base_amount) - float(sum_base), False)
+    base_cur = (original.base_currency or "").upper()
+    rate = None
+    amt_base = amt
+    if refund_cur and base_cur and refund_cur != base_cur:
+        fetched = get_rate(refund_cur, base_cur)
+        if fetched is None:
+            return None
+        rate = float(fetched)
+        amt_base = amt * rate
+    remaining_base = float(original.base_amount) - float(sum_base)
+    if amt_base <= remaining_base:
+        return None
+    leg = remaining_base if rate is None else remaining_base / rate
+    return (leg, amt - leg, remaining_base, rate is not None)
+
+
 def _refund_confirm_interrupt(db, data: dict, original: Transaction, lang: str) -> dict:
     """One yes/no round showing the net effect before anything is written.
     Same-currency refunds net in the ORIGINAL's currency (rate-independent);
     a cross-currency refund previews against the original converted at the
-    live rate (≈)."""
+    live rate (≈). An over-refunding arrival turns the round into the §3.4
+    surplus ask (① income / ② wrong amount / ③ covers several) — the old
+    path warned "will be rejected" and let the execute's 422 bounce it."""
     # an unstated currency means the money returns on the same rail: default
     # to the original's currency BEFORE previewing — otherwise the preview
     # nets one denomination while the record books another (ledger default)
@@ -559,6 +602,7 @@ def _refund_confirm_interrupt(db, data: dict, original: Transaction, lang: str) 
         f"#{original.id} {original.txn_date:%Y-%m-%d} {label} "
         f"{original.original_amount:g} {original.currency}"
     )
+    over = None
     if all_same and refund_cur == orig_cur:
         net = float(original.original_amount) - float(sum_orig) - amt
         detail = tr(
@@ -567,6 +611,7 @@ def _refund_confirm_interrupt(db, data: dict, original: Transaction, lang: str) 
         )
         if net < 0:
             detail += tr(lang, "refund.detail_over")
+            over = _refund_over_math(db, original, amt, refund_cur)
     else:
         # cross-currency: compare in the ORIGINAL's currency at the live rate
         amt_cmp, approx = amt, False
@@ -583,8 +628,51 @@ def _refund_confirm_interrupt(db, data: dict, original: Transaction, lang: str) 
                 amount=f"{amt:g}", currency=refund_cur,
                 approx="≈ " if approx else "", net=f"{net:g}", orig_currency=orig_cur,
             )
+            if net < 0:
+                # net<0 detection the cross branch used to lack (AA_REPAY §3.2)
+                detail += tr(lang, "refund.detail_over")
+                over = _refund_over_math(db, original, amt, refund_cur)
         else:
             detail = tr(lang, "refund.detail_no_rate", amount=f"{amt:g}", currency=refund_cur)
+    if over is not None:
+        # §3.4 single-flow surplus ask: the capped leg + over amount park as
+        # a 1-row plan (① → MAIN execute, ② re-ask amount, ③ lump target ask)
+        leg, over_amt, remaining_base, over_approx = over
+        row = {
+            "tx_id": original.id, "label": label,
+            "date": original.txn_date.strftime("%Y-%m-%d"),
+            "amount": f"{leg:g}", "currency": refund_cur or orig_cur,
+            "amount_base": f"{remaining_base:g}",
+            "net_base": "0", "net_cur": (original.base_currency or "").upper(),
+        }
+        return {
+            "pending_interrupt_reason": tr(
+                lang, "refund.confirm_ask", header=header, detail=detail,
+            ) + tr(
+                lang, "refund.surplus_ask",
+                approx="≈ " if over_approx else "",
+                amount=f"{over_amt:g}", currency=refund_cur or orig_cur,
+            ),
+            "interrupt_payload": {"options": [
+                {"label": tr(lang, "refund.surplus_income_opt"), "value": "1"},
+                {"label": tr(lang, "refund.surplus_wrong_amt_opt"), "value": "2"},
+                {"label": tr(lang, "refund.surplus_multi_opt"), "value": "3"},
+            ]},
+            "intent": "record_transaction",
+            "preliminary_data": {
+                **data,
+                "user_choice": "refund_surplus",
+                "refund_target_id": original.id,
+                # same-currency legs inherit the original's booking rate —
+                # the mismatch flow is skipped for them (see record node)
+                "refund_target_currency": original.currency,
+                "refund_target_rate": (
+                    float(original.exchange_rate) if original.exchange_rate is not None else None
+                ),
+                "refund_settle_plan": [row],
+                "refund_surplus_amount": f"{over_amt:g}",
+            },
+        }
     return {
         "pending_interrupt_reason": tr(lang, "refund.confirm_ask", header=header, detail=detail),
         "interrupt_payload": {
@@ -608,21 +696,410 @@ def _refund_confirm_interrupt(db, data: dict, original: Transaction, lang: str) 
     }
 
 
+# markers stripped when a surplus ②/③ restarts the flow from scratch
+_SETTLE_RESET_KEYS = (
+    "refund_settle_plan", "refund_surplus_amount", "refund_target_id",
+    "refund_target_currency", "refund_target_rate", "refund_confirmed",
+)
+
+
+def _refund_settle_plan_text(rows: list[dict], total, cur: str, lang: str) -> str:
+    lines = [tr(lang, "refund.settle_plan_total", total=f"{float(total):g}", currency=cur)]
+    lines += [
+        tr(
+            lang, "refund.settle_plan_line",
+            tx_id=r["tx_id"], date=r["date"], label=r["label"],
+            amount=r["amount"], currency=r["currency"],
+            net=r["net_base"], net_cur=r["net_cur"],
+        )
+        for r in rows
+    ]
+    return "\n".join(lines)
+
+
+def _refund_settle_plan_interrupt(
+    state: LedgerGraphState, data: dict, lang: str, total, cur: str, surplus=None,
+) -> dict:
+    """The lump plan round, rendered from the parked rows (built by the
+    settlement flow; re-shown verbatim on an unrecognized answer). A surplus
+    merges into the SAME round (plan lines + 多出 X + options ①②) per
+    AA_REPAY §3.3 — picking ① IS the confirmation."""
+    rows = data.get("refund_settle_plan") or []
+    question = _refund_settle_plan_text(rows, total, cur, lang)
+    if surplus is not None:
+        over, approx = surplus
+        question += tr(
+            lang, "refund.surplus_ask",
+            approx="≈ " if approx else "", amount=over, currency=cur,
+        )
+        options = [
+            {"label": tr(lang, "refund.surplus_income_opt"), "value": "1"},
+            {"label": tr(lang, "refund.surplus_wrong_amt_opt"), "value": "2"},
+        ]
+    else:
+        options = [
+            {"label": tr(lang, "refund.settle_confirm_opt", n=len(rows)), "value": "确认"},
+            {"label": tr(lang, "refund.settle_cancel_opt"), "value": "取消"},
+        ]
+    return {
+        "pending_interrupt_reason": question,
+        "interrupt_payload": {"options": options},
+        "intent": "record_transaction",
+        "preliminary_data": data,
+    }
+
+
+def _refund_settle_targets_ask(
+    db, state: LedgerGraphState, data: dict, extra: Transaction | None = None,
+) -> dict:
+    """Ask which expenses the lump arrival offsets — options are the
+    candidate search's top-3 (plus `extra`, the single-flow surplus round's
+    current candidate on the ③ path); a typed "#12 #15" list beats them."""
+    lang = lang_of(state)
+    hits = search_refund_candidates(
+        db, state.get("user_id"),
+        data.get("ledger_id") or state.get("current_ledger_id"),
+        (data.get("original_ref") or "").strip(),
+        Decimal(str(data.get("amount") or 0)),
+        (data.get("currency") or "").upper() or None,
+    )
+    seen: set[int] = set()
+    options = []
+    for t in ([extra] if extra is not None else []) + hits:
+        if t.id not in seen:
+            seen.add(t.id)
+            options.append(_refund_option(t))
+    payload = {"options": options[:3]} if options else {}
+    return {
+        "pending_interrupt_reason": tr(
+            lang, "refund.settle_ask_targets",
+            amount=f"{float(data.get('amount') or 0):g}",
+            currency=((data.get("currency") or "").strip()
+                      or state.get("current_ledger_currency") or "").upper(),
+        ),
+        "interrupt_payload": payload,
+        "intent": "record_transaction",
+        "preliminary_data": {**data, "user_choice": "refund_settle_targets"},
+    }
+
+
+def _refund_surplus_reask_amount(state: LedgerGraphState, data: dict, lang: str) -> dict:
+    """Surplus ②: the amount was wrong — clear it and fall back to the
+    standard ask_amount round. The lump context (parked target ids + named
+    account) survives so the corrected amount re-plans directly; the
+    single-pair markers are stripped so resolution starts over."""
+    stripped = {k: v for k, v in data.items()
+                if k not in _SETTLE_RESET_KEYS + ("amount", "user_choice")}
+    return {
+        "pending_interrupt_reason": tr(lang, "txn.ask_amount"),
+        "intent": "record_transaction",
+        "preliminary_data": stripped,
+    }
+
+
+def _refund_surplus_to_targets(db, state: LedgerGraphState, data: dict, lang: str) -> dict:
+    """Surplus ③: the arrival actually covers several expenses — re-ask the
+    target set with the current candidate kept visible (one of the legs the
+    user probably means)."""
+    stripped = {k: v for k, v in data.items() if k not in _SETTLE_RESET_KEYS}
+    extra = None
+    try:
+        extra = resolve_refund_original(
+            db, state.get("user_id"), int(data.get("refund_target_id") or 0),
+            data.get("ledger_id") or state.get("current_ledger_id"),
+        )
+    except (HTTPException, TypeError, ValueError):
+        extra = None
+    return _refund_settle_targets_ask(db, state, stripped, extra=extra)
+
+
+def _refund_settle_round(
+    state: LedgerGraphState, data: dict, db, lang: str, ledger,
+) -> dict | None:
+    """Answers to the lump plan round (refund_settle — ①/② when a surplus
+    merged in, else 确认/取消) and the single over-repayment ask
+    (refund_surplus — ①/②/③). Returns None = proceed to the MAIN execute:
+    the parked plan (+ optional surplus) records there — deliberately NOT a
+    self-built writer like the proxy settle, which would bypass the record
+    node's currency-mismatch menu and rate inheritance (AA_REPAY §3.4①)."""
+    text = (state.get("text") or "").strip()
+    low = text.lower()
+    single_ask = data.get("user_choice") == "refund_surplus"
+    has_surplus = bool((data.get("refund_surplus_amount") or "").strip())
+    if low in _REFUND_NO or text in _REFUND_NO:
+        return {"reply": tr(lang, "refund.cancelled")}
+    if has_surplus and text in ("1", "①"):
+        return None  # ① income — the capped plan + surplus parked at ask time
+    if has_surplus and text in ("2", "②"):
+        return _refund_surplus_reask_amount(state, data, lang)
+    if single_ask and text in ("3", "③"):
+        return _refund_surplus_to_targets(db, state, data, lang)
+    if not has_surplus and (low in _REFUND_YES or text in _REFUND_YES):
+        return None  # plain plan confirm
+    # unrecognized answer — re-show the round (deterministic regeneration;
+    # same numbers unless the live rate moved under us)
+    if single_ask:
+        try:
+            original = resolve_refund_original(
+                db, state.get("user_id"), int(data.get("refund_target_id") or 0), ledger.id,
+            )
+        except (HTTPException, TypeError, ValueError):
+            # parked original died — restart from the target ask, markers
+            # stripped (a stale 1-row plan must not reach the bulk execute)
+            stripped = {k: v for k, v in data.items() if k not in _SETTLE_RESET_KEYS}
+            return _refund_settle_targets_ask(db, state, stripped)
+        stripped = {k: v for k, v in data.items()
+                    if k not in ("refund_settle_plan", "refund_surplus_amount")}
+        return _refund_confirm_interrupt(db, stripped, original, lang)
+    return _refund_settle_plan_interrupt(
+        state, data, lang, data.get("amount") or 0, (data.get("currency") or "").upper(),
+        surplus=(data.get("refund_surplus_amount") or "", False) if has_surplus else None,
+    )
+
+
+def _refund_settlement_flow(
+    state: LedgerGraphState, data: dict, db, lang: str, ledger,
+) -> dict | None:
+    """Lump AA split (one arrival covering many expenses): resolve the
+    target set → ask the receiving rail → deterministic plan → ONE plan
+    round (surplus merged in when the total outruns Σ remainings). Returns
+    an interrupt/abort dict, or None when no plan is possible (no rate /
+    nothing allocatable) — the single-pair flow proceeds instead
+    (AA_REPAY §3.3). Only called inside a refund record."""
+    user_id = state.get("user_id")
+    ledger_id = ledger.id
+    amt = data.get("amount")
+    if amt in (None, "", 0):
+        return None
+    try:
+        total = Decimal(str(amt))
+    except Exception:
+        return None
+    ledger_cur = ((ledger.currency if ledger else None) or "").upper()
+    cur = ((data.get("currency") or "").strip() or ledger_cur or "").upper()
+
+    # ① target set: parked ids, else ≥2 UNIQUE #ids in original_ref (a
+    # double-pasted #12 #12 is one target, not two cap allocations), else the ask
+    ids = data.get("refund_settle_ids")
+    if not ids:
+        ref_ids = list(dict.fromkeys(re.findall(r"#(\d+)", data.get("original_ref") or "")))
+        if len(ref_ids) >= 2:
+            ids = data["refund_settle_ids"] = [int(i) for i in ref_ids]
+        else:
+            return _refund_settle_targets_ask(db, state, data)
+    targets = []
+    for i in ids:
+        try:
+            targets.append(resolve_refund_original(db, user_id, int(i), ledger_id))
+        except HTTPException as exc:
+            return {"reply": tr(lang, "refund.settle_leg_error", tx_id=i, error=exc.detail)}
+
+    # ② the receiving rail must be known before the plan: one account gets
+    # the whole arrival and every leg (+ the surplus income row) books to it
+    if not (data.get("account") or "").strip():
+        from app.services.suggestions import top_account_options
+        try:
+            options = top_account_options(db, user_id, None)
+        except Exception:
+            options = []
+        return {
+            "pending_interrupt_reason": tr(lang, "refund.settle_ask_account"),
+            "interrupt_payload": {"options": options},
+            "intent": "record_transaction",
+            "preliminary_data": {**data, "user_choice": "refund_settle_account"},
+        }
+
+    # ③ deterministic allocation (exact-match first → FIFO; a total above
+    # Σ remainings is NEVER allocated — it becomes the merged surplus ask)
+    allocations = plan_refund_split(db, targets, total, cur, ledger_cur)
+    if not allocations:
+        return None
+    rate = None
+    total_base = total
+    if cur != ledger_cur and ledger_cur:
+        rate = get_rate(cur, ledger_cur)  # cached — the planner just fetched it
+        if rate is None:
+            return None  # priced a moment ago; a miss now means no plan
+        total_base = total * Decimal(str(rate))
+    leftover = total_base - sum((a.amount_base for a in allocations), Decimal("0"))
+    has_surplus = leftover > Decimal("0.005")
+    rows = [{
+        "tx_id": a.original.id,
+        "label": a.original.title or a.original.merchant or tr(lang, "txn.orig_expense_label"),
+        "date": a.original.txn_date.strftime("%Y-%m-%d"),
+        "amount": f"{float(a.amount):g}",
+        "currency": a.currency,
+        "amount_base": f"{float(a.amount_base):g}",
+        "net_base": f"{float(max(a.remaining_base - a.amount_base, Decimal('0'))):g}",
+        "net_cur": ledger_cur,
+    } for a in allocations]
+    parked = {**data, "user_choice": "refund_settle", "refund_settle_plan": rows}
+    surplus = None
+    if has_surplus:
+        over = leftover if rate is None else leftover / Decimal(str(rate))
+        parked["refund_surplus_amount"] = f"{float(over):g}"
+        surplus = (f"{float(over):g}", rate is not None)
+    return _refund_settle_plan_interrupt(state, parked, lang, total, cur, surplus=surplus)
+
+
+def _refund_settle_targets_answer(
+    state: LedgerGraphState, data: dict, db, lang: str, ledger,
+) -> dict | None:
+    """Parse an answer to the which-expenses ask: a multi-#id list resolves
+    the target set (plan follows), a single #id hands back to the single
+    confirm round, a description re-runs the search (≥2 hits → plan over
+    the candidates, 1 hit → single confirm, 0 hits → re-ask, asked_count
+    bounded). Returns None ONLY for the single-id handoff."""
+    text = (state.get("text") or "").strip()
+    ids = list(dict.fromkeys(re.findall(r"#(\d+)", text)))
+    if len(ids) >= 2:
+        data["refund_settle_ids"] = [int(i) for i in ids]
+        return _refund_settlement_flow(state, data, db, lang, ledger)
+    if len(ids) == 1:
+        data["original_ref"] = f"#{ids[0]}"
+        return None  # caller falls through to the single-#id confirm path
+    hits = search_refund_candidates(
+        db, state.get("user_id"), ledger.id, text,
+        Decimal(str(data.get("amount") or 0)),
+        (data.get("currency") or "").upper() or None,
+    )
+    if len(hits) >= 2:
+        data["refund_settle_ids"] = [h.id for h in hits]
+        return _refund_settlement_flow(state, data, db, lang, ledger)
+    if len(hits) == 1:
+        return _refund_confirm_interrupt(db, data, hits[0], lang)
+    if (state.get("asked_count") or 0) >= 2:
+        return {"reply": tr(lang, "refund.no_match_final")}
+    return _refund_settle_targets_ask(db, state, data)
+
+
+def _refund_settle_execute(
+    db, state: LedgerGraphState, data: dict, lang: str,
+    txn_dt, on_date, ledger_id: int, ledger_cur: str,
+) -> dict:
+    """The main-execute branch for a confirmed split plan (AA_REPAY §3.3/
+    §3.4①): N refund legs — per-leg resolve + cap check + snapshot from its
+    OWN original (the message's title/merchant never override it) + rate
+    (same rail inherits the original's booking rate) — plus one REAL income
+    row for the surplus (arrival currency, live rate, category NULL, same
+    day), all in ONE db transaction. Runs on the record node's session."""
+    from app.agent.graphs.resolvers import _resolve_account
+    from app.agent.tools.transactions_tools import RateFetchError, _compute_base
+
+    user_id = state.get("user_id")
+    plan = data.get("refund_settle_plan") or []
+    # no stated date → ONE shared timestamp for every row (the column default
+    # fires per-row and would scatter microseconds across the batch)
+    if txn_dt is None:
+        txn_dt = datetime.utcnow()
+    try:
+        acc_name = (data.get("account") or "").strip()
+        if acc_name:
+            account, _acc_reason = _resolve_account(db, acc_name, user_id)
+            if account is None:
+                return {"reply": tr(lang, "refund.settle_account_missing", name=acc_name)}
+        else:
+            # single-surplus path, unstated rail → the original's payer
+            first = db.get(Transaction, int(plan[0]["tx_id"]))
+            if first is None or first.user_id != user_id:
+                return {"reply": tr(lang, "refund.settle_leg_error",
+                                    tx_id=plan[0]["tx_id"], error="原支出不存在")}
+            account = first.account
+        legs = []
+        for row in plan:
+            amt = Decimal(str(row["amount"]))
+            if amt <= 0:
+                continue
+            try:
+                original = resolve_refund_original(db, user_id, int(row["tx_id"]), ledger_id)
+            except HTTPException as exc:
+                db.rollback()
+                return {"reply": tr(lang, "refund.settle_leg_error",
+                                    tx_id=row["tx_id"], error=exc.detail)}
+            leg_cur = (row["currency"] or "").upper()
+            if leg_cur == (original.currency or "").upper():
+                rate = original.exchange_rate
+                base = amt * rate if rate is not None else amt
+            else:
+                try:
+                    rate, base = _compute_base(amt, leg_cur, ledger_cur, None, on_date)
+                except RateFetchError as exc:
+                    db.rollback()
+                    return {"reply": tr(lang, "refund.settle_failed", error=exc)}
+            try:
+                check_refund_cap(db, original, amt, leg_cur, base)
+            except HTTPException as exc:
+                db.rollback()
+                return {"reply": tr(lang, "refund.settle_leg_error",
+                                    tx_id=row["tx_id"], error=exc.detail)}
+            legs.append((row, Transaction(
+                type="refund", ledger_id=ledger_id, user_id=user_id,
+                account_id=account.id, refunded_txn_id=original.id,
+                category_id=original.category_id,
+                title=original.title, merchant=original.merchant,
+                original_amount=amt, currency=leg_cur,
+                exchange_rate=rate, base_amount=base, base_currency=ledger_cur,
+                foreign_currency=leg_cur if leg_cur != ledger_cur else None,
+                foreign_currency_rate=rate if leg_cur != ledger_cur else None,
+                txn_date=txn_dt,
+            )))
+        db.add_all([tx for _row, tx in legs])
+        income_tx = None
+        surplus_raw = (data.get("refund_surplus_amount") or "").strip()
+        if surplus_raw and Decimal(surplus_raw) > 0:
+            s_amt = Decimal(surplus_raw)
+            arrival_cur = ((data.get("currency") or "").strip() or ledger_cur).upper()
+            try:
+                s_rate, s_base = _compute_base(s_amt, arrival_cur, ledger_cur, None, on_date)
+            except RateFetchError as exc:
+                db.rollback()
+                return {"reply": tr(lang, "refund.settle_failed", error=exc)}
+            income_tx = Transaction(
+                type="income", ledger_id=ledger_id, user_id=user_id,
+                account_id=account.id, category_id=None,
+                original_amount=s_amt, currency=arrival_cur,
+                exchange_rate=s_rate, base_amount=s_base, base_currency=ledger_cur,
+                foreign_currency=arrival_cur if arrival_cur != ledger_cur else None,
+                foreign_currency_rate=s_rate if arrival_cur != ledger_cur else None,
+                title=AA_SURPLUS_TITLE, txn_date=txn_dt,
+            )
+            db.add(income_tx)
+        db.commit()
+        reply = tr(lang, "refund.settle_recorded",
+                   n=len(legs), account=account.name) + "\n" + "\n".join(
+            tr(
+                lang, "refund.settle_plan_line",
+                tx_id=row["tx_id"], date=row["date"], label=row["label"],
+                amount=row["amount"], currency=row["currency"],
+                net=row["net_base"], net_cur=row["net_cur"],
+            )
+            for row, _tx in legs
+        )
+        if income_tx is not None:
+            reply += tr(
+                lang, "refund.surplus_recorded",
+                amount=f"{float(income_tx.original_amount):g}",
+                currency=income_tx.currency, tx_id=income_tx.id,
+            )
+        return {"reply": reply}
+    except Exception as e:
+        db.rollback()
+        return {"reply": tr(lang, "refund.settle_failed", error=e)}
+
+
 def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
-    """Resolve + confirm the original expense for a refund (HITL rounds
-    included). Returns an interrupt/abort dict, or None when ``data`` carries
-    a confirmed ``refund_target_id`` — the execute block then records the
-    linked txn. Deterministic throughout: explicit #id, else candidate
-    scoring; unique hit confirms once, picks from options count as confirmed."""
+    """Resolve + confirm the original expense for a refund — or run the AA
+    lump split / over-repayment surplus rounds (AA_REPAY §3.3/§3.4).
+    Returns an interrupt/abort dict, or None when the caller may record:
+    either ``data`` carries a confirmed ``refund_target_id`` (the single
+    execute block records the linked txn) or a confirmed
+    ``refund_settle_plan`` (the bulk execute block records N legs + an
+    optional surplus income row). Deterministic throughout: explicit #id,
+    else candidate scoring; unique hit confirms once, picks from options
+    count as confirmed."""
     lang = lang_of(state)
     text = (state.get("text") or "").strip()
     user_choice = data.get("user_choice")
-
-    # confirmed once → never re-ask: intermediate HITL (currency mismatch)
-    # interrupts the flow, and every resume would otherwise hijack the
-    # mismatch answer with a fresh confirm round (observed ping-pong loop)
-    if data.get("refund_confirmed") and data.get("refund_target_id"):
-        return None
 
     if user_choice == "refund_pick" and text:
         # answer to the which-expense question: an option value (#id) or a
@@ -650,6 +1127,42 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
         ledger = db.get(Ledger, ledger_id)
         if not ledger or ledger.owner_id != user_id:
             return {"reply": tr(lang, "txn.ledger_not_found", ledger_id=ledger_id)}
+
+        # ── AA lump / over-repayment rounds own the flow before any
+        # single-pair logic (AA_REPAY §3.3/§3.4) ──
+        if user_choice in ("refund_settle", "refund_surplus"):
+            early = _refund_settle_round(state, data, db, lang, ledger)
+            if early is not None:
+                return early
+            return None  # ①/确认 — the parked plan owns the main execute
+        if data.get("refund_settle_plan"):
+            # plan parked at ask time; an intermediate currency-mismatch
+            # round resumes here and must not re-plan (ping-pong lesson)
+            return None
+        # confirmed once → never re-ask: intermediate HITL (currency mismatch)
+        # interrupts the flow, and every resume would otherwise hijack the
+        # mismatch answer with a fresh confirm round (observed ping-pong loop)
+        if data.get("refund_confirmed") and data.get("refund_target_id"):
+            return None
+        if user_choice == "refund_settle_targets" and text:
+            early = _refund_settle_targets_answer(state, data, db, lang, ledger)
+            if early is not None:
+                return early
+            # single-#id handoff — recompute the ref match it just parked
+            ref = (data.get("original_ref") or "").strip()
+            m = re.fullmatch(r"#(\d+)", ref)
+
+        # lump trigger: the account-answer round, parked target ids (a
+        # surplus ② re-ask re-plans), a multi-#id ref, or the lump words
+        if user_choice in (None, "refund_pick", "refund_settle_account") and (
+            user_choice == "refund_settle_account"
+            or data.get("refund_settle_ids")
+            or len(re.findall(r"#(\d+)", ref)) >= 2
+            or _SETTLE_WORDS_RE.search(text)
+        ):
+            early = _refund_settlement_flow(state, data, db, lang, ledger)
+            if early is not None:
+                return early
 
         if m:
             try:
@@ -713,11 +1226,7 @@ def _refund_prepare(state: LedgerGraphState, data: dict) -> dict | None:
 
 # ── proxy (代购) repayment: resolve + confirm + lump settlement ──────
 
-# whole-message shape words that mean "one transfer covering several
-# advances" — only consulted INSIDE a proxy_in flow, so the false-positive
-# surface is a mis-typed repayment message, never a fresh expense
-_PROXY_SETTLE_WORDS_RE = re.compile(
-    r"几笔|那几笔|(?:[一两二三四五六七八九\d]+\s*笔)|一起|一次性|全都|都转|全部")
+_PROXY_SETTLE_WORDS_RE = _SETTLE_WORDS_RE   # historic name (shared word list)
 
 
 def _proxy_option(tx: Transaction) -> dict:

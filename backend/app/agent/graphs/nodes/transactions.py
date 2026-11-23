@@ -24,6 +24,7 @@ from app.agent.graphs.nodes.txn_flows import (
     _proxy_close_flow,
     _proxy_prepare,
     _refund_prepare,
+    _refund_settle_execute,
     _transfer_sides_flow,
     _user_ledgers,
 )
@@ -191,7 +192,13 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     # equals the fee (no drift between legs) and no menu round is needed.
     # A proxy repayment in the ADVANCE's currency likewise (PROXY §5.2).
     _inherit_rate_of = None
-    if (
+    # a confirmed split plan's legs are cap-derived with their own rates —
+    # no whole-record rate decision to ask (its ① would hijack the surplus ①)
+    _skip_mismatch = (data.get("type") or "expense") == "refund" and bool(
+        data.get("refund_settle_plan"))
+    if _skip_mismatch:
+        pass
+    elif (
         (data.get("type") or "expense") == "refund"
         and data.get("refund_target_currency")
         and currency.upper() == str(data["refund_target_currency"]).upper()
@@ -206,7 +213,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
     if _inherit_rate_of is not None:
         if data.get(_inherit_rate_of) is not None:
             data["exchange_rate"] = data[_inherit_rate_of]
-    else:
+    elif not _skip_mismatch:
         mismatch, ledger_currency = _currency_mismatch_flow(state, data, currency, ledger_currency)
         if mismatch is not None:
             return mismatch
@@ -233,7 +240,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             return {"reply": tr(lang, "txn.ledger_not_found", ledger_id=ledger_id)}
 
         refund_original = None
-        if tx_type == "refund":
+        if tx_type == "refund" and not data.get("refund_settle_plan"):
+            # a confirmed lump plan takes the bulk execute branch below —
+            # it carries no single refund_target_id
             target_id = data.get("refund_target_id")
             if not target_id:
                 return {
@@ -265,7 +274,9 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                 }
 
         acc_name = data.get("account", "")
-        if tx_type == "refund" and not acc_name:
+        if tx_type == "refund" and data.get("refund_settle_plan"):
+            account = None  # the settle execute resolves its own rail
+        elif tx_type == "refund" and not acc_name:
             # money usually returns to the payer — the original's account
             account = refund_original.account
         elif tx_type == "proxy_in" and not acc_name:
@@ -348,7 +359,7 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
                     cat_name=cat_name, uncat=tr(lang, "txn.uncategorized"), avail=avail_line,
                 )
 
-        if tx_type == "refund":
+        if tx_type == "refund" and refund_original is not None:
             # refunds file under the ORIGINAL's category as of now — stats net
             # by the original anyway, so no suggestion noise for the refund row
             cat = db.get(Category, refund_original.category_id) if refund_original.category_id else None
@@ -386,6 +397,12 @@ async def record_transaction_node(state: LedgerGraphState) -> dict:
             except RateFetchError as exc:
                 return {"reply": tr(lang, "txn.rate_fetch_failed", error=exc),
                         "intent": "record_transaction"}
+
+        # ── AA lump split / over-repayment ①: N refund legs + optional
+        # surplus income row in ONE transaction (per-leg details in helper) ──
+        if tx_type == "refund" and data.get("refund_settle_plan"):
+            return _refund_settle_execute(
+                db, state, data, lang, txn_dt, on_date, ledger_id, ledger_currency)
 
         if refund_original is not None:
             try:

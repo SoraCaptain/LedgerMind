@@ -270,12 +270,16 @@ async def intent_classifier_node(state: LedgerGraphState) -> dict:
     # reading while this question is open, so resume deterministically — the
     # gate can't see the options and is a coin flip on bare #ids, and a false
     # verdict falls into the router's bare-#id rule → update_or_delete.
+    # The refund lump target-set round answers with a #id LIST ("#12 #15",
+    # separators 空格/，/、/和 — AA_REPAY §3.3): same deterministic resume.
     if (
         pending_question
-        and re.fullmatch(r"#\d+", (state.get("text") or "").strip() or "")
+        and re.fullmatch(r"#\d+(?:[ \t,，、和]+#\d+)*", (state.get("text") or "").strip() or "")
         and (
-            (state.get("hitl_data") or {}).get("user_choice") in ("refund_pick", "proxy_pick", "scheduled_pick")
-            or (state.get("preliminary_data") or {}).get("user_choice") in ("refund_pick", "proxy_pick", "scheduled_pick")
+            (state.get("hitl_data") or {}).get("user_choice") in (
+                "refund_pick", "proxy_pick", "scheduled_pick", "refund_settle_targets")
+            or (state.get("preliminary_data") or {}).get("user_choice") in (
+                "refund_pick", "proxy_pick", "scheduled_pick", "refund_settle_targets")
         )
     ):
         return {

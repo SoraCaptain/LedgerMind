@@ -1,6 +1,6 @@
 # AA 还款记账设计（AA repay → refund 口径）
 
-> 状态：**Slice 1 已实现**（分支 design/aa-repay：extractor AA 路由 + 支出侧 hint + eval 三例；测试 1286 过，eval 两连 116/116 intent 零回退）；Slice 2/3 未实现。全部完成后归档 `design/`。
+> 状态：**Slice 1 + Slice 2 已实现**（Slice 1：extractor AA 路由 + 支出侧 hint + eval 三例，eval 两连 116/116 intent 零回退；Slice 2：`plan_refund_split` + lump 流三触发源 + 目标集解析/计划 interrupt/一事务 N 腿逐腿快照 + 超领追问（单笔跨币 net<0 检测补齐、① marker 回主 execute、income 行同事务）+ 多 #id 零 LLM 旁路 + i18n 键，后端 1332 例全绿）；Slice 3 未实现。全部完成后归档 `design/`。
 > 结构 mirror `design/REFUND_DESIGN.md` / `design/PROXY_DESIGN.md`（refund 是本设计的宿主，proxy 是 lump 拆分的同构先例）。
 > 对话拍板记录见 §9。
 
@@ -83,7 +83,7 @@
 
 > 多出 {X}——①记为我的一笔收入 ②金额记错了（重发金额）〔③这笔覆盖多笔支出——仅单笔流超退时出现，转 lump〕
 
-- ①：置 marker 返回主 execute（**不**自建落库路径——照抄 `_proxy_settle_execute` 会绕过 record 节点的 currency mismatch 菜单与汇率继承，那是 REFUND §5 的腿级契约）：主 execute 同一事务内落 N 条 refund 腿（逐笔封顶，mismatch/继承逻辑全程保留）+ **1 条独立 income 行**：金额=超额、币种=到账币种（跨币种按 live rate 从账本 base 折，≈ 披露）、账户=到账账户、category=NULL（未分类，后续可改）、txn_date 与腿同日、title 自动「AA 多还款」。**真实行，非派生**（与代购差价相反：跑腿费是高频商业行为值得派生模型，AA 多还是一次性怪例，一行真收入更诚实，且保住 Σrefund ≤ 原支出的 cap 不变量）；
+- ①：置 marker 返回主 execute（**不**自建落库路径——照抄 `_proxy_settle_execute` 会绕过 record 节点的 currency mismatch 菜单与汇率继承，那是 REFUND §5 的腿级契约）：主 execute 同一事务内落 N 条 refund 腿（逐笔封顶，mismatch/继承逻辑全程保留；实现补记：腿是 cap 派生的——全额腿继承原支出汇率、跨币腿/income 行走 live rate——整笔级别的 mismatch 菜单对该形状无可用答案，菜单跳过，否则其 ① 会劫持超领 ①）+ **1 条独立 income 行**：金额=超额、币种=到账币种（跨币种按 live rate 从账本 base 折，≈ 披露）、账户=到账账户、category=NULL（未分类，后续可改）、txn_date 与腿同日、title 自动「AA 多还款」。**真实行，非派生**（与代购差价相反：跑腿费是高频商业行为值得派生模型，AA 多还是一次性怪例，一行真收入更诚实，且保住 Σrefund ≤ 原支出的 cap 不变量）；
 - ②：回落标准 ask_amount 追问轮（清 amount 重问，pending 复用；带新金额的答案自然覆盖旧值）；
 - ③：带当前候选进 §3.3 目标集追问。
 
@@ -117,7 +117,7 @@
 
 ## 5. i18n（`app/agent/i18n.py`，zh/en 双字典，`tests/test_i18n_parity.py` 守门）
 
-新增键（全部 proposal 名）：`txn.aa_pay_hint`（支出侧提示）、`refund.settle_ask_targets`、`refund.settle_ask_account`、`refund.settle_plan_line`、`refund.settle_plan_total`、`refund.settle_confirm_opt`、`refund.settle_cancel_opt`、`refund.settle_recorded`、`refund.surplus_ask`、`refund.surplus_income_opt`、`refund.surplus_wrong_amt_opt`、`refund.surplus_multi_opt`、`refund.surplus_recorded`。另修 1 个既有键：`refund.detail_over`（zh/en 现文「确认时会被拒绝」与新行为矛盾，改为指向超领追问）。
+新增键（实现落地的最终清单）：`txn.aa_pay_hint`（支出侧提示）、`refund.settle_ask_targets`、`refund.settle_ask_account`、`refund.settle_plan_total`、`refund.settle_plan_line`、`refund.settle_confirm_opt`、`refund.settle_cancel_opt`、`refund.settle_recorded`、`refund.settle_leg_error`、`refund.settle_failed`、`refund.settle_account_missing`、`refund.surplus_ask`、`refund.surplus_income_opt`、`refund.surplus_wrong_amt_opt`、`refund.surplus_multi_opt`、`refund.surplus_recorded`。另修 1 个既有键：`refund.detail_over`（zh/en 现文「确认时会被拒绝」与新行为矛盾，改为指向超领追问）。超领 income 行的 title 是 `services/refunds.py::AA_SURPLUS_TITLE` 常量（「AA 多还款」，mirror proxy 的 `PROXY_INCOME_CATEGORY_NAME` 先例，非 i18n 键）。
 
 ## 6. eval 守门
 

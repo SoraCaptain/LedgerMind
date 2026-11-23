@@ -101,6 +101,111 @@ def check_refund_cap(
         )
 
 
+# ── AA lump split (AA_REPAY_DESIGN §3.3): one repayment covering many expenses ──
+
+# auto title of the independent income row booked for an over-repayment
+# (§3.4 ①) — a real row, keeping the Σrefund ≤ original cap invariant
+AA_SURPLUS_TITLE = "AA 多还款"
+
+
+class RefundAllocation:
+    """One refund leg the split plan wants to create.
+
+    amount/currency is the leg's own denomination: full offsets ride the
+    ORIGINAL's currency so the same-currency rate inheritance books them at
+    the original's rate (rate-independent); the final partial leg rides the
+    collection rail (the currency the money arrived in). remaining_base is
+    the un-refunded cap this leg allocated against — the plan display's
+    per-expense net is remaining_base − amount_base."""
+
+    def __init__(self, original: Transaction, amount: Decimal, currency: str,
+                 amount_base: Decimal, remaining_base: Decimal):
+        self.original = original
+        self.amount = amount
+        self.currency = currency
+        self.amount_base = amount_base
+        self.remaining_base = remaining_base
+
+
+def plan_refund_split(
+    db: Session,
+    targets: list[Transaction],
+    total_amount: Decimal,
+    currency: str | None,
+    ledger_cur: str | None,
+) -> list[RefundAllocation] | None:
+    """Deterministic allocator for a lump AA repayment (no LLM), mirror of
+    plan_proxy_settlement: exact match first → FIFO settle. The essential
+    difference: NO surplus carrier — an over-repayment is an error state for
+    refunds (not a fee), so a total above Σ remainings is never allocated
+    here; the caller surfaces the leftover as the §3.4 surplus ask. All
+    money arithmetic runs in the ledger base; the collection currency only
+    shapes the final partial leg's denomination. Targets must be expenses in
+    the caller-resolved ledger; they are walked by (txn_date, id). Returns
+    None when no rate can price the total or nothing is allocatable."""
+    ledger_cur = (ledger_cur or "").upper()
+    cur = (currency or ledger_cur or "").upper()
+    total = Decimal(str(total_amount))
+    if cur == ledger_cur:
+        total_base = total
+    else:
+        rate = get_rate(cur, ledger_cur) if ledger_cur else None
+        if rate is None:
+            return None
+        total_base = total * Decimal(str(rate))
+    if total_base <= 0:
+        return None
+
+    remainings = []
+    for t in sorted(targets, key=lambda x: (x.txn_date, x.id)):
+        _sum_orig, repaid_base, _all_same = refund_legs(db, t)
+        remainings.append((t, (t.base_amount or Decimal("0")) - repaid_base))
+
+    # ① exact match: the total settles ONE expense's remaining dead-on —
+    # allocate all of it there（「那两笔」说松了但恰好只欠一笔时不误拆）
+    for t, rem in remainings:
+        if rem > 0 and abs(total_base - rem) < Decimal("0.005"):
+            return [_refund_full_allocation(t, rem)]
+
+    # ② FIFO walk; the total may run out mid-way (last leg partial) or
+    # outrun every cap (leftover = the caller's surplus, never carried)
+    allocations: list[RefundAllocation] = []
+    left = total_base
+    for t, rem in remainings:
+        if left <= 0:
+            break
+        if rem <= 0:
+            continue  # already fully refunded — no leg wants it
+        if left >= rem:
+            allocations.append(_refund_full_allocation(t, rem))
+            left -= rem
+        else:
+            allocations.append(_refund_partial_allocation(left, cur, ledger_cur, t, rem))
+            left = Decimal("0")
+            break
+    return allocations or None
+
+
+def _refund_full_allocation(original: Transaction, rem_base: Decimal) -> RefundAllocation:
+    """Leg that fully offsets one expense, in the EXPENSE's currency (rate
+    inheritance → the pair stays rate-independent)."""
+    rate = original.exchange_rate
+    rem_orig = (rem_base / Decimal(str(rate))) if rate else rem_base
+    return RefundAllocation(original, rem_orig, (original.currency or ""), rem_base, rem_base)
+
+
+def _refund_partial_allocation(amt_base: Decimal, collect_cur: str, ledger_cur: str,
+                               original: Transaction, rem_base: Decimal) -> RefundAllocation:
+    """Final partial leg on the collection rail — the one denomination the
+    money actually arrived in (mirror of the proxy planner's rail)."""
+    if collect_cur == ledger_cur or not ledger_cur:
+        amt = amt_base
+    else:
+        rate = get_rate(ledger_cur, collect_cur)
+        amt = (amt_base / Decimal(str(rate))) if rate is not None else amt_base
+    return RefundAllocation(original, amt, collect_cur, amt_base, rem_base)
+
+
 def refunds_by_original_window(
     db: Session,
     start: datetime | date | None,
